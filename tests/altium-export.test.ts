@@ -199,7 +199,8 @@ describe("altiumFiles", () => {
     const sch = schRecords(bytesOf(f, ".SchDoc")).slice(1)
     const schIds = new Map(sch.filter((r) => r.get("RECORD") === "1").map((r) => [r.get("UNIQUEID"), r]))
     for (const [i, c] of comps.entries()) {
-      expect(texts.some((t) => t.designator && t.component === i && t.text === c.get("SOURCEDESIGNATOR"))).toBe(true)
+      expect(texts.filter((t) => t.designator && t.component === i).map((t) => t.text)).toEqual([c.get("SOURCEDESIGNATOR")])
+      expect(texts.filter((t) => t.comment && t.component === i)).toHaveLength(1)
       expect(schIds.has(c.get("SOURCEUNIQUEID")!.replace(/^\\/, ""))).toBe(true)
     }
   }, 120_000)
@@ -245,6 +246,40 @@ describe("altiumFiles: what a board from KiCad has", () => {
       expect(v.getUint8(101), "paste expansion set by the pad").toBe(2)
       expect(v.getInt32(86, true)).toBeLessThan(0)
     }
+  }, 120_000)
+
+  it("gives every part its designator and comment text, a hidden one hidden by the part's NAMEON and COMMENTON rather than left out", async () => {
+    const effects = "(effects (font (size 1 1) (thickness 0.15)))"
+    const part = (ref: string, at: string, hidden: boolean) =>
+      `(footprint "TestPoint:TP" (layer "F.Cu") (at ${at}) (property "Reference" "${ref}" (at 0 -1.5 0) (layer "F.SilkS")${hidden ? ' (hide yes)' : ""} ${effects}) (property "Value" "24V" (at 0 1.5 0) (layer "F.Fab")${hidden ? ' (hide yes)' : ""} ${effects}) ${kicadPad({ at: "0 0" })})`
+    const project = imported([part("TP1", "5 5", true), part("J1", "15 5", false)])
+    const { s } = board(bytesOf((await altiumFiles(project)).files, ".PcbDoc"))
+    const comps = propRecords(s.get("Components6/Data")!)
+    const texts = readTexts(s.get("Texts6/Data")!, s.get("WideStrings6/Data")!)
+    const of = (ref: string) => {
+      const i = comps.findIndex((c) => c.get("SOURCEDESIGNATOR") === ref)
+      return { c: comps[i], name: texts.filter((t) => t.component === i && t.designator), comment: texts.filter((t) => t.component === i && t.comment) }
+    }
+    const hidden = of("TP1")
+    expect(hidden.name.map((t) => t.text)).toEqual(["TP1"])
+    expect(hidden.comment.map((t) => t.text)).toEqual(["24V"])
+    expect([hidden.c.get("NAMEON"), hidden.c.get("COMMENTON")]).toEqual(["FALSE", "FALSE"])
+    const shown = of("J1")
+    expect(shown.name.map((t) => [t.text, t.layer])).toEqual([["J1", 33]])
+    expect(shown.comment.map((t) => [t.text, t.layer])).toEqual([["24V", 56 + 2]])
+    expect([shown.c.get("NAMEON"), shown.c.get("COMMENTON")]).toEqual(["TRUE", "TRUE"])
+    // Nothing of a part is written twice.
+    expect(texts.filter((t) => t.component !== 0xffff)).toHaveLength(4)
+  }, 120_000)
+
+  it("hides the comment of a part whose value text shows nothing, as the editor draws none", async () => {
+    const effects = "(effects (font (size 1 1) (thickness 0.15)))"
+    const project = imported([`(footprint "TestPoint:TP" (layer "F.Cu") (at 5 5) (property "Reference" "TP1" (at 0 -1.5 0) (layer "F.SilkS") ${effects}) (property "Value" "" (at 0 1.5 0) (layer "F.SilkS") ${effects}) ${kicadPad({ at: "0 0" })})`])
+    const { s } = board(bytesOf((await altiumFiles(project)).files, ".PcbDoc"))
+    const comps = propRecords(s.get("Components6/Data")!)
+    const texts = readTexts(s.get("Texts6/Data")!, s.get("WideStrings6/Data")!)
+    expect(texts.filter((t) => t.component === 0 && t.comment)).toHaveLength(1)
+    expect([comps[0].get("NAMEON"), comps[0].get("COMMENTON")]).toEqual(["TRUE", "FALSE"])
   }, 120_000)
 
   it("keeps a dimension's text with its lines", async () => {

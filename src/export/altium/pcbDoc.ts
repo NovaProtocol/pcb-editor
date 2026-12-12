@@ -12,7 +12,7 @@ import { worldShapes } from "../../model/shapeItems"
 import { arcCircle, flattenPath, shapePaths, type PathSeg, type ShapePath } from "../../model/shapes"
 import { placeDesignators, SILK_WIDTH } from "../../model/silk"
 import { copperLayers, viaLayers } from "../../model/stack"
-import { DIMENSION_TEXT_OWNER, shownOf, worldTexts } from "../../model/texts"
+import { DIMENSION_TEXT_OWNER, shownOf, worldTexts, type WorldText } from "../../model/texts"
 import type { ComponentInstance, CopperLayer, PcbSide, Project, Vec2, Zone } from "../../model/types"
 import { viaTentedOn } from "../../model/viaRules"
 import { isRuleArea, zoneLayers, zoneRings, zoneSettings } from "../../model/zones"
@@ -179,6 +179,38 @@ export function writePcbDoc(ctx: PcbContext): PcbDocResult {
   const placed = resolvedComponents(project).filter((c) => c.pcb.placed && onBoard(c) && isPhysical(findPart(c.partId)))
   const compIndex = new Map(placed.map((c, i) => [c.id, i]))
   const designators = placeDesignators(project)
+  // Altium's designator of a part is its designator text, and its comment its comment text: every part has both, and the part's NAMEON and
+  // COMMENTON say whether each is drawn (Altium makes up a default designator for a part that has no designator text). A part with its own texts
+  // (from KiCad, or a designator moved or hidden in the editor) has its reference and value there, hidden or not; another part has its designator
+  // where the editor places it, and its value hidden at its middle.
+  const ownTexts = new Map<string, WorldText>()
+  for (const wt of worldTexts(project)) {
+    const key = `${wt.owner}|${wt.kind}`
+    if ((wt.kind === "reference" || wt.kind === "value") && !ownTexts.has(key)) ownTexts.set(key, wt)
+  }
+  const labels = new Map<string, { name: PartLabel; comment: PartLabel }>()
+  for (const c of placed) {
+    const bottom = c.pcb.side === "bottom"
+    const overlay = bottom ? L.bottomOverlay : L.topOverlay
+    const hidden = (content: string): PartLabel => ({ layer: overlay, at: { x: c.pcb.x, y: c.pcb.y }, height: 1, rot: 0, mirror: bottom, stroke: SILK_WIDTH, content, shown: false })
+    const value = valueText(c) || (findPart(c.partId)?.name ?? "")
+    if (c.texts) {
+      const own = (wt: WorldText | undefined, content: string): PartLabel => {
+        if (!wt) return hidden(content)
+        const layer = shapeLayerNumber(wt.layer, copper)
+        // A text that shows nothing in the editor (an empty value) is hidden, not drawn with what it falls back to.
+        const shown = layer !== null && !wt.hidden && shownOf(project, wt) !== ""
+        return { layer: layer ?? overlay, at: textAnchor(wt, content), height: wt.size, rot: wt.drawRot, mirror: wt.mirror, stroke: wt.thickness, content, shown, from: wt }
+      }
+      const val = ownTexts.get(`${c.id}|value`)
+      labels.set(c.id, { name: own(ownTexts.get(`${c.id}|reference`), c.ref), comment: own(val, (val && shownOf(project, val)) || value) })
+      continue
+    }
+    const d = designators.get(c.id)
+    // Altium places a stroke text by the bottom-left corner of its line, before it is turned and mirrored.
+    const at = d && (d.rot === 90 ? { x: d.box.maxX - SILK_WIDTH / 2, y: d.box.minY + SILK_WIDTH / 2 } : { x: bottom ? d.box.maxX - SILK_WIDTH / 2 : d.box.minX + SILK_WIDTH / 2, y: d.box.minY + SILK_WIDTH / 2 })
+    labels.set(c.id, { name: d && at ? { layer: overlay, at, height: d.size, rot: d.rot, mirror: bottom, stroke: SILK_WIDTH, content: c.ref, shown: true } : hidden(c.ref), comment: hidden(value) })
+  }
   const padItems = new Map<string, string | null>()
   for (const it of pcb.items) if (it.kind === "pad") padItems.set(`${it.pad.componentId}|${it.pad.padNumber ?? ""}|${round(it.pad.x, 4)}|${round(it.pad.y, 4)}`, nameOfId(it.netId))
 
@@ -188,6 +220,7 @@ export function writePcbDoc(ctx: PcbContext): PcbDocResult {
     const src = ctx.sources.get(c.id)
     const top = c.pcb.side !== "bottom"
     const value = valueText(c, part)
+    const label = labels.get(c.id)!
     propRecord(
       components,
       props(
@@ -202,8 +235,8 @@ export function writePcbDoc(ctx: PcbContext): PcbDocResult {
           ["X", milX(c.pcb.x)],
           ["Y", milY(c.pcb.y)],
           ["PATTERN", c.footprint ?? part?.footprints[0] ?? c.ref],
-          ["NAMEON", true],
-          ["COMMENTON", false],
+          ["NAMEON", label.name.shown],
+          ["COMMENTON", label.comment.shown],
           ["GROUPNUM", 0],
           ["COUNT", 0],
           ["ROTATION", delphiReal(((c.pcb.rot % 360) + 360) % 360)],
@@ -593,20 +626,16 @@ export function writePcbDoc(ctx: PcbContext): PcbDocResult {
     wide.u32(index).u32(utf16.length).bytes(utf16)
   }
 
-  const kicadTexts = new Set(worldTexts(project).filter((t) => t.kind !== "board").map((t) => t.owner))
+  const labelled = new Set<WorldText>()
   for (const c of placed) {
-    const ci = compIndex.get(c.id)!
-    const bottom = c.pcb.side === "bottom"
-    const d = designators.get(c.id)
-    if (d && !kicadTexts.has(c.id)) {
-      // Altium places a stroke text by the bottom-left corner of its line, before it is turned and mirrored.
-      const at = d.rot === 90 ? { x: d.box.maxX - SILK_WIDTH / 2, y: d.box.minY + SILK_WIDTH / 2 } : { x: bottom ? d.box.maxX - SILK_WIDTH / 2 : d.box.minX + SILK_WIDTH / 2, y: d.box.minY + SILK_WIDTH / 2 }
-      text({ layer: bottom ? L.bottomOverlay : L.topOverlay, at, height: d.size, rot: d.rot, mirror: bottom, stroke: SILK_WIDTH, content: c.ref, comp: ci, designator: true })
-    }
-    if (!kicadTexts.has(c.id)) text({ layer: bottom ? L.bottomOverlay : L.topOverlay, at: { x: c.pcb.x, y: c.pcb.y }, height: 1, rot: 0, mirror: bottom, stroke: SILK_WIDTH, content: valueText(c) || (findPart(c.partId)?.name ?? ""), comp: ci, comment: true })
+    const comp = compIndex.get(c.id)!
+    const { name, comment } = labels.get(c.id)!
+    text({ ...name, comp, designator: true })
+    text({ ...comment, comp, comment: true })
+    for (const l of [name, comment]) if (l.from) labelled.add(l.from)
   }
   for (const wt of worldTexts(project)) {
-    if (!wt.placed || wt.hidden) continue
+    if (!wt.placed || wt.hidden || labelled.has(wt)) continue
     // A dimension's text is the board's, as its lines are.
     const comp = wt.owner === "#board" || wt.owner === DIMENSION_TEXT_OWNER ? NONE : (compIndex.get(wt.owner) ?? null)
     if (comp === null) continue
@@ -614,14 +643,8 @@ export function writePcbDoc(ctx: PcbContext): PcbDocResult {
     if (layer === null) continue
     const content = shownOf(project, wt)
     if (!content) continue
-    // KiCad places a text by its justification; Altium by the bottom-left of its line: move the anchor by the text's own width and height.
-    const width = strokeExtent(content) * wt.size
-    const dx = wt.hj === 0 ? -width / 2 : wt.hj === 1 ? -width : 0
-    const dy = wt.vj === 0 ? -wt.size / 2 : wt.vj === -1 ? -wt.size : 0
-    const a = (wt.drawRot * Math.PI) / 180
-    const sx = wt.mirror ? -1 : 1
-    const at = { x: wt.x + sx * (dx * Math.cos(a) - dy * Math.sin(a)), y: wt.y + dx * Math.sin(a) + dy * Math.cos(a) }
-    text({ layer, at, height: wt.size, rot: wt.drawRot, mirror: wt.mirror, stroke: wt.thickness, content, comp, designator: wt.kind === "reference", comment: wt.kind === "value" })
+    // A part has one designator and one comment (written above): any other text is a plain one.
+    text({ layer, at: textAnchor(wt, content), height: wt.size, rot: wt.drawRot, mirror: wt.mirror, stroke: wt.thickness, content, comp })
   }
 
   // ---------- pours ----------
@@ -842,6 +865,29 @@ export function strokeExtent(text: string): number {
   const chars = [...text]
   if (!chars.length) return 0
   return chars.slice(0, -1).reduce((sum, c) => sum + advance(c), 0) + ink(chars[chars.length - 1])
+}
+
+/** Where Altium anchors a text the editor places by its justification (as KiCad does): the bottom-left of its line, moved by its own width and height. */
+function textAnchor(wt: WorldText, content: string): Vec2 {
+  const width = strokeExtent(content) * wt.size
+  const dx = wt.hj === 0 ? -width / 2 : wt.hj === 1 ? -width : 0
+  const dy = wt.vj === 0 ? -wt.size / 2 : wt.vj === -1 ? -wt.size : 0
+  const a = (wt.drawRot * Math.PI) / 180
+  const sx = wt.mirror ? -1 : 1
+  return { x: wt.x + sx * (dx * Math.cos(a) - dy * Math.sin(a)), y: wt.y + dx * Math.sin(a) + dy * Math.cos(a) }
+}
+
+/** A part's designator or comment text: where it is drawn, what it says, whether it shows, and the part's own text it is (if any). */
+interface PartLabel {
+  layer: number
+  at: Vec2
+  height: number
+  rot: number
+  mirror: boolean
+  stroke: number
+  content: string
+  shown: boolean
+  from?: WorldText
 }
 
 /** A font name as a text record holds it: 32 UTF-16 characters, the rest zeros. */

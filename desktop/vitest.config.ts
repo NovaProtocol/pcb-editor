@@ -1,5 +1,5 @@
 import { defineConfig } from "vitest/config"
-import { hostAliases } from "../vite.config"
+import { hostAliases } from "../host/aliases"
 
 export default defineConfig({
   resolve: { alias: hostAliases },

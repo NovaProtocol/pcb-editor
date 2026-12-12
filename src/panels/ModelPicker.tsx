@@ -6,7 +6,6 @@ import {
   firstPlanWith,
   MANAGED_MODELS,
   plansWithModel,
-  REASONING_EFFORTS,
   type ReasoningEffort,
 } from "@cherryblossom/ai-models"
 import { Brain, Check, ChevronDown, Lock, Sparkles } from "lucide-react"
@@ -21,7 +20,9 @@ import { onMenuKeyDown } from "../ui/menuKeys"
 const EFFORT_HINTS: Record<ReasoningEffort, string> = {
   low: "Low thinks briefly before each step. Quickest, for questions and small edits.",
   medium: "Medium thinks before each step. Right for most edits.",
-  high: "High thinks longest before each step. Best for building circuits, layout and routing.",
+  high: "High thinks longer before each step. Best for building circuits, layout and routing.",
+  xhigh: "Extra high thinks longer still before each step. For dense boards; slower, and spends more credits.",
+  max: "Max thinks as long as the model can before each step. Slowest and dearest, for the hardest boards.",
 }
 
 const titleCase = (plan: string) => plan[0].toUpperCase() + plan.slice(1)
@@ -71,9 +72,10 @@ export function ModelPicker({ models, disabled }: { models: string[]; disabled: 
   const onRowKeyDown = (id: string) => (e: KeyboardEvent<HTMLButtonElement>) => {
     if (e.key !== "ArrowLeft" && e.key !== "ArrowRight") return
     e.preventDefault()
-    const at = REASONING_EFFORTS.indexOf(effortFor({ efforts }, id))
-    const to = Math.max(0, Math.min(REASONING_EFFORTS.length - 1, at + (e.key === "ArrowRight" ? 1 : -1)))
-    setEffort(id, REASONING_EFFORTS[to])
+    const offered = describeManagedModel(id).efforts
+    const at = offered.indexOf(effortFor({ efforts }, id))
+    const to = Math.max(0, Math.min(offered.length - 1, at + (e.key === "ArrowRight" ? 1 : -1)))
+    setEffort(id, offered[to])
   }
 
   const locked = MANAGED_MODELS.flatMap((m) => {
@@ -154,7 +156,7 @@ export function ModelPicker({ models, disabled }: { models: string[]; disabled: 
               >
                 <span className={`min-w-0 flex-1 truncate text-[12.5px] text-ink ${checked ? "font-medium" : ""}`}>{describeManagedModel(id).shortLabel}</span>
                 <Brain size={12} className="shrink-0 text-ink-2" role="img" aria-label="Thinks before it answers" />
-                <span className="w-[34px] shrink-0 text-right text-[11.5px] text-ink-2">{effortLabel(effortFor({ efforts }, id), true)}</span>
+                <span className="w-[40px] shrink-0 text-right text-[11.5px] text-ink-2">{effortLabel(effortFor({ efforts }, id), true)}</span>
                 <Check size={13} aria-hidden className={`shrink-0 text-ink ${checked ? "" : "invisible"}`} />
               </button>
             )
@@ -218,6 +220,8 @@ function Card({ label, children }: { label: string; children: ReactNode }) {
 function ModelCard({ id, effort, onEffort }: { id: string; effort: ReasoningEffort | null; onEffort: (effort: ReasoningEffort) => void }) {
   const model = describeManagedModel(id)
   const plans = plansWithModel(id)
+  // More than three long names don't fit the card's width.
+  const short = model.efforts.length > 3
   return (
     <Card label={`${model.label} details`}>
       <div className="flex flex-col gap-[3px]">
@@ -231,16 +235,17 @@ function ModelCard({ id, effort, onEffort }: { id: string; effort: ReasoningEffo
         <div className="flex flex-col gap-1.5">
           <span className="text-[11.5px] font-medium text-ink-2">Effort</span>
           <div role="radiogroup" aria-label="Effort" className="flex gap-0.5 rounded-[8px] bg-chrome p-[3px]">
-            {REASONING_EFFORTS.map((e) => (
+            {model.efforts.map((e) => (
               <button
                 key={e}
                 type="button"
                 role="radio"
                 aria-checked={e === effort}
+                aria-label={effortLabel(e)}
                 onClick={() => onEffort(e)}
-                className={`h-[26px] flex-1 rounded-[6px] text-[12px] transition-colors ${e === effort ? "bg-surface font-medium text-ink shadow-chip" : "text-ink-2 hover:text-ink"}`}
+                className={`h-[26px] min-w-0 flex-1 rounded-[6px] text-[12px] transition-colors ${e === effort ? "bg-surface font-medium text-ink shadow-chip" : "text-ink-2 hover:text-ink"}`}
               >
-                {effortLabel(e)}
+                {effortLabel(e, short)}
               </button>
             ))}
           </div>

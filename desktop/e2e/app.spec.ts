@@ -1,17 +1,14 @@
 import { existsSync } from "node:fs"
-import { mkdtemp, readFile, readdir, rm } from "node:fs/promises"
-import os from "node:os"
+import { readFile, readdir } from "node:fs/promises"
 import path from "node:path"
-import { fileURLToPath } from "node:url"
 import { Client } from "@modelcontextprotocol/sdk/client/index.js"
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js"
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js"
-import { _electron as electron, expect, test, type ElectronApplication, type Page } from "@playwright/test"
+import { expect, test, type Page } from "@playwright/test"
+import { APP, ELECTRON, launch, type Desktop } from "./launch"
 
-// Without a trailing separator: on Windows a quoted argument ending in a backslash escapes its closing quote.
-const APP = path.dirname(path.dirname(fileURLToPath(import.meta.url)))
-// The binary `electron` resolves to, the way its own CLI finds it.
-const ELECTRON = (await import("electron")).default as unknown as string
+// The app as an assistant drives it, one app for the whole file: its tests follow each other, on
+// the project the first one makes.
 
 type Hook = {
   __cherryblossom: {
@@ -22,12 +19,11 @@ type Hook = {
   }
 }
 
-let root: string
-let app: ElectronApplication
+let desktop: Desktop
 let page: Page
 let mcp: Client
 
-const dirs = () => ({ user: path.join(root, "user"), projects: path.join(root, "Projects"), downloads: path.join(root, "Downloads") })
+const dirs = () => desktop.dirs
 
 async function serverUrl(): Promise<string> {
   const file = path.join(dirs().user, "mcp.json")
@@ -38,21 +34,15 @@ async function serverUrl(): Promise<string> {
 const textOf = (result: Awaited<ReturnType<Client["callTool"]>>) => (result.content as { type: string; text?: string }[]).map((c) => c.text ?? "").join("\n")
 
 test.beforeAll(async () => {
-  root = await mkdtemp(path.join(os.tmpdir(), "cb-desktop-e2e-"))
-  const { user, projects, downloads } = dirs()
-  app = await electron.launch({
-    executablePath: ELECTRON,
-    args: [APP, `--user-data=${user}`, `--projects-dir=${projects}`, `--downloads=${downloads}`, "--mcp-port=0"],
-  })
-  page = await app.firstWindow()
+  desktop = await launch()
+  page = desktop.page
   mcp = new Client({ name: "e2e", version: "1" })
   await mcp.connect(new StreamableHTTPClientTransport(new URL(await serverUrl())))
 })
 
 test.afterAll(async () => {
   await mcp?.close()
-  await app?.close()
-  await rm(root, { recursive: true, force: true })
+  await desktop?.close()
 })
 
 test("an assistant's project and edits show live in the app, and land in the projects folder", async () => {

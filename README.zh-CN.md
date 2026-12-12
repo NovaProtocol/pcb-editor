@@ -301,8 +301,7 @@ AI 面板（`⌃L`）运行你已经在用的编程智能体，用的是你自�
 - **该快的地方够快。** 空间索引、带缓存的分析；自动布线器、Tidy 和 STEP 解析都在 worker 线程中运行；3D 视图以及 KiCad、Altium 和 EAGLE 转换器只在你需要时才加载。
 - **真正的文件格式。** 带版本号，读取时自动迁移，能容忍不认识的字段，而且这些字段保存后依然保留。
 - **编辑以变更的形式传递。** 每次编辑都会被记录为针对项目条目的一组变更（`host/project-changes.ts`），每个打开的副本都以完全相同的方式应用，因此两个窗口（或浏览器版中的两个人）可以同时编辑一个项目，而不会互相覆盖。
-- **免费工具背后的引擎。** trycherryblossom.com 上无需登录的免费工具——[KiCad 查看器](https://www.trycherryblossom.com/tools/kicad-viewer)、[PCB 设计检查器](https://www.trycherryblossom.com/tools/pcb-design-checker)、[BOM 生成器](https://www.trycherryblossom.com/tools/bom-generator)、[自动布线器](https://www.trycherryblossom.com/tools/pcb-autorouter)和 [KiCad 转 Altium 转换器](https://www.trycherryblossom.com/tools/kicad-to-altium-converter)——都在访问者的浏览器中运行本编辑器的导入、检查、布线和导出功能（[`src/freetools.ts`](src/freetools.ts)）；板子数据从不离开本机。
-- **经过严格测试。** 超过 5000 个单元测试，包括：对随机图纸施加随机编辑的模糊测试；经 Circuit JSON 和 KiCad 的往返转换测试；导出的 STEP 和 KiCad 文件回读校验；Altium 和 EAGLE 设计的导入比对；以及语料库测试——指定一份本地副本后，会导入约 1500 块开源 KiCad 板（`npm run test:corpus`）。此外还有一套在真实浏览器中驱动编辑器的 Playwright 测试，以及一套启动应用并通过 MCP 驱动它的 Electron 测试。
+- **经过严格测试。** 超过 5000 个单元测试，包括：对随机图纸施加随机编辑的模糊测试；经 Circuit JSON 和 KiCad 的往返转换测试；导出的 STEP 和 KiCad 文件回读校验；Altium 和 EAGLE 设计的导入比对；以及语料库测试——指定一份本地副本后，会导入约 1500 块开源 KiCad 板（`npm run test:corpus`）。此外还有一套 Electron 测试：启动应用，在其窗口中驱动编辑器，并调用它的 MCP 服务器。
 
 ## 从源码构建
 
@@ -313,19 +312,16 @@ git clone https://github.com/cherryblossomhq/pcb-editor
 cd pcb-editor
 npm install && npm --prefix desktop install
 npm run desktop        # 构建并打开应用
+npm run desktop:dev    # 开发构建（带编辑器的测试钩子）
 npm run desktop:dist   # 在 desktop/release/ 中生成本系统的安装包
 ```
 
 无需环境变量，无需 API 密钥，也无需部署任何服务。应用自己的说明见 [`desktop/README.md`](desktop/README.md)。
 
-编辑器也可以在浏览器标签页中运行；修改 `src/` 时，这是最快的开发循环：
-
 ```bash
-npm run dev          # 编辑器运行在 http://localhost:5173
-npm run check        # 类型检查、单元测试和生产构建
-npm run test:e2e     # 浏览器测试（首次运行前先执行一次 npm run test:e2e:install）
+npm run check                       # 编辑器的类型检查和单元测试
 npm --prefix desktop run check      # 桌面应用的类型检查、测试和构建
-npm --prefix desktop run test:e2e   # 启动应用并通过 MCP 驱动它
+npm --prefix desktop run test:e2e   # 启动应用，驱动编辑器和它的 MCP 服务器
 ```
 
 新贡献者和 AI 智能体：请从 [`AGENTS.md`](AGENTS.md) 开始。其中介绍了架构、桌面应用、文件格式，以及各种容易踩坑的地方。

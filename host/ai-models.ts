@@ -12,10 +12,10 @@
 export type ModelAccessPlan = "free" | "pro" | "ultra" | "max" | "enterprise";
 
 /** How long a model thinks: the request's `reasoning.effort`. */
-export type ReasoningEffort = "low" | "medium" | "high";
+export type ReasoningEffort = "low" | "medium" | "high" | "xhigh" | "max";
 
-/** Least first. */
-export const REASONING_EFFORTS: readonly ReasoningEffort[] = ["low", "medium", "high"];
+/** Least first. A model offers its own run of these (`ManagedModel.efforts`). */
+export const REASONING_EFFORTS: readonly ReasoningEffort[] = ["low", "medium", "high", "xhigh", "max"];
 
 export interface ManagedModel {
   id: string;
@@ -27,6 +27,8 @@ export interface ManagedModel {
   tagline: string;
   /** How many credits one metered token on this model counts as. */
   creditWeight: number;
+  /** The efforts it takes, least first. */
+  efforts: readonly ReasoningEffort[];
   defaultEffort: ReasoningEffort;
   /** 1 to 4, relative to the rest of the roster; 0 draws no bar. */
   smarts: number;
@@ -35,6 +37,9 @@ export interface ManagedModel {
 
 /** The roster the picker shows locked, under the plan that has each: none here. */
 export const MANAGED_MODELS: readonly ManagedModel[] = [];
+
+/** Models taken off the roster, each to the one that took its place: with no roster, none. */
+export const REPLACED_MODELS: Readonly<Record<string, string>> = {};
 
 /**
  * What Auto runs when the plan has that model; otherwise the plan's first at its own effort. The
@@ -58,6 +63,7 @@ export function describeManagedModel(id: string): ManagedModel {
     vendor: "",
     tagline: "",
     creditWeight: 1,
+    efforts: ["low", "medium", "high"],
     defaultEffort: "medium",
     smarts: 0,
     speed: 0,
@@ -79,9 +85,16 @@ export function creditWeightNote(_id: string): string | null {
   return null;
 }
 
+const EFFORT_LABELS: Record<ReasoningEffort, readonly [long: string, short: string]> = {
+  low: ["Low", "Low"],
+  medium: ["Medium", "Med"],
+  high: ["High", "High"],
+  xhigh: ["Extra high", "X-High"],
+  max: ["Max", "Max"],
+};
+
 export function effortLabel(effort: ReasoningEffort, short = false): string {
-  if (effort === "medium") return short ? "Med" : "Medium";
-  return effort === "low" ? "Low" : "High";
+  return EFFORT_LABELS[effort][short ? 1 : 0];
 }
 
 /** The plans that include the model ("Ultra and Max"); with no roster, none. */

@@ -4,59 +4,56 @@ For any coding agent. `README.md` covers what the editor does; this file covers 
 
 ## What this is
 
-- `src/`: the schematic/PCB editor (`App`). It doesn't know what host it runs in. Most work happens here.
-- `host/`: the standalone browser host (`npm run dev`). Projects live in `localStorage`, model files in IndexedDB.
+- The Cherry Blossom desktop app. There is no web build: the hosted app at trycherryblossom.com lives in its own private repository.
 - `desktop/`: the Electron app (its own package). Projects are files, the user's own coding agents run in the AI panel, and it serves a local MCP server.
+- `src/`: the schematic/PCB editor (`App`) the app's windows run. It doesn't know what host it runs in. Most work happens here.
+- `host/`: stand-ins for the hosted app's shared packages, behind the `@cherryblossom/*` aliases (`host/aliases.ts`).
 - `src/model` is the document model: a typed `Project`, edited by pure functions that return a new `Project`. UI edits go through `projectApi().commit`, so every edit can be undone.
 - Sakura is the built-in AI copilot. The code calls it "copilot". Its tools are `TOOL_SPECS` in `src/ai/tools.ts`.
-- The hosted app mounts the same editor with its own backend; that backend is not in this repo and nothing here calls it.
+- The hosted app mounts the same editor with its own backend; that backend is not in this repo and nothing here calls it. See "Keeping `src/` in step with the hosted app" below.
 
 ## Commands
 
 ```bash
-npm install                     # Node >= 24 (.nvmrc). No env vars, services or secrets.
-npm run dev                     # editor on http://localhost:5173
-npm run check                   # typecheck + unit tests + build: run before committing
+npm install && npm --prefix desktop install   # Node >= 24 (.nvmrc). No env vars, services or secrets.
+npm run check                   # editor typecheck + unit tests: run before committing
 npm run typecheck               # tsc --noEmit, strict, noUnused*
 npm run test                    # vitest over tests/
 npx vitest run --changed main   # only tests touching what the branch changed
-npm run test:e2e                # Playwright vs dev server (npm run test:e2e:install once; E2E_PORT moves it off 5173)
 npm run test:corpus             # tests/corpus; needs KICAD_CORPUS=<dir>, skipped without it
 npm run examples                # rebuild shipped examples (see Invariants)
 npm run library-models          # rebuild built-in parts' KiCad models (needs network)
-npm run build                   # static site into dist/
 npm run desktop                 # build and launch the desktop app
+npm run desktop:dev             # development build (with the window.__cherryblossom hook) and launch
 ```
 
-- No lint step. After `check`, look at the change in a real browser. The 3D view needs a Chromium with GPU access.
+- No lint step. After `check`, run `npm --prefix desktop run check` and look at the change in the app (`npm run desktop:dev`).
 
 ## Layout
 
 ```
-src/          editor: model/, editor/ (canvases, three.js), panels/, pages/, store/, ai/, export/, kicadImport/, lib/, ui/
-host/         main.tsx mounts App; contract.ts, ai-models.ts, project-changes.ts back the @cherryblossom/* aliases
-tests/        vitest suites + fixtures; corpus/ (local KiCad corpus); kicad-census/ (independent oracles, plain Node); golden/
-e2e/          Playwright browser suite
 desktop/      Electron app: main/, preload/, renderer/, mcp/, shared/, tests/, e2e/
-public/       logo and icons
+src/          editor: model/, editor/ (canvases, three.js), panels/, pages/, store/, ai/, export/, kicadImport/, lib/, ui/
+host/         contract.ts, ai-models.ts, project-changes.ts back the @cherryblossom/* aliases (aliases.ts)
+tests/        vitest suites + fixtures; corpus/ (local KiCad corpus); kicad-census/ (independent oracles, plain Node); golden/
+public/       logo the app's pages serve
 docs/         README images
 ```
 
-- `host/contract.ts`, `host/ai-models.ts` and `host/project-changes.ts` back the `@cherryblossom/*` import aliases. Keep `hostAliases` in `vite.config.ts` and `paths` in `tsconfig.json` in step (`vitest.config.ts` imports `hostAliases`).
+- `host/contract.ts`, `host/ai-models.ts` and `host/project-changes.ts` back the `@cherryblossom/*` import aliases. Keep `host/aliases.ts` (imported by `vitest.config.ts` and `desktop/vite.config.ts`), the `alias` in `desktop/build.mjs` and `paths` in both `tsconfig.json` files in step.
 
 ## `src/` must stay host-agnostic
 
-- Read `process.env.NODE_ENV`, never `import.meta.env`. `vite.config.ts` defines `process.env.NODE_ENV`, and other bundlers must be able to build `src/` too.
+- Read `process.env.NODE_ENV`, never `import.meta.env`. `desktop/vite.config.ts` defines `process.env.NODE_ENV`, and the hosted app's bundler must be able to build `src/` too.
 - Import nothing from `host/` or `desktop/`. When a host needs a change in the editor, add a host prop or an interface any host could implement.
-- Load workers and WASM with `new URL(..., import.meta.url)`. Name workers `*.worker.ts`: `optimizeDeps.entries` globs for that name, and the dev server breaks on a worker it can't see.
+- Load workers and WASM with `new URL(..., import.meta.url)`, written literally: that is the pattern bundlers match. Name workers `*.worker.ts`.
 - Module state that depends on a project (parts and lands that `findPart` and `getFootprint` resolve, caches built from them) must use `scoped(...)` from `src/model/scope.ts`, never a bare module-level `Map`. One process can run tool calls for several projects, each in its own scope.
 - The editor runs client-side only, and importing `src/index.ts` starts it (theme sync, plus the `window.__cherryblossom` hook in development).
-- Secondary entries start nothing when imported: `src/projects.ts`, `src/partLibrary.ts`, `src/partSymbolSvg.ts`, `src/boardView3d.ts`, `src/boardView3dViewer.ts`, `src/freetools*.ts`, `src/pages/EditorSkeleton.tsx`. `partLibrary`, `partSymbolSvg` and `boardView3d` must not touch the DOM or any store. `tests/freetools-safe.test.ts` guards the `freetools` import graph.
-- UI text that depends on where projects are stored goes through `storageAdvice` (`src/store/storage.ts`). Text that depends only on the runtime must read right in both the browser and the desktop app ("unavailable here", never "this browser").
+- UI text that depends on where projects are stored goes through `storageAdvice` (`src/store/storage.ts`). Text that depends only on the runtime must read right in both the desktop app and the hosted app ("unavailable here", never "this browser").
 
 ## Host props (`App`, all optional)
 
-`src/index.ts` exports `App` and the interface types below. In the editor, every missing prop just turns its feature off.
+`src/index.ts` exports `App` and the interface types below. In the editor, every missing prop just turns its feature off. The desktop app passes `managedAi` (no token: Sakura asks to sign in), `storage`, `partModels`, `agents` and `tips`; the rest are the hosted app's, and their features stay off here.
 
 - `storage` (`ProjectStorage`): the project list, load/push/watch changes, plus optional `sharing`, `presence`, `history`, `locks` (board lease), `chats`. Defaults to `localStorage`.
 - `modelFiles` (`ModelFileStore`): 3D model files the user adds. Defaults to IndexedDB.
@@ -66,7 +63,6 @@ docs/         README images
 - `supplierParts` (`SupplierPartsSource`), `web` (`WebSource`): part data and web access for Sakura's tools.
 - `account` (`EditorAccount`), `feedback` (`FeedbackSink`), `fabQuotes` (`FabQuoteSource`): the account menu and home page, the feedback form, and the fab-order hand-off in the Export dialog.
 - `initialPrompt`, `tips`, `basePath`: a prompt to open a project with, the first-time tips, and the mount path (dashboard at `basePath`, projects at `<basePath>/p/<id>`).
-- `host/main.tsx` passes only `managedAi` (with no token) and `tips`. The desktop app passes `managedAi`, `storage`, `partModels`, `agents` and `tips`.
 
 ## Desktop app (`desktop/`)
 
@@ -78,8 +74,8 @@ npm run test:e2e  # Playwright's Electron driver
 npm run dist      # installers into desktop/release/ (electron-builder.yml)
 ```
 
-- Desktop code goes in `desktop/` only, never in `src/` or `tests/`. It is a host like `host/main.tsx`.
-- It has its own `package.json`, so neither the web build nor web CI installs Electron. Keep `desktop/package.json`'s `version` equal to the root's.
+- Desktop code goes in `desktop/` only, never in `src/` or `tests/`. It is the editor's host, as the hosted app is.
+- It has its own `package.json`, so the editor's CI (`.github/workflows/ci.yml`) never installs Electron. Keep `desktop/package.json`'s `version` equal to the root's.
 - The main process is the only writer of the projects folder (`main/projects.ts`). Windows reach it over IPC through `window.desktop` (`preload/preload.ts`, typed in `shared/api.ts`). The folder holds only `<id>.json` project files. External edits are picked up by rescanning.
 - Pages are served from `app://cherryblossom`, sandboxed with context isolation. The main process answers only that origin. Web links open in the system browser.
 - MCP server (`main/mcpServer.ts`):
@@ -90,6 +86,14 @@ npm run dist      # installers into desktop/release/ (electron-builder.yml)
 - MCP tools are Sakura's `TOOL_SPECS` plus `project_id`, minus the exclusions in `mcp/tools.ts`, plus the desktop's own tools. A new tool in `TOOL_SPECS` appears there automatically, so exclude it if it can't work there.
 - Agent drivers (`main/agents/`: Claude Code, Codex, ACP) spawn the user's own CLI with locked-down permissions. `desktop/tests/agents.test.ts` runs them against fake CLIs that speak each protocol.
 - CI: `.github/workflows/desktop.yml` runs on PRs that touch `desktop/`, `src/`, `host/` or `public/`, and builds installers on release.
+
+## Keeping `src/` in step with the hosted app
+
+- `src/` and `tests/` follow the hosted app's editor, so its features and fixes come here as they land. Port its changes as they are, apart from the differences below; a fix made here first goes back there.
+- Comments name no private path, service, issue number or user count: "the hosted app's storage limit", not where it lives.
+- Desktop-only, kept on every port: the user's agents in the AI panel (`ai/agents.ts`, `ai/agentRun.ts`, `ai/toolCall.ts`, `panels/AgentPicker.tsx` and their uses in `CopilotPanel`, `Composer`, `copilotStore`), Sakura without Ask mode, and storage text for a projects folder (`storageAdvice`, `SaveNotice`).
+- Not carried here: the hosted app's MCP server (`src/mcp`; the desktop's is `desktop/mcp`), and the entries only its website imports (free tools, board and part pages, part library downloads, its projects page).
+- `host/` answers for the hosted app's shared packages: copy `project-changes` whole; give `ai-models` and `api-contract` the types and functions the editor uses, with no roster.
 
 ## Invariants that break silently
 
@@ -113,10 +117,10 @@ npm run dist      # installers into desktop/release/ (electron-builder.yml)
 
 - Unit: `tests/*.test.ts` run in node. `.test.tsx` files run in jsdom when they declare `// @vitest-environment jsdom`. The setup file is `tests/chips.ts`: it registers the old library chips by id, so tests can place familiar chips.
 - Corpus: `tests/corpus/` with `KICAD_CORPUS=<dir>`. `KICAD_CORPUS_SAMPLE=N` runs a subset. `KICAD_CLI` enables the `kicad-cli` cross-checks. `KICAD_CORPUS_CACHE=1` (`.corpus-cache/`) is opt-in and not trusted yet. Never commit third-party designs.
-- Browser: `e2e/` (Chromium) drives the dev server through `window.__cherryblossom`, a hook that exists only in development builds.
+- App: `desktop/e2e/` launches a development build with Playwright's Electron driver and drives the editor through `window.__cherryblossom`, a hook that exists only in development builds.
 - Copilot tests stub `fetch` and script the model turn by turn. No model or network service is ever called.
-- Live editing: `tests/sync.test.ts` runs against `tests/memoryStorage.ts`. `e2e/collaboration.spec.ts` opens two tabs on one project.
-- CI (`.github/workflows/ci.yml`) runs typecheck, unit tests, build and e2e on PRs and on pushes to `main`.
+- Live editing: `tests/sync.test.ts` runs against `tests/memoryStorage.ts`.
+- CI (`.github/workflows/ci.yml`) runs typecheck and unit tests on PRs and on pushes to `main`; `desktop.yml` the app's checks and Electron suite.
 
 ## Dependencies
 

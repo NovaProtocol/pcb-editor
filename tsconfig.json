@@ -20,5 +20,5 @@
       "@cherryblossom/project-changes": ["./host/project-changes.ts"]
     }
   },
-  "include": ["src", "tests", "host", "e2e", "vite.config.ts", "vitest.config.ts", "playwright.config.ts"]
+  "include": ["src", "tests", "host", "vitest.config.ts"]
 }

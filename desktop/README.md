@@ -115,7 +115,7 @@ npm run dist           # installers for this computer's OS in desktop/release/
 
 ```bash
 npm run check          # typecheck, unit tests and a production build
-npm run test:e2e       # launches the app (a development build) and drives it
+npm run test:e2e       # launches the app (a development build), drives the editor and its MCP server
 ```
 
 Installers for every OS are built by the [Desktop workflow](../.github/workflows/desktop.yml)
@@ -136,7 +136,7 @@ mcp/         the tools an assistant gets (tools.ts), how a call runs on a
              project (calls.ts), and the stdio bridges (stdio.ts for
              assistants, agentStdio.ts for agents the app runs)
 shared/      the IPC channels and window.desktop's types
-tests/       unit tests (vitest); e2e/ launches the app with Playwright
+tests/       unit tests (vitest); e2e/ launches the app with Playwright (launch.ts) and drives the editor (editor.spec.ts, collaboration.spec.ts) and the MCP server (app.spec.ts)
 ```
 
 - **One writer.** The main process is the only one that writes the projects

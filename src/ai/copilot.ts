@@ -15,7 +15,7 @@ import { LOOK_LIMIT_SUMMARY } from "./lookTool"
 import { pictureMessage, pruneImages } from "./vision/messages"
 import { DESIGN_GUIDE, designNotes, EDITOR_GUIDE, LOOKING_GUIDE, WEB_GUIDE } from "./designGuide"
 import { attachedOnlyPrompt, attachmentMessage, type Attachment } from "./attachments"
-import { chooseModel, maxTokensFor } from "./modelChoice"
+import { chooseModel, thinkingFor } from "./modelChoice"
 
 export { hasKicadSymbols, KICAD_NET_NOTE, SHEETS_NOTE, UNITS_NOTE } from "./designGuide"
 
@@ -219,8 +219,7 @@ export async function runCopilot(prompt: string, { signal, onEvent, tools, chat,
           messages: [systemMessageFor(working), ...history],
           tools: tools?.definitions ?? TOOL_DEFINITIONS,
           tool_choice: "auto",
-          max_tokens: maxTokensFor(choice.effort),
-          reasoning: { effort: choice.effort },
+          ...thinkingFor(choice),
           // Caches the conversation so far on every round of the tool loop.
           cache_control: { type: "ephemeral" },
           session_id: conversation.id,
@@ -350,8 +349,7 @@ export async function runCopilot(prompt: string, { signal, onEvent, tools, chat,
           messages: [systemMessageFor(working), ...history],
           tools: TOOL_DEFINITIONS,
           tool_choice: "none",
-          max_tokens: maxTokensFor(choice.effort),
-          reasoning: { effort: choice.effort },
+          ...thinkingFor(choice),
           cache_control: { type: "ephemeral" },
           session_id: conversation.id,
         },

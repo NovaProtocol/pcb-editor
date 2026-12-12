@@ -135,22 +135,26 @@ export function padPaths(pads: { opacity: number; pad: WorldPad; id: string; col
 
 /**
  * Vias as few paths, as the board drew each: its ring (a via that does not run the whole stack in the colour `ringColor` gives it, with a dashed
- * edge), its drill, and a micro via's inner ring.
+ * edge), its drill, and a micro via's inner ring. A stitching via (`stitching`) is drawn the other way round: a dark ring with a thin light edge and
+ * a light drill.
  */
-export function viaPaths(vias: { opacity: number; via: Via; ringColor: string; partial: boolean; lit: boolean }[], px: number): ReactNode[] {
+export function viaPaths(vias: { opacity: number; via: Via; ringColor: string; partial: boolean; lit: boolean; stitching: boolean }[], px: number): ReactNode[] {
   const pieces: [number, PathPiece][] = []
-  for (const { opacity, via: v, ringColor, partial, lit } of vias) {
-    const stroke = lit ? "#fff" : partial ? PCB.hole : "none"
+  for (const { opacity, via: v, ringColor, partial, lit, stitching } of vias) {
+    const stroke = lit ? "#fff" : partial ? PCB.hole : stitching ? PCB.stitchViaEdge : "none"
     pieces.push([
       opacity,
       {
         style: `via|${ringColor}|${stroke}|${partial}`,
-        props: { fill: ringColor, stroke, strokeWidth: 1.4 * px, strokeDasharray: partial ? `${3 * px} ${2 * px}` : undefined },
+        props: { fill: ringColor, stroke, strokeWidth: (stitching && !lit ? 1 : 1.4) * px, strokeDasharray: partial ? `${3 * px} ${2 * px}` : undefined },
         d: circleD(v.x, v.y, v.diameter / 2),
       },
     ])
   }
-  for (const { opacity, via: v } of vias) pieces.push([opacity, { style: "viaDrill", props: { fill: PCB.hole }, d: circleD(v.x, v.y, v.drill / 2) }])
+  for (const { opacity, via: v, stitching } of vias) {
+    const fill = stitching ? PCB.stitchViaHole : PCB.hole
+    pieces.push([opacity, { style: `viaDrill|${fill}`, props: { fill }, d: circleD(v.x, v.y, v.drill / 2) }])
+  }
   for (const { opacity, via: v } of vias) {
     if (v.kind === "micro") pieces.push([opacity, { style: "viaMicro", props: { fill: "none", stroke: PCB.hole, strokeWidth: 1 * px }, d: circleD(v.x, v.y, v.diameter / 2 - 1.2 * px) }])
   }

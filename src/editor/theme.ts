@@ -129,6 +129,8 @@ export const useSch = (): SchPalette => useTheme((s) => (s.scheme === "dark" ? S
 // Layout colours follow EDA convention so layers read at a glance: red top, blue bottom.
 // The layer worked on is drawn in front in its full colour over a black substrate, the others
 // softer behind it (`copperLook`), so every trace and pad of the front layer stands out.
+/** A routing via's ring, which is a stitching via's drill and edge. */
+const VIA = "#d6d2df"
 export const PCB = {
   outside: "#121115",
   grid: "rgba(255,255,255,0.08)",
@@ -142,7 +144,12 @@ export const PCB = {
   pad: "#efb1ec",
   padBack: "#a77fb8",
   plating: "#5fe0a6",
-  via: "#d6d2df",
+  via: VIA,
+  // A stitching via, which only ties pours together, the other way round from a routing via: a dark ring with a light hole, as a user asked, so
+  // the routing reads through a field of them. The edge keeps its ring in sight where no pour is under it.
+  stitchVia: "#0b0a0e",
+  stitchViaHole: VIA,
+  stitchViaEdge: `${VIA}73`,
   hole: "#19181d",
   silk: "#45ecff",
   silkBottom: "#e27cff",

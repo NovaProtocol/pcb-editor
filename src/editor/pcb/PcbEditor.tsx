@@ -47,10 +47,11 @@ import { copperShown, cycleOtherLayers, selectionIds, uiApi, useUi } from "../..
 import { PeerCursors, PeerSelections } from "../PeerLayer"
 import { clampLayer, copperLayers, layerLabel, layerOfKicadName, viaLayers } from "../../model/stack"
 import { arcOf, closestPointOnArc, isArcTrace, pointArcDistance } from "../../model/arcTracks"
-import { makeArcTrace, makeVia, moveArcPoint, nextCopperLayer } from "../../model/layerOps"
+import { makeArcTrace, makeVia, moveArcPoint, moveVias, nextCopperLayer } from "../../model/layerOps"
 import { litTrack, selectedTrack, traceD } from "./traceGraphics"
 import { dragSegment, dragVertex, planSegmentDrag, planVertexDrag, snapSegmentMove, type SegmentDrag, type VertexDrag } from "../../model/traceDrag"
 import { hitIndex, netCopper } from "./hitIndex"
+import { stitchingVias, viaShown } from "./viaRoles"
 import { byOpacity, fadedPaths, mergedPaths, padPaths, viaPaths, type PathPiece } from "./boardPaths"
 import { CanvasHint } from "../schematic/SchematicEditor"
 import { PointMark, ShapeDraw, shapeLayerColor } from "./ShapeGraphics"
@@ -112,7 +113,7 @@ export type Hit =
 type Mode =
   | { kind: "idle" }
   | { kind: "marquee"; start: Vec2; current: Vec2; additive: boolean }
-  | { kind: "drag"; start: Vec2; ids: string[]; gids: string[]; texts: string[]; /** What `moveObjects` moves: everything in a selection that holds a group, and the dimensions and images of one that does not. */ more: string[]; moved: boolean }
+  | { kind: "drag"; start: Vec2; ids: string[]; gids: string[]; texts: string[]; /** What `moveObjects` moves: everything in a selection that holds a group, and the dimensions and images of one that does not. */ more: string[]; /** The vias of a selection with no group, moved with their tracks' ends (`moveVias`). */ vias: string[]; moved: boolean }
   /** A dimension tool part way through: the clicks so far. */
   | { kind: "dim"; points: Vec2[] }
   /** A drawing tool part way through: the clicks so far. */
@@ -255,8 +256,11 @@ function* hitsAt(p: Project, at: Vec2, tol: number, layer: CopperLayer, items: C
       else yield { type: "pad", pad: it.pad, netId: it.netId, index: padItemIndex(it.id, it.pad.componentId) }
     }
   }
+  // A via the Layers menu hides is not picked: its kind (routing or stitching) is shown or hidden there.
+  const kinds = () => stitchingVias(p, items)
   for (const i of index.viaGrid.near(near)) {
     const v = p.vias[i]
+    if (!viaShown(ui.layers, kinds, v.id)) continue
     if (alone && !viaLayers(p.board, v).includes(alone)) continue
     if (Math.hypot(at.x - v.x, at.y - v.y) <= v.diameter / 2 + tol * 0.5) yield { type: "via", id: v.id, at: { x: v.x, y: v.y } }
   }
@@ -442,6 +446,20 @@ export function PcbEditor() {
   const fillTick = useFillTick((s) => s.tick)
   const pcb = useMemo(() => getLiveAnalysis(project), [project, fillTick])
   const selected = useMemo(() => new Set(selection), [selection])
+  /**
+   * The stitching vias (`stitchingVias`), asked for at most once a render. A drag asks for the board before it (`dragBase`), whose copper they were
+   * found for: each frame of a drag is a new project, and the lit net (a track reshaped, a part dragged by its pad) is drawn again every frame,
+   * which sorted every via of a big board again (90 to 140 ms a frame on one of 18,490 tracks). A via a drag moves keeps its kind until the drop.
+   */
+  let kindsNow: ReadonlySet<string> | undefined
+  const viaKinds = (): ReadonlySet<string> => (kindsNow ??= stitchingVias(dragBase ?? project, pcb.items))
+  // Vias of a kind the Layers menu has just hidden leave the selection, as nothing hidden is picked: a Delete must not take what cannot be seen.
+  useEffect(() => {
+    const ui = uiApi()
+    const kept = ui.selection.filter((id) => !id.startsWith("v:") || viaShown(ui.layers, viaKinds, id.slice(2)))
+    if (kept.length !== ui.selection.length) ui.select(kept)
+    // Only when a switch changes: an edit leaves the selection to the edit.
+  }, [layers.vias, layers.stitchingVias])
   const pours = usePourPaths(pcb.zoneFills)
   const pinNames = usePinNames(project.components)
   const designators = getDesignators(project)
@@ -847,7 +865,7 @@ export function PcbEditor() {
     if (grouped) {
       if (more.length) {
         projectApi().beginTransient()
-        setMode({ kind: "drag", start: e.world, ids: [], gids: [], texts: [], more, moved: false })
+        setMode({ kind: "drag", start: e.world, ids: [], gids: [], texts: [], more, vias: [], moved: false })
       }
       return
     }
@@ -859,9 +877,10 @@ export function PcbEditor() {
       const parsed = parseTextId(tid)
       return parsed?.kind === "board" ? movable.board.includes(parsed.text) : !!parsed && movable.parts.some((q) => q.component === parsed.component && q.index === parsed.index)
     })
-    if (free.length || freeDrawings.length || freeTexts.length || more.length) {
+    const vias = selectionIds(sel, "v")
+    if (free.length || freeDrawings.length || freeTexts.length || more.length || vias.length) {
       projectApi().beginTransient()
-      setMode({ kind: "drag", start: e.world, ids: free, gids: freeDrawings, texts: freeTexts, more, moved: false })
+      setMode({ kind: "drag", start: e.world, ids: free, gids: freeDrawings, texts: freeTexts, more, vias, moved: false })
     }
   }
 
@@ -899,7 +918,8 @@ export function PcbEditor() {
           const mv = movableTexts(drawn, m.texts)
           return movePartTexts(moveBoardTexts(drawn, mv.board, delta.x, delta.y), mv.parts, delta.x, delta.y)
         })()
-        return m.more.length ? moveObjects(texted, m.more, delta.x, delta.y) : texted
+        const grouped = m.more.length ? moveObjects(texted, m.more, delta.x, delta.y) : texted
+        return m.vias.length ? moveVias(grouped, m.vias, delta.x, delta.y) : grouped
       })
       if (!m.moved) setMode({ ...m, moved: true })
       return
@@ -989,7 +1009,10 @@ export function PcbEditor() {
         if (cy && boxesOverlap(box, cy)) ids.push(`c:${c.id}`)
       }
       for (const t of project.traces) if ((!alone || t.layer === alone) && t.points.some((pt) => pointInBox(pt, box))) ids.push(`t:${t.id}`)
-      for (const v of project.vias) if ((!alone || viaLayers(project.board, v).includes(alone)) && pointInBox(v, box)) ids.push(`v:${v.id}`)
+      const shownNow = uiApi().layers
+      for (const v of project.vias) {
+        if ((!alone || viaLayers(project.board, v).includes(alone)) && pointInBox(v, box) && viaShown(shownNow, viaKinds, v.id)) ids.push(`v:${v.id}`)
+      }
       ids.push(...marqueeShapes(worldShapes(project), box, vis))
       ids.push(...marqueeTexts(project, box, vis))
       ids.push(...marqueeBoardObjects(project, box, vis))
@@ -1270,12 +1293,20 @@ export function PcbEditor() {
   const drawn = (l: CopperLayer) => copperOn(l) && (otherLayers !== "hide" || l === front)
   const lookOf = (l: CopperLayer) => copperLook(l, l === front, otherLayers)
   const behind = layerOrder.filter((l) => l !== front && drawn(l))
-  /** A via's ring as the board draws it, or null when none of its layers is drawn: one that does not run the whole stack (X5) in the colour of the layer it starts on, dashed. */
-  const viaLook = (v: Via): { ringColor: string; partial: boolean } | null => {
+  /**
+   * A via's ring as the board draws it, or null when none of its layers is drawn or the Layers menu hides its kind: one that does not run the
+   * whole stack (X5) in the colour of the layer it starts on, dashed, and softer or dimmed like that layer's tracks when it does not reach the
+   * front layer; a stitching via through the board dark, with a light drill.
+   */
+  const viaLook = (v: Via): { ringColor: string; partial: boolean; stitching: boolean } | null => {
+    if (!viaShown(layers, viaKinds, v.id)) return null
     const span = viaLayers(project.board, v)
     if (!span.some((l) => drawn(l))) return null
     const partial = v.kind !== undefined
-    return { ringColor: partial ? copperColor(span.find((l) => drawn(l)) ?? span[0]) : PCB.via, partial }
+    const stitches = !partial && viaKinds().has(v.id)
+    const starts = span.find((l) => drawn(l)) ?? span[0]
+    const ringColor = partial ? (span.includes(front) ? copperColor(starts) : lookOf(starts).track) : stitches ? PCB.stitchVia : PCB.via
+    return { ringColor, partial, stitching: stitches }
   }
   // An explicit highlight (from the net list) dims everything else; hover only outlines.
   const dimOthers = !!highlightNet
@@ -1575,7 +1606,7 @@ export function PcbEditor() {
             px,
           )}
           {project.vias
-            .filter((v) => selected.has(`v:${v.id}`) && viaLayers(project.board, v).some((l) => drawn(l)))
+            .filter((v) => selected.has(`v:${v.id}`) && viaShown(layers, viaKinds, v.id) && viaLayers(project.board, v).some((l) => drawn(l)))
             .map((v) => (
               <g key={v.id}>
                 <circle cx={v.x} cy={v.y} r={v.diameter / 2} fill={PCB.select} />
@@ -1619,10 +1650,10 @@ export function PcbEditor() {
       )
     })
   // A drag of parts on a big board keeps the drawing it began with (the parts it moves are seen where they were too) and draws them over it where they
-  // are: drawing the whole board again took seconds a frame on one of 1,566 parts. A drag that moves drawings, texts or a group's other things draws
+  // are: drawing the whole board again took seconds a frame on one of 1,566 parts. A drag that moves drawings, texts, vias or a group's other things draws
   // the board again, so they are seen where they are. A drag that reshapes tracks keeps it too, and draws the tracks it changed over it.
   const reshaping = mode.kind === "segmentDrag" || mode.kind === "vertexDrag"
-  const dragKept = pcb.items.length > DRAG_FOLLOW_ITEMS && ((mode.kind === "drag" && !mode.gids.length && !mode.texts.length && !mode.more.length) || reshaping)
+  const dragKept = pcb.items.length > DRAG_FOLLOW_ITEMS && ((mode.kind === "drag" && !mode.gids.length && !mode.texts.length && !mode.more.length && !mode.vias.length) || reshaping)
   const movedParts = dragKept && mode.kind === "drag" ? new Set(mode.ids) : null
   const reshapedTraces = dragKept && reshaping && dragBase ? (() => {
     const before = new Set(dragBase.traces)
@@ -1789,7 +1820,13 @@ export function PcbEditor() {
             {barComponent && !picker && <SelectionBar c={barComponent} t={t} />}
             <PeerCursors view="pcb" project={project} t={t} />
             {selectedOutline && outlinePaths?.[selectedOutline.path]?.segs[selectedOutline.seg] && mode.kind === "idle" && tool === "select" && !picker && (
-              <OutlineBar path={outlinePaths[selectedOutline.path]} index={selectedOutline.path} seg={selectedOutline.seg} t={t} />
+              <OutlineBar
+                path={outlinePaths[selectedOutline.path]}
+                index={selectedOutline.path}
+                seg={selectedOutline.seg}
+                cutout={outlineGeometry(project.board)?.rings.find((r) => r.path === selectedOutline.path && r.hole)?.box ?? null}
+                t={t}
+              />
             )}
             {picker && (
               <PickMenu
@@ -2255,14 +2292,20 @@ function OutlineHandles({ path, px }: { path: ShapePath; px: number }) {
   )
 }
 
-/** Floating bar above the selected piece of the outline: bend it into an arc or straighten it, add a corner, delete the shape. */
-function OutlineBar({ path, index, seg, t }: { path: ShapePath; index: number; seg: number; t: ViewTransform }) {
+/**
+ * Floating bar by the selected piece of the outline: bend it into an arc or straighten it, add a corner, delete the shape. The board's edge is picked by
+ * its edge only, so the bar sits just above the piece it acts on. A cutout is picked anywhere inside it (`hitsAt`), so the bar keeps off it, as a part's
+ * does: above it, below it where there is no room above, at the foot of the view where there is none below. Over the cutout, it would catch the second
+ * click of a double click there, and the Inspector would not open.
+ */
+function OutlineBar({ path, index, seg, cutout, t }: { path: ShapePath; index: number; seg: number; cutout: Box | null; t: ViewTransform }) {
   const s = path.segs[seg]
   const a = segStart(s)
   const b = segEnd(s)
   const mid = s.kind === "arc" ? s.mid : { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 }
   const left = mid.x * t.scale + t.tx
-  const top = Math.max(8, -mid.y * t.scale + t.ty - 46)
+  const above = cutout ? -cutout.maxY * t.scale + t.ty - 38 : -mid.y * t.scale + t.ty - 46
+  const top = cutout && above < 8 ? `min(${-cutout.minY * t.scale + t.ty + 8}px, calc(100% - 38px))` : Math.max(8, above)
   const btn = "flex h-6 items-center gap-1 rounded-[5px] px-1.5 text-white/80 hover:bg-white/10 hover:text-white disabled:pointer-events-none disabled:opacity-40"
   const run = (f: (p: Project) => Project | null) => projectApi().commit((p) => f(p) ?? p)
   const bendable = s.kind === "line" || s.kind === "arc"

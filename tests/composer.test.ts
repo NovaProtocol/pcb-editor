@@ -1,11 +1,11 @@
 // @vitest-environment jsdom
-import { AUTO_CHOICE } from "@cherryblossom/ai-models"
+import { AUTO_CHOICE, REPLACED_MODELS } from "@cherryblossom/ai-models"
 import { describe, expect, it } from "vitest"
 import { attachmentKind, attachmentMessage, cutText, joinPages, MAX_FILE_CHARS, type Attachment } from "../src/ai/attachments"
 import { chatTitle, parseChat, serializeChat } from "../src/ai/chatFile"
 import { compactHistory } from "../src/ai/compact"
 import type { ChatMessage } from "../src/ai/managedAi"
-import { autoChoice, chooseModel, maxTokensFor } from "../src/ai/modelChoice"
+import { autoChoice, chooseModel, effortFor, thinkingFor } from "../src/ai/modelChoice"
 import { OMITTED_ATTACHED, pictureMessage, pruneImages } from "../src/ai/vision/messages"
 import { AUTO_MODEL, DEFAULT_SETTINGS, loadSettings } from "../src/store/settings"
 import type { Entry } from "../src/store/copilotStore"
@@ -25,8 +25,19 @@ describe("Auto", () => {
     expect(chooseModel(MODELS, { model: "vendor/strong", efforts: { "vendor/strong": "high" } })).toEqual({ model: "vendor/strong", effort: "high", auto: false })
     expect(chooseModel(MODELS, { model: "vendor/retired", efforts: {} })).toEqual({ ...AUTO_CHOICE, auto: true })
     expect(chooseModel(MODELS, { model: AUTO_MODEL, efforts: {} })).toEqual({ ...AUTO_CHOICE, auto: true })
-    expect(maxTokensFor("high")).toBeGreaterThan(maxTokensFor("medium"))
-    expect(maxTokensFor("high")).toBeLessThanOrEqual(64_000)
+  })
+
+  it("runs a model's default effort when the stored one isn't among the model's own", () => {
+    expect(effortFor({ efforts: { "vendor/strong": "max" } }, "vendor/strong")).toBe("medium")
+    // This build's stand-in roster offers every model low to high.
+    expect(effortFor({ efforts: { "vendor/strong": "high" } }, "vendor/strong")).toBe("high")
+  })
+
+  it("sends every model its effort alone, with the proxy's whole ceiling for thinking and reply", () => {
+    for (const effort of ["low", "medium", "high", "xhigh", "max"] as const) {
+      // Never `reasoning.max_tokens`: the provider ignores a budget on Claude 5.5, which would then run at its default effort.
+      expect(thinkingFor({ effort })).toEqual({ max_tokens: 64_000, reasoning: { effort } })
+    }
   })
 
   it("is the default, and a model picked before Auto stays picked", () => {
@@ -37,6 +48,12 @@ describe("Auto", () => {
     }
     expect(stored({ model: null })).toMatchObject({ model: AUTO_MODEL })
     expect(stored({ model: MODELS[0], efforts: { [MODELS[1]]: "low", x: "turbo" } })).toMatchObject({ model: MODELS[0], efforts: { [MODELS[1]]: "low" } })
+    // A pick saved for a retired model carries over to its replacement, effort and all, unless the replacement has its own.
+    for (const [from, to] of Object.entries(REPLACED_MODELS)) {
+      expect(stored({ model: from, efforts: { [from]: "high" } })).toMatchObject({ model: to, efforts: { [to]: "high" } })
+      expect(stored({ model: from, efforts: { [from]: "high" } }).efforts).not.toHaveProperty(from)
+      expect(stored({ model: to, efforts: { [to]: "low", [from]: "high" } }).efforts).toEqual({ [to]: "low" })
+    }
     localStorage.removeItem("cherryblossom:editor:settings")
   })
 })

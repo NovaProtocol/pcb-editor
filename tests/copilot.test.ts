@@ -102,7 +102,7 @@ describe("copilot over managed AI", () => {
     expect(first.headers["x-trace-id"]).toMatch(/^[0-9a-f-]{36}$/)
     expect(second.headers["x-trace-id"]).toBe(first.headers["x-trace-id"])
     // Auto on a plan without its model: the plan's first. Nothing the proxy refuses.
-    expect(first.body).toMatchObject({ model: "vendor/small", stream: true, tool_choice: "auto", max_tokens: 32000, reasoning: { effort: "medium" } })
+    expect(first.body).toMatchObject({ model: "vendor/small", stream: true, tool_choice: "auto", max_tokens: 64000, reasoning: { effort: "medium" } })
     for (const field of ["provider", "models", "fallbacks", "plugins"]) expect(first.body).not.toHaveProperty(field)
     const tools = first.body!.tools as { type: string; function: { name: string } }[]
     expect(tools.every((t) => t.type === "function")).toBe(true)
@@ -160,17 +160,17 @@ describe("copilot over managed AI", () => {
     useUi.setState({ settings: { ...DEFAULT_SETTINGS, model: "vendor/large" } })
     replies = [() => textTurn()]
     await run("hi")
-    expect(chatCalls()[0].body).toMatchObject({ model: "vendor/large", reasoning: { effort: "medium" }, max_tokens: 32000 })
+    expect(chatCalls()[0].body).toMatchObject({ model: "vendor/large", reasoning: { effort: "medium" }, max_tokens: 64000 })
 
     useUi.setState({ settings: { ...DEFAULT_SETTINGS, model: "vendor/large", efforts: { "vendor/large": "high" } } })
     replies = [() => textTurn()]
     await run("hi there")
-    expect(chatCalls()[1].body).toMatchObject({ model: "vendor/large", reasoning: { effort: "high" }, max_tokens: 48000 })
+    expect(chatCalls()[1].body).toMatchObject({ model: "vendor/large", reasoning: { effort: "high" }, max_tokens: 64000 })
 
     useUi.setState({ settings: { ...DEFAULT_SETTINGS, model: "vendor/retired" } })
     replies = [() => textTurn()]
     await run("hi again")
-    expect(chatCalls()[2].body).toMatchObject({ model: "vendor/small", reasoning: { effort: "medium" }, max_tokens: 32000 })
+    expect(chatCalls()[2].body).toMatchObject({ model: "vendor/small", reasoning: { effort: "medium" }, max_tokens: 64000 })
   })
 
   it("on Auto, runs every request on Auto's model at its effort, whatever it asks for", async () => {
@@ -183,9 +183,9 @@ describe("copilot over managed AI", () => {
   })
 
   it("drops a prompt nothing answered, so the next message doesn't resend it", async () => {
-    replies = [() => Response.json({ error: { type: "upstream_error", message: "Failed to reach the model provider." } }, { status: 502 }), () => textTurn()]
+    replies = [() => Response.json({ error: { type: "upstream_error", message: "Couldn't reach the AI provider. Try again in a moment." } }, { status: 502 }), () => textTurn()]
     const failed = await run("add 10 LEDs")
-    expect(failed.find((e) => e.type === "error")).toMatchObject({ message: "Failed to reach the model provider.", kind: "error" })
+    expect(failed.find((e) => e.type === "error")).toMatchObject({ message: "Couldn't reach the AI provider. Try again in a moment.", kind: "error" })
 
     await run("add a regulator")
     const messages = chatCalls()[1].body!.messages as { role: string; content: unknown }[]
@@ -225,7 +225,22 @@ describe("copilot over managed AI", () => {
 
   it("doesn't ask the user to sign in for the upstream's own 401", async () => {
     replies = [() => Response.json({ error: { message: "No auth credentials found", code: 401 } }, { status: 401 })]
-    expect((await run("hi")).find((e) => e.type === "error")).toMatchObject({ kind: "error", message: "No auth credentials found" })
+    expect((await run("hi")).find((e) => e.type === "error")).toMatchObject({ kind: "error" })
+  })
+
+  it("never shows the AI provider's own words, which name it", async () => {
+    // Passed through raw, a 429 included: it is the provider limiting the server's key, not the user's plan.
+    for (const status of [402, 429, 503]) {
+      replies = [() => Response.json({ error: { message: "Insufficient credits. Add more at https://openrouter.ai/credits", code: status } }, { status })]
+      const error = (await run("hi")).find((e) => e.type === "error")
+      expect(error).toMatchObject({ kind: "error", message: "The AI provider is unavailable right now. Try again in a moment." })
+      expect(error).not.toHaveProperty("offer")
+    }
+  })
+
+  it("shows the proxy's words for a provider that is busy, not the plan's limit", async () => {
+    replies = [() => Response.json({ error: { type: "upstream_error", message: "The AI provider is busy right now. Try again in a moment." } }, { status: 503 })]
+    expect((await run("hi")).find((e) => e.type === "error")).toMatchObject({ kind: "error", message: "The AI provider is busy right now. Try again in a moment." })
   })
 
   it("never calls a model for a plan without the copilot", async () => {
@@ -248,10 +263,10 @@ describe("copilot over managed AI", () => {
     expect(useAccount.getState().status).toBe("signedOut")
   })
 
-  it("reports an error that arrives mid-stream", async () => {
-    replies = [() => sse({ choices: [{ delta: { content: "Adding" } }] }, { error: { message: "Provider overloaded" } })]
+  it("reports an error that arrives mid-stream, in its own words", async () => {
+    replies = [() => sse({ choices: [{ delta: { content: "Adding" } }] }, { error: { message: "OpenRouter: provider overloaded", code: 502 } })]
     const events = await run("add an LED")
-    expect(events.find((e) => e.type === "error")).toMatchObject({ message: "Provider overloaded" })
+    expect(events.find((e) => e.type === "error")).toMatchObject({ message: "The AI provider stopped with an error. Try again." })
   })
 
   it("answers a call whose arguments aren't JSON with an error result", async () => {

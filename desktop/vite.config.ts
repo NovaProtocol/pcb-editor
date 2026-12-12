@@ -3,11 +3,11 @@ import { defineConfig, type Plugin } from "vite"
 import react from "@vitejs/plugin-react"
 import tailwindcss from "@tailwindcss/vite"
 import { themeScript } from "../src/store/themeScript"
-import { hostAliases } from "../vite.config"
+import { hostAliases } from "../host/aliases"
 
-// The app's pages, built from the editor's own code as the web build is (`../vite.config.ts`): the
-// editor (`index.html`), the hidden window the MCP server's tools run in (`tools.html`) and Connect
-// Your AI (`connect.html`). Served by the main process from `out/renderer`.
+// The app's pages, built from the editor's own code (`../src`): the editor (`index.html`), the hidden
+// window the MCP server's tools run in (`tools.html`) and Connect Your AI (`connect.html`). Served by
+// the main process from `out/renderer`.
 
 const here = (p: string) => fileURLToPath(new URL(p, import.meta.url))
 

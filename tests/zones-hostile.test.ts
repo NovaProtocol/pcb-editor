@@ -22,7 +22,7 @@ describe("zones that are not what they should be", () => {
     expect(Date.now() - start).toBeLessThan(20_000)
   })
 
-  // Boards of the board corpus whose X-ray never came out (packages/editor `boardXraySvg`, fed by these fills).
+  // Boards of the board corpus whose X-ray (drawn from these fills) never came out.
   it("a round board, or one with round ends, fills: a corner radius of half a side leaves no rectangle to grow", () => {
     const big = [{ x: -30, y: -30 }, { x: 30, y: -30 }, { x: 30, y: 30 }, { x: -30, y: 30 }]
     for (const board of [{ width: 40, height: 40, cornerRadius: 20 }, { width: 50, height: 30, cornerRadius: 15 }, { width: 30, height: 50, cornerRadius: 15 }]) {

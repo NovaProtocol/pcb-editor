@@ -65,6 +65,10 @@ export interface LayerVisibility {
   bottom: boolean
   silk: boolean
   ratsnest: boolean
+  /** Vias that carry a connection: a track or a pad touches them. */
+  vias: boolean
+  /** Vias that only tie pours together (`stitchingVias` in `editor/pcb/viaRoles.ts`). */
+  stitchingVias: boolean
   courtyard: boolean
   board: boolean
   /** Pin names on pads and net names along traces. */
@@ -186,7 +190,7 @@ export const useUi = create<UiState>((set, get) => ({
   selection: [],
   highlightNet: null,
   activeLayer: "top",
-  layers: { top: true, bottom: true, silk: true, ratsnest: true, courtyard: false, board: true, labels: true },
+  layers: { top: true, bottom: true, silk: true, ratsnest: true, vias: true, stitchingVias: true, courtyard: false, board: true, labels: true },
   hiddenCopper: {},
   viaKind: "through",
   viaTo: null,

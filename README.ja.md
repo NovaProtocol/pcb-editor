@@ -356,20 +356,11 @@ Send の横のメニューでエージェントを選んで、頼むだけです
 - **編集は変更として伝わる。** すべての編集はプロジェクトの要素に対する変更のリストとして記述され
   （`host/project-changes.ts`）、開いているすべてのコピーで同じように適用されます。そのため 2 つのウィンドウでも、
   ブラウザ版アプリの 2 人でも、互いに上書きすることなく 1 つのプロジェクトを編集できます。
-- **無料ツールのエンジン。** trycherryblossom.com にあるログイン不要のツール、
-  [KiCad ビューア](https://www.trycherryblossom.com/tools/kicad-viewer)、
-  [PCB 設計チェッカー](https://www.trycherryblossom.com/tools/pcb-design-checker)、
-  [BOM ジェネレーター](https://www.trycherryblossom.com/tools/bom-generator)、
-  [自動配線ツール](https://www.trycherryblossom.com/tools/pcb-autorouter)、
-  [KiCad → Altium コンバーター](https://www.trycherryblossom.com/tools/kicad-to-altium-converter)は、
-  このエディタのインポート、チェック、配線エンジン、エクスポートを訪問者のブラウザ上で動かしています
-  （[`src/freetools.ts`](src/freetools.ts)）。基板データがマシンの外に出ることはありません。
 - **徹底したテスト。** 5,000 件を超えるユニットテスト。ランダムなシートにランダムな編集を加える
   ファザー、Circuit JSON と KiCad を経由するラウンドトリップ、書き出した STEP と KiCad データの
   読み戻し検証、Altium と EAGLE の設計の読み込みと比較、さらにコピーの場所を指定すればオープンソースの
   KiCad 基板約 1,500 枚を読み込むコーパステスト（`npm run test:corpus`）を含みます。加えて、
-  実際のブラウザでエディタを操作する Playwright のテストスイートと、アプリを起動して MCP 経由で操作する
-  Electron のテストスイートもあります。
+  アプリを起動し、ウィンドウ内のエディタを操作して MCP サーバーを呼び出す Electron のテストスイートもあります。
 
 ## ソースからビルド
 
@@ -380,20 +371,17 @@ git clone https://github.com/cherryblossomhq/pcb-editor
 cd pcb-editor
 npm install && npm --prefix desktop install
 npm run desktop        # アプリをビルドして開く
+npm run desktop:dev    # 開発ビルド（エディタのテスト用フック付き）
 npm run desktop:dist   # この OS 用のインストーラーを desktop/release/ に作成
 ```
 
 環境変数も API キーも、用意すべき外部サービスも不要です。
 アプリ自体のガイドは [`desktop/README.md`](desktop/README.md) にあります。
 
-エディタはブラウザのタブでも動きます。`src/` に手を入れるときは、これがいちばん速く試せる方法です。
-
 ```bash
-npm run dev          # http://localhost:5173 でエディタを起動
-npm run check        # 型チェック、ユニットテスト、本番ビルド
-npm run test:e2e     # ブラウザテスト（初回のみ先に npm run test:e2e:install を実行）
+npm run check                       # エディタの型チェックとユニットテスト
 npm --prefix desktop run check      # デスクトップアプリの型チェック、テスト、ビルド
-npm --prefix desktop run test:e2e   # アプリを起動して MCP 経由で操作
+npm --prefix desktop run test:e2e   # アプリを起動し、エディタと MCP サーバーを操作
 ```
 
 初めてのコントリビューターと AI エージェントは、まず [`AGENTS.md`](AGENTS.md) を読んでください。

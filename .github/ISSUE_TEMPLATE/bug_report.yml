@@ -41,8 +41,8 @@ body:
   - type: input
     id: environment
     attributes:
-      label: Browser and OS
-      placeholder: "Chrome 141 on macOS 15"
+      label: OS
+      placeholder: "macOS 15 on Apple silicon"
     validations:
       required: true
 
@@ -56,5 +56,5 @@ body:
     id: console
     attributes:
       label: Console output
-      description: Any errors from the browser devtools console.
+      description: Any errors from the developer tools' console (View › Toggle Developer Tools).
       render: shell

@@ -1,5 +1,5 @@
 import { uid } from "../lib/id"
-import { round } from "../lib/geometry"
+import { round, samePoint } from "../lib/geometry"
 import { classValues } from "./netClasses"
 import { anchorSide } from "./zoneLayers"
 import { copperLayers, defaultStackup, flipLayer, isInner, kicadLayerName, layerIndex, layerOfKicadName, MAX_COPPER_LAYERS, viaBetween, withCopperCount } from "./stack"
@@ -75,6 +75,23 @@ export function setViaKind(project: Project, id: string, to: "through" | "partia
   // A "blind or buried" via that would be through the board is blind: the choice was a via that is not through.
   const kind = to === "micro" ? "micro" : span.kind ?? "blind"
   return touch({ ...project, vias: project.vias.map((x) => (x.id === id ? { ...rest, kind, from: span.from ?? from, to: span.to ?? other } : x)) })
+}
+
+/**
+ * Vias moved by (dx, dy), the ends and corners of the tracks on them dragged along, as `move_via` moves one: a via dragged in the PCB view keeps its
+ * tracks. The same project when nothing moves.
+ */
+export function moveVias(project: Project, ids: readonly string[], dx: number, dy: number): Project {
+  const want = new Set(ids)
+  const vias = project.vias.filter((v) => want.has(v.id))
+  if (!vias.length || (dx === 0 && dy === 0)) return project
+  const to = (p: Vec2): Vec2 => ({ x: round(p.x + dx, 4), y: round(p.y + dy, 4) })
+  const on = (p: Vec2) => vias.some((v) => samePoint(p, v))
+  return touch({
+    ...project,
+    traces: project.traces.map((t) => (t.points.some(on) ? { ...t, points: t.points.map((p) => (on(p) ? to(p) : p)) } : t)),
+    vias: project.vias.map((v) => (want.has(v.id) ? { ...v, ...to(v) } : v)),
+  })
 }
 
 /** The layer after `layer` in the stack, or the one before it, going round: where a track goes on from a via. */

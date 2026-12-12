@@ -28,12 +28,12 @@ import { defaultDrawWidth, EDGE_CUTS_LAYER, DRAW_TOOL_KEYS, DRAW_TOOL_NAMES, dra
 import { TEXT_TOOL_KEY } from "../editor/pcb/textEditing"
 import { KEEPOUT_TOOL_KEY, PLACEMENT_TOOL_KEY, ZONE_TOOL_KEY } from "../editor/pcb/zoneEditing"
 import { isWholeBoardPour } from "../model/zones"
-import { IconButton, Segmented } from "../ui/controls"
+import { IconButton, Segmented, useDismiss } from "../ui/controls"
 import { Select } from "../ui/select"
 import { ToolGroup, type ToolChoice } from "../ui/ToolGroup"
 import { CleanupButton } from "./CleanupButton"
 import { CopperLayerList } from "./CopperLayerList"
-import { AT_LEFT } from "../ui/canvasInset"
+import { AT_LEFT, AT_RIGHT } from "../ui/canvasInset"
 
 const shell = "pointer-events-auto flex items-center gap-0.5 rounded-[10px] border border-line bg-surface/95 p-1 shadow-float backdrop-blur"
 
@@ -161,12 +161,31 @@ function LabelOptions() {
   )
 }
 
-const LAYER_NAMES: [keyof LayerVisibility, string, string | null][] = [
-  ["silk", "Silkscreen", PCB.silk],
-  ["courtyard", "Courtyards", PCB.courtyard],
-  ["board", "Board edge", PCB.edge],
-  ["ratsnest", "Ratsnest", null],
-  ["labels", "Pin and net labels", null],
+/** A switch of the Layers menu: what it shows, and its swatch (a via's is its ring and its drill). */
+interface LayerSwitch {
+  key: keyof LayerVisibility
+  label: string
+  color?: string
+  hole?: string
+  edge?: string
+  title?: string
+}
+
+/** The Layers menu's switches, in groups a line divides: what is drawn on the board, its vias by kind, and the marks over it. */
+const LAYER_GROUPS: LayerSwitch[][] = [
+  [
+    { key: "silk", label: "Silkscreen", color: PCB.silk },
+    { key: "courtyard", label: "Courtyards", color: PCB.courtyard },
+    { key: "board", label: "Board edge", color: PCB.edge },
+  ],
+  [
+    { key: "vias", label: "Routing vias", color: PCB.via, hole: PCB.hole, title: "Vias that carry a connection: a track or a pad touches them" },
+    { key: "stitchingVias", label: "Stitching vias", color: PCB.stitchVia, hole: PCB.stitchViaHole, edge: PCB.stitchViaEdge, title: "Vias that only tie pours together" },
+  ],
+  [
+    { key: "ratsnest", label: "Ratsnest" },
+    { key: "labels", label: "Pin and net labels" },
+  ],
 ]
 
 /** The ways the other copper layers are drawn, as the toolbar and the Layers menu name them. */
@@ -443,6 +462,11 @@ export function PcbToolbar() {
   const drawingLayers = useMemo(() => (project ? usedShapeLayers(worldShapes(project), worldTexts(project).map((t) => t.layer)) : []), [project])
   const [showLayers, setShowLayers] = useState(false)
   const [pickLayer, setPickLayer] = useState(false)
+  // Both menus close on Escape or a press outside them, as the app's other menus do.
+  const layersMenu = useRef<HTMLDivElement>(null)
+  const layerPicker = useRef<HTMLDivElement>(null)
+  useDismiss(layersMenu, showLayers, () => setShowLayers(false))
+  useDismiss(layerPicker, pickLayer, () => setPickLayer(false))
   const stack = useMemo(() => (project ? copperLayers(project.board) : (["top", "bottom"] as const)), [project])
   const hasPours = useProjectStore((s) => (s.project?.zones.filter(isWholeBoardPour).length ?? 0) > 0)
   const viewer = useProjectStore((s) => s.role === "viewer")
@@ -489,9 +513,10 @@ export function PcbToolbar() {
     void withBoard("layout_pcb", placeUnplaced).then((done) => setStatus(done.ok ? done.value : done.message))
   }
 
+  // Kept between the panels (`AT_RIGHT`): a 4-layer board's layer and via pickers wrap under the tools rather than run under the right panel.
   return (
-    <div className={`pointer-events-none absolute ${AT_LEFT} top-3 z-10 flex flex-col items-start gap-2`}>
-      <div className="flex items-start gap-2">
+    <div className={`pointer-events-none absolute ${AT_LEFT} ${AT_RIGHT} top-3 z-10 flex flex-col items-start gap-2`}>
+      <div className="flex flex-wrap items-start gap-2">
         <div className={shell}>
           <IconButton label="Select and move" shortcut="S" active={tool === "select"} onClick={() => setTool("select")}>
             <MousePointer2 size={16} />
@@ -561,7 +586,7 @@ export function PcbToolbar() {
               }))}
             />
           ) : (
-            <div className="relative">
+            <div ref={layerPicker} className="relative">
               <button
                 type="button"
                 aria-label="Copper layer"
@@ -597,12 +622,12 @@ export function PcbToolbar() {
               )}
             </label>
           )}
-          <div className="relative">
+          <div ref={layersMenu} className="relative">
             <IconButton label="Layers" hint="Choose which layers are drawn" active={showLayers} aria-expanded={showLayers} onClick={() => setShowLayers(!showLayers)}>
               <Eye size={16} />
             </IconButton>
             {showLayers && (
-              <div className="absolute left-0 top-10 max-h-[70vh] w-[236px] max-w-[calc(100vw-24px)] overflow-y-auto overflow-x-hidden rounded-[10px] border border-line bg-surface p-1.5 shadow-menu">
+              <div className="absolute right-0 top-10 max-h-[70vh] w-[236px] max-w-[calc(100vw-24px)] overflow-y-auto overflow-x-hidden rounded-[10px] border border-line bg-surface p-1.5 shadow-menu">
                 <div className="space-y-2 px-2 pb-1.5 pt-1">
                   <div className="space-y-1">
                     <div className="text-[11px] font-medium uppercase tracking-wide text-ink-3">Other layers</div>
@@ -616,14 +641,20 @@ export function PcbToolbar() {
                 <div className="mx-2 my-1 border-t border-line" />
                 {project && <CopperLayerList board={project.board} />}
                 <div className="mx-2 my-1 border-t border-line" />
-                {LAYER_NAMES.map(([key, label, color], i) => (
-                  <div key={key}>
-                    {i > 0 && !color && LAYER_NAMES[i - 1][2] && <div className="mx-2 my-1 border-t border-line" />}
-                    <label className="flex cursor-pointer items-center gap-2 rounded-[6px] px-2 py-1.5 text-[12.5px] hover:bg-chrome">
-                      <input type="checkbox" checked={layers[key]} onChange={() => toggleLayer(key)} className="accent-select" />
-                      <span className="min-w-0 flex-1 truncate whitespace-nowrap">{label}</span>
-                      {color && <span className="h-2.5 w-2.5 rounded-full" style={{ background: color }} aria-hidden />}
-                    </label>
+                {LAYER_GROUPS.map((group, g) => (
+                  <div key={g}>
+                    {g > 0 && <div className="mx-2 my-1 border-t border-line" />}
+                    {group.map(({ key, label, color, hole, edge, title }) => (
+                      <label key={key} title={title} className="flex cursor-pointer items-center gap-2 rounded-[6px] px-2 py-1.5 text-[12.5px] hover:bg-chrome">
+                        <input type="checkbox" checked={layers[key]} onChange={() => toggleLayer(key)} className="accent-select" />
+                        <span className="min-w-0 flex-1 truncate whitespace-nowrap">{label}</span>
+                        {color && (
+                          <span className="flex h-2.5 w-2.5 items-center justify-center rounded-full" style={{ background: color, boxShadow: edge ? `inset 0 0 0 1px ${edge}` : undefined }} aria-hidden>
+                            {hole && <span className="h-1 w-1 rounded-full" style={{ background: hole }} />}
+                          </span>
+                        )}
+                      </label>
+                    ))}
                   </div>
                 ))}
                 {drawingLayers.length > 0 && (

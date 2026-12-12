@@ -79,6 +79,8 @@ export class ManagedAiError extends Error {
 }
 
 const SIGN_IN = "Sign in to use Sakura."
+const PROVIDER_DOWN = "The AI provider is unavailable right now. Try again in a moment."
+const PROVIDER_STOPPED = "The AI provider stopped with an error. Try again."
 
 function url(path: string) {
   return host?.baseUrl ? new URL(path, host.baseUrl).toString() : path
@@ -108,18 +110,20 @@ export async function responseError(res: Response): Promise<ManagedAiError> {
   try {
     const body = (await res.json()) as Partial<ApiErrorResponse> & { error?: { code?: string | number } }
     type = typeof body.error?.type === "string" ? body.error.type : undefined
-    message = typeof body.error?.message === "string" ? body.error.message : undefined
+    // Only the proxy's own words are shown: an error with no `type` is the AI provider's, and names it.
+    message = type && typeof body.error?.message === "string" ? body.error.message : undefined
     const window: unknown = body.error?.limit
     limit = window === "minute" || window === "day" || window === "month" ? window : undefined
-    // OpenRouter's own errors pass through carrying a `code` and no `type`.
-    upstream = !type && body.error?.code !== undefined
+    // The AI provider's failure: the proxy says `upstream_error`; one passed through raw carries a `code` and no `type`.
+    upstream = type === "upstream_error" || (!type && body.error?.code !== undefined)
   } catch {
     // not JSON: a gateway page or an empty body
   }
   const retry = Number(res.headers.get("retry-after"))
   const retryAfter = Number.isFinite(retry) && retry > 0 ? retry : undefined
-  // An upstream 401 is the server's key, not the user's session: signing in again wouldn't fix it.
-  if (type === "not_authenticated" || (res.status === 401 && !upstream)) {
+  // The provider's 401 or 429 is about the server's key, not the user's session or plan: signing in or upgrading wouldn't fix it.
+  if (upstream) return new ManagedAiError(message ?? PROVIDER_DOWN, "error", res.status, type, retryAfter)
+  if (type === "not_authenticated" || res.status === 401) {
     return new ManagedAiError(SIGN_IN, "signin", res.status, type)
   }
   if (type === "plan_required" || type === "model_not_allowed") {
@@ -301,8 +305,9 @@ export async function streamChat(body: Record<string, unknown>, { signal, traceI
   const calls = new Map<number, { id: string; name: string; args: string }>()
   await readSse(res.body, (payload) => {
     const chunk = payload as Chunk
-    // A provider failure after the stream started arrives as a chunk of a 200 response.
-    if (chunk.error) throw new ManagedAiError(chunk.error.message || "The model stopped with an error. Try again.", "error")
+    // A provider failure after the stream started arrives as a chunk of a 200 response. Its message is the provider's
+    // own and may name it, so it isn't shown.
+    if (chunk.error) throw new ManagedAiError(PROVIDER_STOPPED, "error")
     const choice = chunk.choices?.[0]
     if (!choice) return
     const delta = choice.delta

@@ -34,19 +34,15 @@
     "node": ">=24"
   },
   "scripts": {
-    "dev": "vite",
-    "build": "tsc --noEmit && vite build",
-    "preview": "vite preview",
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
     "test:watch": "vitest",
     "test:corpus": "vitest run tests/corpus",
-    "test:e2e": "playwright test",
-    "test:e2e:install": "playwright install chromium",
     "examples": "vitest run tests/templates.test.ts -t \"ships as built\" -u",
     "library-models": "KICAD_FETCH=1 vitest run tests/library-models.generate.test.ts",
-    "check": "npm run typecheck && npm run test && npm run build",
+    "check": "npm run typecheck && npm run test",
     "desktop": "npm --prefix desktop start",
+    "desktop:dev": "npm --prefix desktop run dev",
     "desktop:dist": "npm --prefix desktop run dist"
   },
   "dependencies": {

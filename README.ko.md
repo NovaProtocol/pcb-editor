@@ -368,21 +368,12 @@ AI 패널(`⌃L`)은 이미 갖고 있는 코딩 에이전트를 내 플랜으�
   (`host/project-changes.ts`)으로 기록되고 열려 있는 모든 사본에 같은 방식으로
   적용되므로, 두 창이, 또는 브라우저 앱에서는 두 사람이 서로의 작업을 덮어쓰지 않고
   한 프로젝트를 편집할 수 있습니다.
-- **무료 도구의 엔진.** trycherryblossom.com의 로그인 없이 쓰는 도구들, 즉
-  [KiCad 뷰어](https://www.trycherryblossom.com/tools/kicad-viewer),
-  [PCB 설계 검사기](https://www.trycherryblossom.com/tools/pcb-design-checker),
-  [BOM 생성기](https://www.trycherryblossom.com/tools/bom-generator),
-  [오토라우터](https://www.trycherryblossom.com/tools/pcb-autorouter),
-  [KiCad-Altium 변환기](https://www.trycherryblossom.com/tools/kicad-to-altium-converter)는
-  이 에디터의 가져오기, 검사, 라우터, 내보내기를 방문자의 브라우저에서 실행합니다
-  ([`src/freetools.ts`](src/freetools.ts)). 보드는 사용자 컴퓨터 밖으로 나가지 않습니다.
 - **철저한 테스트.** 5,000개가 넘는 단위 테스트가 있습니다. 무작위 시트에 무작위
   편집을 퍼붓는 퍼저, Circuit JSON과 KiCad를 거치는 왕복 변환, 내보낸 STEP과 KiCad
   파일을 다시 읽어 검사하는 테스트, Altium·EAGLE 설계를 가져와 비교하는 테스트, 그리고
   사본 위치를 지정하면 오픈소스 KiCad 보드 약 1,500개를 가져오는 코퍼스 테스트
-  (`npm run test:corpus`)가 포함됩니다. 여기에 실제 브라우저에서 에디터를 구동하는
-  Playwright 테스트 스위트와, 앱을 실행해 MCP로 조작하는 Electron 테스트 스위트도
-  있습니다.
+  (`npm run test:corpus`)가 포함됩니다. 여기에 앱을 실행해 창 안의 에디터를 조작하고
+  MCP 서버를 호출하는 Electron 테스트 스위트도 있습니다.
 
 ## 소스에서 빌드하기
 
@@ -393,21 +384,17 @@ git clone https://github.com/cherryblossomhq/pcb-editor
 cd pcb-editor
 npm install && npm --prefix desktop install
 npm run desktop        # 앱을 빌드하고 열기
+npm run desktop:dev    # 개발 빌드 (에디터의 테스트용 훅 포함)
 npm run desktop:dist   # 이 OS용 설치 파일을 desktop/release/에 생성
 ```
 
 환경 변수도, API 키도, 따로 준비할 서비스도 필요 없습니다.
 앱 자체의 가이드는 [`desktop/README.md`](desktop/README.md)에 있습니다.
 
-에디터는 브라우저 탭에서도 실행되며, `src/`를 작업할 때는 이쪽이 가장 빠르게
-반복할 수 있는 방법입니다.
-
 ```bash
-npm run dev          # 에디터를 http://localhost:5173에서 실행
-npm run check        # 타입 검사, 단위 테스트, 프로덕션 빌드
-npm run test:e2e     # 브라우저 테스트 스위트 (처음 한 번은 npm run test:e2e:install 먼저 실행)
+npm run check                       # 에디터의 타입 검사와 단위 테스트
 npm --prefix desktop run check      # 데스크톱 앱의 타입 검사, 테스트, 빌드
-npm --prefix desktop run test:e2e   # 앱을 실행해 MCP로 조작
+npm --prefix desktop run test:e2e   # 앱을 실행해 에디터와 MCP 서버를 조작
 ```
 
 처음 기여하는 분과 AI 에이전트는 [`AGENTS.md`](AGENTS.md)부터 읽어 주세요. 아키텍처,

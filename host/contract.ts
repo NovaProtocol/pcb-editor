@@ -7,8 +7,8 @@
  * shapes. This build hands the editor none of them, so nothing here is ever
  * fetched; the editor is written against the types, so they live here.
  *
- * Types only: nothing in this file survives compilation. `vite.config.ts`,
- * `vitest.config.ts` and `tsconfig.json` alias the package name to it.
+ * Types only: nothing in this file survives compilation. `host/aliases.ts`,
+ * `desktop/build.mjs` and both `tsconfig.json` files alias the package name to it.
  */
 
 /**
@@ -576,8 +576,10 @@ export interface FabCartResponse {
  * Every error body the proxy produces has this shape.
  *
  * `type` is intentionally widened to `string` rather than {@link ApiErrorType}:
- * a model provider's own errors pass through in the OpenAI-compatible error
- * shape, so a client may legitimately see a type it has never heard of.
+ * a client parsing a response may meet a body the proxy didn't write (a
+ * gateway's, or an older deployment's). Narrow with {@link ApiErrorType} when
+ * *producing* an error, stay wide when consuming one. The AI provider's own
+ * error bodies never pass through: they would name it.
  */
 export interface ApiErrorResponse {
   error: {

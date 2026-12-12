@@ -1,4 +1,4 @@
-import { REASONING_EFFORTS, type ReasoningEffort } from "@cherryblossom/ai-models"
+import { REASONING_EFFORTS, REPLACED_MODELS, type ReasoningEffort } from "@cherryblossom/ai-models"
 import type { LengthUnit } from "../model/rules"
 
 function read<T>(key: string): T | null {
@@ -112,7 +112,7 @@ export function loadSettings(): Settings {
   const stored = read<Record<string, unknown>>(SETTINGS_KEY)
   const settings: Settings = {
     // Stored as null before Auto existed.
-    model: typeof stored?.model === "string" && stored.model ? stored.model : AUTO_MODEL,
+    model: typeof stored?.model === "string" && stored.model ? (REPLACED_MODELS[stored.model] ?? stored.model) : AUTO_MODEL,
     efforts: effortsOf(stored?.efforts),
     agent: typeof stored?.agent === "string" && stored.agent ? stored.agent : null,
     agentModels: stringsOf(stored?.agentModels),
@@ -155,7 +155,15 @@ function stringListsOf(v: unknown): Record<string, string[]> {
 
 function effortsOf(v: unknown): Record<string, ReasoningEffort> {
   if (!v || typeof v !== "object" || Array.isArray(v)) return {}
-  return Object.fromEntries(Object.entries(v).filter((e): e is [string, ReasoningEffort] => REASONING_EFFORTS.includes(e[1] as ReasoningEffort)))
+  const efforts: Record<string, ReasoningEffort> = {}
+  for (const [id, effort] of Object.entries(v)) {
+    if (!REASONING_EFFORTS.includes(effort as ReasoningEffort)) continue
+    const to = REPLACED_MODELS[id]
+    // A retired model's effort carries over unless its replacement already has its own.
+    if (to) efforts[to] ??= effort as ReasoningEffort
+    else efforts[id] = effort as ReasoningEffort
+  }
+  return efforts
 }
 
 function exportModelsOf(v: unknown): ExportModelSettings {

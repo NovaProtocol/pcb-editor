@@ -618,6 +618,7 @@ export function ShownSheetInspector({ project, path }: { project: Project; path:
   return (
     <Section
       title="Sheet"
+      id="sheet"
       navigation={
         parent && (
           <Button onClick={() => uiApi().setSheet(parent.path)} title="Show the sheet this one is on (⌥↑)">

@@ -53,7 +53,7 @@ import { PartTextsSection, TextInspector } from "./TextPanels"
 import { removeBoardTexts, removePartText } from "../model/textOps"
 import { parseTextId, worldTexts } from "../model/texts"
 import { landSelectionOwner, selectedGraphicIds } from "./shapeInspector"
-import { ExactDrawingInspector, ExactDrawingsInspector, LabelInspector, SheetEntryInspector, SheetSymbolInspector, ShownSheetInspector } from "./SheetInspectors"
+import { ExactDrawingInspector, ExactDrawingsInspector, LabelInspector, SheetEntryInspector, SheetSymbolInspector } from "./SheetInspectors"
 
 /** How many zones are drawn inside a part's footprint, in words. */
 const zonesInPart = (c: ComponentInstance): string => {
@@ -72,7 +72,6 @@ export function Inspector() {
   const project = useProjectStore((s) => s.project)!
   const selection = useUi((s) => s.selection)
   const view = useUi((s) => s.view)
-  const sheet = useUi((s) => s.sheet)
   // The net of a selected trace or via comes from the analysis, which is asked again when a refill of the pours finishes.
   useFillTick((s) => s.tick)
   const comps = selectionIds(selection, "c")
@@ -227,13 +226,8 @@ export function Inspector() {
       </Section>
     )
   }
-  return (
-    <>
-      {/* In the schematic, the sheet shown first (its name, page and title block), as a document's properties come before its project's. */}
-      {view === "schematic" && <ShownSheetInspector project={project} path={sheet} />}
-      <ProjectInspector project={project} />
-    </>
-  )
+  // The project's pages; on the schematic, the sheet shown is in Overview, under the project.
+  return <ProjectInspector project={project} />
 }
 
 /** Puts the selection on a sheet of its own (`moveSelectedToNewSheet`). */

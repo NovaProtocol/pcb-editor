@@ -156,8 +156,8 @@ const FIELD_ROWS: { field: ClassField; label: string; hint: string; group: "main
   { field: "viaDrill", label: "Via drill", hint: "Drill of new vias on these nets", group: "main" },
   { field: "diffPairWidth", label: "Pair trace width", hint: "Width of each trace of a differential pair", group: "pair" },
   { field: "diffPairGap", label: "Pair gap", hint: "Gap between the traces of a differential pair", group: "pair" },
-  { field: "microViaDiameter", label: "Micro via diameter", hint: "Kept with the class; the editor draws no micro vias yet", group: "micro" },
-  { field: "microViaDrill", label: "Micro via drill", hint: "Kept with the class; the editor draws no micro vias yet", group: "micro" },
+  { field: "microViaDiameter", label: "Micro via diameter", hint: "Copper diameter of new micro vias on these nets", group: "micro" },
+  { field: "microViaDrill", label: "Micro via drill", hint: "Drill of new micro vias on these nets", group: "micro" },
 ]
 
 function ClassCard({ cls, rules, nets }: { cls: NetClass; rules: DesignRules; nets: string[] }) {
@@ -277,8 +277,8 @@ export function NetClassField({ project, net }: { project: Project; net: string 
 const DEFAULT_ONLY = [
   { field: "diffPairWidth", label: "Pair trace width", hint: "Width of each trace of a differential pair in the Default class" },
   { field: "diffPairGap", label: "Pair gap", hint: "Gap between the traces of a differential pair in the Default class" },
-  { field: "microViaDiameter", label: "Micro via diameter", hint: "Kept with the class; the editor draws no micro vias yet" },
-  { field: "microViaDrill", label: "Micro via drill", hint: "Kept with the class; the editor draws no micro vias yet" },
+  { field: "microViaDiameter", label: "Micro via diameter", hint: "Copper diameter of new micro vias on nets in the Default class" },
+  { field: "microViaDrill", label: "Micro via drill", hint: "Drill of new micro vias on nets in the Default class" },
 ] as const
 
 /** What the Default class has besides the design rules (a differential pair, micro vias), and the name and description it came with. */

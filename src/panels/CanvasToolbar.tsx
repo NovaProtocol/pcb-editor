@@ -1,25 +1,24 @@
-import { Ban, BetweenHorizontalStart, BoxSelect, BroomSparkles, Network, Circle, CircleDot, Eye, Hexagon, ImagePlus, LoaderCircle, MousePointer2, PaintBucket, Pentagon, PenLine, Pill, Route, Ruler, Slash, Spline, Square, SquareDashed, Tag, Type, Wand2, Waypoints } from "lucide-react"
-import { useEffect, useMemo, useRef, useState } from "react"
+import { Ban, BetweenHorizontalStart, BoxSelect, BroomSparkles, ChevronDown, ChevronLeft, ChevronRight, Network, Circle, CircleDot, Eye, Grid3x3, Hexagon, ImagePlus, Layers, LoaderCircle, MousePointer2, PaintBucket, Pentagon, PenLine, Pill, Route, Ruler, Scissors, Slash, Spline, Square, SquareDashed, Tag, Trash2, Type, Wand2, Waypoints } from "lucide-react"
+import { useEffect, useMemo, useRef, useState, type ReactNode } from "react"
 import { imageFacts } from "../lib/imageFacts"
 import { addImage } from "../model/boardObjects"
 import { putImageFile } from "../store/imageFiles"
 import { DIMENSION_KINDS, DIMENSION_NAMES, DIMENSION_TOOL_KEY } from "../editor/pcb/boardObjectEditing"
-import { uid } from "../lib/id"
 import { decouplingSummary } from "../model/decoupling"
 import { autoPlacePcb, repackCopper, repackPcb, unplacedParts } from "../model/ops"
 import { worldShapes } from "../model/shapeItems"
 import { worldTexts } from "../model/texts"
-import { stitchVias } from "../model/stitch"
-import type { Project } from "../model/types"
+import { planeLayers } from "../model/planes"
+import type { CopperLayer } from "../model/types"
 import { getConnectivity } from "../store/analysis"
 import { heldNote, useBoardLease, withBoard } from "../store/boardLease"
 import { projectApi, useProjectStore } from "../store/projectStore"
-import { useUi, type LabelChoice, type LayerVisibility, type PcbTool, type SchTool, type ViaChoice } from "../store/uiStore"
+import { uiApi, useUi, type LabelChoice, type LayerVisibility, type PcbTool, type SchTool, type ViaChoice } from "../store/uiStore"
 import type { OtherLayers, PourLook } from "../store/settings"
 import { AUTOROUTE_LIMIT_MS, routeBoard, stopRoute, type RouteProgressNote } from "../editor/pcb/routeAction"
 import { useAt } from "../model/sheets"
 import { shownPath } from "../store/sheetScope"
-import { copperLayers, layerLabel } from "../model/stack"
+import { copperLayers, layerLabel, layerType } from "../model/stack"
 import { copperColor } from "../editor/theme"
 import { onTidy, onTidyBusy, startTidy } from "../editor/schematic/tidyAction"
 import { PCB } from "../editor/theme"
@@ -31,7 +30,9 @@ import { isWholeBoardPour } from "../model/zones"
 import { IconButton, Segmented, useDismiss } from "../ui/controls"
 import { Select } from "../ui/select"
 import { ToolGroup, type ToolChoice } from "../ui/ToolGroup"
+import { Tooltip } from "../ui/Tooltip"
 import { CleanupButton } from "./CleanupButton"
+import { groundNetName, pourGroundEverywhere, removeWholeBoardPours, startSplitPlane, stitchNet } from "./copperActions"
 import { CopperLayerList } from "./CopperLayerList"
 import { AT_LEFT, AT_RIGHT } from "../ui/canvasInset"
 
@@ -200,41 +201,176 @@ const POUR_CHOICES: { value: PourLook; label: string; title: string }[] = [
   { value: "hidden", label: "Off", title: "Pours not drawn (they are still checked and exported)" },
 ]
 
-const GROUND_NAMES = ["GND", "GROUND", "VSS", "0V"]
-
-function groundNet(p: Project): string | null {
-  const names = getConnectivity(p).nets.filter((n) => n.pins.length > 0).map((n) => n.name)
-  return GROUND_NAMES.find((g) => names.includes(g)) ?? null
+/** A row of the Copper menu: what it does, with a tooltip saying how. */
+function CopperItem({ icon, label, hint, danger, disabled, onClick, children }: { icon: ReactNode; label: string; hint: string; danger?: boolean; disabled?: boolean; onClick: () => void; children?: ReactNode }) {
+  return (
+    <Tooltip label={label} hint={hint}>
+      <button
+        type="button"
+        role="menuitem"
+        aria-label={label}
+        disabled={disabled}
+        onClick={onClick}
+        className={`flex h-8 w-full items-center gap-2.5 rounded-[7px] px-2.5 text-left text-[13px] disabled:opacity-45 ${danger ? "text-danger enabled:hover:bg-danger-soft" : "text-ink enabled:hover:bg-chrome"}`}
+      >
+        <span className={danger ? "" : "text-ink-2"}>{icon}</span>
+        <span className="flex-1 whitespace-nowrap">{label}</span>
+        {children}
+      </button>
+    </Tooltip>
+  )
 }
 
 /**
- * Add ground pours on both layers tied together with stitching vias, or remove every pour
- * and its stitching when there already are some.
+ * The paint bucket: a split button for the board's copper. With no whole-board pour its button pours ground on every layer it belongs on
+ * (`pourGroundEverywhere`); with pours it opens the menu, as the chevron always does: ground everywhere, a plane added or split, ground stitched
+ * again, how pours are drawn, and every whole-board pour taken off (polygon zones and keepouts stay).
  */
-function toggleGroundPour(): string {
-  const p = projectApi().project!
-  // Only the whole-board pours: a zone with a polygon, or a keepout, is drawn on purpose and stays.
-  if (p.zones.some(isWholeBoardPour)) {
-    projectApi().commit((x) => ({ ...x, zones: x.zones.filter((z) => !isWholeBoardPour(z)), vias: x.vias.filter((v) => !v.net), updatedAt: Date.now() }))
-    return "Removed copper pours"
+function CopperMenu({ viewer, onStatus }: { viewer: boolean; onStatus: (text: string) => void }) {
+  const [open, setOpen] = useState(false)
+  // The Split a plane steps: which plane, then which net.
+  const [split, setSplit] = useState<{ layer: CopperLayer | null } | null>(null)
+  const wrapper = useRef<HTMLDivElement>(null)
+  const close = () => {
+    setOpen(false)
+    setSplit(null)
   }
-  const net = groundNet(p)
-  if (!net) return "Add a GND net in the schematic first"
-  let added = 0
-  projectApi().commit((x) => {
-    const poured: Project = {
-      ...x,
-      zones: [
-        ...x.zones,
-        { id: uid("z"), net, layer: "top" },
-        { id: uid("z"), net, layer: "bottom" },
-      ],
-    }
-    const res = stitchVias(poured, net)
-    added = res.added
-    return res.project
-  })
-  return added ? `Poured ${net} on both layers with ${added} stitching vias` : `Poured ${net} on both layers`
+  useDismiss(wrapper, open, close)
+  const project = useProjectStore((s) => s.project)
+  const pourLook = useUi((s) => s.settings.pours)
+  const updateSettings = useUi((s) => s.updateSettings)
+  const hasPours = !!project?.zones.some(isWholeBoardPour)
+  const ground = project ? groundNetName(project) : null
+  const planes = useMemo(() => {
+    if (!project) return []
+    const ps = planeLayers(project)
+    return copperLayers(project.board).filter((l) => ps.has(l) || layerType(project.board, l) === "power")
+  }, [project])
+  const nets = project ? getConnectivity(project).nets.filter((n) => n.pins.length > 0 && !n.name.startsWith("Net-")).map((n) => n.name) : []
+  const run = (fn: () => string) => {
+    close()
+    onStatus(fn())
+  }
+  const half = hasPours ? "text-on-active" : "text-ink-2 hover:bg-chrome-2 hover:text-ink"
+  const mainLabel = hasPours ? "Pours and planes" : "Pour ground"
+  const mainHint = hasPours ? "Pours, planes and stitching" : ground ? `Fills every layer ${ground} belongs on and stitches them with vias` : "Add a GND net in the schematic first"
+  return (
+    <div ref={wrapper} className={`relative flex rounded-[var(--radius-ctl)] ${hasPours ? "bg-active" : ""}`}>
+      <Tooltip label={mainLabel} hint={mainHint}>
+        <button
+          type="button"
+          aria-label={mainLabel}
+          aria-pressed={hasPours}
+          disabled={viewer}
+          onClick={() => (hasPours ? setOpen(!open) : onStatus(pourGroundEverywhere()))}
+          className={`inline-flex h-8 w-8 items-center justify-center rounded-l-[var(--radius-ctl)] transition-colors disabled:opacity-35 ${half}`}
+        >
+          <PaintBucket size={16} />
+        </button>
+      </Tooltip>
+      <Tooltip label="Copper">
+        <button
+          type="button"
+          aria-label="Copper"
+          aria-haspopup="menu"
+          aria-expanded={open}
+          disabled={viewer}
+          onClick={() => (open ? close() : setOpen(true))}
+          className={`inline-flex h-8 w-4 items-center justify-center rounded-r-[var(--radius-ctl)] transition-colors disabled:opacity-35 ${open && !hasPours ? "bg-chrome-2 text-ink" : half}`}
+        >
+          <ChevronDown size={12} strokeWidth={2.25} />
+        </button>
+      </Tooltip>
+      {open && project && (
+        <div role="menu" aria-label="Copper" className="absolute left-0 top-10 z-30 w-max min-w-[230px] max-w-[calc(100vw-24px)] origin-top-left animate-pop-in rounded-[10px] border border-line bg-surface p-1 shadow-menu">
+          {split ? (
+            <>
+              <button type="button" className="flex h-8 w-full items-center gap-2 rounded-[7px] px-2.5 text-left text-[12px] font-medium text-ink-2 hover:bg-chrome hover:text-ink" onClick={() => setSplit(split.layer ? { layer: null } : null)}>
+                <ChevronLeft size={14} />
+                {split.layer ? `Split ${layerLabel(project.board, split.layer)} with` : "Split which plane?"}
+              </button>
+              <div className="mx-1 my-1 h-px bg-line" />
+              {!split.layer ? (
+                planes.length ? (
+                  planes.map((l) => (
+                    <button key={l} type="button" role="menuitem" className="flex h-8 w-full items-center gap-2.5 rounded-[7px] px-2.5 text-left text-[13px] text-ink hover:bg-chrome" onClick={() => setSplit({ layer: l })}>
+                      <span className="h-2.5 w-2.5 shrink-0 rounded-full" style={{ background: copperColor(l) }} aria-hidden />
+                      <span className="flex-1 whitespace-nowrap">{layerLabel(project.board, l)}</span>
+                      <ChevronRight size={14} className="text-ink-3" />
+                    </button>
+                  ))
+                ) : (
+                  <p className="max-w-[230px] px-2.5 py-1.5 text-[12px] text-ink-2">The board has no plane yet. Add one from a plane template in the Inspector.</p>
+                )
+              ) : (
+                <div className="max-h-[50vh] overflow-y-auto">
+                  {nets.map((n) => (
+                    <button
+                      key={n}
+                      type="button"
+                      role="menuitem"
+                      className="mono flex h-8 w-full items-center rounded-[7px] px-2.5 text-left text-[12.5px] text-ink hover:bg-chrome"
+                      onClick={() => {
+                        // The bar under the toolbar (`SplitOptions`) says what to do next.
+                        const layer = split.layer!
+                        close()
+                        startSplitPlane(layer, n)
+                      }}
+                    >
+                      {n}
+                    </button>
+                  ))}
+                </div>
+              )}
+            </>
+          ) : (
+            <>
+              <CopperItem icon={<PaintBucket size={16} />} label="Pour ground on all layers" hint={ground ? `${ground} on top, bottom and every plane that isn't another net's, stitched with vias` : "Add a GND net in the schematic first"} disabled={!ground} onClick={() => run(pourGroundEverywhere)} />
+              <CopperItem
+                icon={<Layers size={16} />}
+                label="Add a plane…"
+                hint="Opens pours and planes in the Inspector: pour a net on a layer, or pick a plane template"
+                onClick={() => {
+                  close()
+                  uiApi().openProjectPage("copper", "pours")
+                }}
+              />
+              <CopperItem icon={<Scissors size={16} />} label="Split a plane…" hint="Draw an area of another net over a plane, such as a second supply" onClick={() => setSplit({ layer: null })}>
+                <ChevronRight size={14} className="text-ink-3" />
+              </CopperItem>
+              <CopperItem icon={<Grid3x3 size={16} />} label="Stitch ground vias" hint={ground ? `Ties the ${ground} pours together with a grid of vias, replacing the old ones` : "Add a GND net in the schematic first"} disabled={!ground} onClick={() => run(() => stitchNet(ground!))} />
+              <div className="mx-1 my-1 h-px bg-line" />
+              <div className="flex items-center justify-between gap-3 px-2.5 py-1">
+                <span className="text-[12.5px] text-ink-2">Pours</span>
+                <Segmented size="sm" value={pourLook} onChange={(v) => updateSettings({ pours: v })} options={POUR_CHOICES} />
+              </div>
+              <div className="mx-1 my-1 h-px bg-line" />
+              <CopperItem icon={<Trash2 size={16} />} label="Remove whole-board pours" hint="Takes off every whole-board pour and its stitching vias; polygon zones and keepouts stay" danger disabled={!hasPours} onClick={() => run(removeWholeBoardPours)} />
+            </>
+          )}
+        </div>
+      )}
+    </div>
+  )
+}
+
+/** While a split plane is armed: which net, on which plane, and a way out. */
+function SplitOptions() {
+  const draft = useUi((s) => s.zoneDraft)
+  const layer = useUi((s) => s.activeLayer)
+  const project = useProjectStore((s) => s.project)
+  if (!draft || !project) return null
+  return (
+    <div className={`${shell} gap-1.5 pl-2.5`} role="status">
+      <span className="h-2.5 w-2.5 shrink-0 rounded-full" style={{ background: copperColor(layer) }} aria-hidden />
+      <span className="text-[12px] text-ink-2">
+        Splitting {layerLabel(project.board, layer)} with <span className="mono text-ink">{draft.net}</span>: click the corners, Enter to finish
+      </span>
+      <button type="button" className="h-7 rounded-[6px] px-2 text-[12px] font-medium text-ink-2 hover:bg-chrome hover:text-ink" onClick={() => uiApi().setPcbTool("select")}>
+        Cancel
+      </button>
+    </div>
+  )
 }
 
 /** Place the parts that aren't on the board yet, as `layout_pcb` does, leaving the placed ones where they are. */
@@ -468,7 +604,6 @@ export function PcbToolbar() {
   useDismiss(layersMenu, showLayers, () => setShowLayers(false))
   useDismiss(layerPicker, pickLayer, () => setPickLayer(false))
   const stack = useMemo(() => (project ? copperLayers(project.board) : (["top", "bottom"] as const)), [project])
-  const hasPours = useProjectStore((s) => (s.project?.zones.filter(isWholeBoardPour).length ?? 0) > 0)
   const viewer = useProjectStore((s) => s.role === "viewer")
   const [routing, setRouting] = useState(false)
   const held = useBoardLease(heldNote)
@@ -562,9 +697,7 @@ export function PcbToolbar() {
           >
             {routing ? <LoaderCircle size={16} className="animate-spin" /> : <Waypoints size={16} />}
           </IconButton>
-          <IconButton label={hasPours ? "Remove copper pours" : "Pour ground"} hint={hasPours ? undefined : "Fills both layers with the ground net"} active={hasPours} disabled={viewer} onClick={() => setStatus(toggleGroundPour())}>
-            <PaintBucket size={16} />
-          </IconButton>
+          <CopperMenu viewer={viewer} onStatus={setStatus} />
         </div>
         <div className={`${shell} gap-1.5 pl-2`}>
           <span className="text-[12px] text-ink-2">Layer</span>
@@ -679,6 +812,7 @@ export function PcbToolbar() {
         {tool === "text" && <TextOptions />}
         {tool === "slot" && <SlotOptions />}
         {tool === "dimension" && <DimensionOptions />}
+        {tool === "zone" && <SplitOptions />}
       </div>
       <BoardHeldNote note={held} />
       <UnplacedNote refs={unplaced} viewer={viewer} held={held} onPlace={runPlace} />

@@ -50,13 +50,12 @@ describe("the copper layer list layout", () => {
     })
   }
 
-  it("has the same one-line rules in the toolbar picker, the Inspector rows and the stackup tables", () => {
+  it("has the same one-line rules in the toolbar picker, the Inspector rows and the stackup table", () => {
     const src = (f: string) => readFileSync(join(__dirname, "../src", f), "utf8")
     expect(src("panels/CanvasToolbar.tsx")).toMatch(/max-w-\[160px\][^"]*whitespace-nowrap/)
     expect(src("panels/CanvasToolbar.tsx")).toContain("max-h-[70vh]")
     expect(src("ui/controls.tsx")).toContain("whitespace-nowrap")
     expect(src("panels/LayersSection.tsx")).toMatch(/<li key=\{l\} className="[^"]*whitespace-nowrap/)
     expect(src("panels/LayersSection.tsx")).toContain("table-fixed")
-    expect(src("panels/ProjectInspector.tsx")).toContain("table-fixed")
   })
 })

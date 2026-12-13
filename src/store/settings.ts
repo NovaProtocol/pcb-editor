@@ -70,6 +70,8 @@ export interface Settings {
   /** The PCB view's other copper layers (`⇧S` goes through them). */
   otherLayers: OtherLayers
   pours: PourLook
+  /** The PCB view's snap grid in millimetres (0.25; 0.127 is 5 mil). */
+  pcbGrid: number
   /** The format the Export dialog opens on: the last one exported. */
   exportFormat: ExportFormat
   exportModels: ExportModelSettings
@@ -102,6 +104,7 @@ export const DEFAULT_SETTINGS: Settings = {
   toolsWidth: TOOLS_WIDTH.initial,
   otherLayers: "show",
   pours: "filled",
+  pcbGrid: 0.25,
   exportFormat: "fabrication",
   exportModels: { kicad: true, kicadLibrary: false, altium: true },
 }
@@ -125,6 +128,7 @@ export function loadSettings(): Settings {
     toolsWidth: typeof stored?.toolsWidth === "number" && Number.isFinite(stored.toolsWidth) ? clampToolsWidth(stored.toolsWidth) : TOOLS_WIDTH.initial,
     otherLayers: oneOf(stored?.otherLayers, OTHER_LAYERS, DEFAULT_SETTINGS.otherLayers),
     pours: oneOf(stored?.pours, POUR_LOOKS, DEFAULT_SETTINGS.pours),
+    pcbGrid: typeof stored?.pcbGrid === "number" && stored.pcbGrid >= 0.01 && stored.pcbGrid <= 10 ? stored.pcbGrid : DEFAULT_SETTINGS.pcbGrid,
     exportFormat: oneOf(stored?.exportFormat, EXPORT_FORMATS, DEFAULT_SETTINGS.exportFormat),
     exportModels: exportModelsOf(stored?.exportModels),
   }

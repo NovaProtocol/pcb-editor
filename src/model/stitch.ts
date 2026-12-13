@@ -77,7 +77,10 @@ export function stitchVias(project: Project, net: string, pitch = stitchPitch(pr
   for (const side of ["F.SilkS", "B.SilkS"]) for (const t of textsOnLayer(base, side)) silk.push({ minX: t.box.minX - r, maxX: t.box.maxX + r, minY: t.box.minY - r, maxY: t.box.maxY + r })
   const others = base.vias.map((v) => ({ at: { x: v.x, y: v.y }, r: v.diameter / 2, keep: r + gapTo(pcb.viaNet.get(v.id)) }))
   // X1: a stitching via is a through via, which has copper on every layer: it keeps out of the pours of other nets on the inner layers too.
-  const innerFills = pcb.zoneFills.filter((f) => isInner(f.layer) && f.netName !== net).map((f) => ({ testers: f.polygons.map(fillTester), keep: r + gapTo(f.netId) }))
+  // A whole-board pour of another net (a supply plane) is the exception: it is filled again round the via with its clearance, as a ground
+  // via goes through the supply plane of any four-layer board; keeping out of it would leave no room for one.
+  const planes = new Set(base.zones.filter(isWholeBoardPour).map((z) => z.id))
+  const innerFills = pcb.zoneFills.filter((f) => isInner(f.layer) && f.netName !== net && !planes.has(f.zoneId)).map((f) => ({ testers: f.polygons.map(fillTester), keep: r + gapTo(f.netId) }))
   const inInnerFill = (p: Vec2) =>
     innerFills.some(({ testers, keep }) => {
       for (let i = 0; i < SAMPLES; i++) {

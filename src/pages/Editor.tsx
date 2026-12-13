@@ -38,6 +38,7 @@ import { uiApi, useUi } from "../store/uiStore"
 import { ReadOnly } from "../ui/form"
 import { AT_RIGHT } from "../ui/canvasInset"
 import { PanelResizer } from "../ui/PanelResizer"
+import { PcbGridStatus } from "../editor/pcb/PcbContextMenu"
 
 // three.js is large, and the copilot is only needed once its panel opens; load each when it does.
 const Board3D = lazy(() => import("../editor/three/Board3D").then((m) => ({ default: m.Board3D })))
@@ -57,7 +58,7 @@ function StatusBar() {
       <span>
         {cursor ? `${cursor.x.toFixed(view === "pcb" ? 2 : 1)}, ${cursor.y.toFixed(view === "pcb" ? 2 : 1)} ${unit}` : " "}
       </span>
-      <span>{view === "pcb" ? `grid 0.25 mm, ${layer} layer` : "grid 0.1"}</span>
+      {view === "pcb" ? <PcbGridStatus layer={layer} /> : <span>grid 0.1</span>}
     </div>
   )
 }

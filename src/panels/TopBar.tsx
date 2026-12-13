@@ -1,4 +1,4 @@
-import { Download, Eye, History, Redo2, Undo2 } from "lucide-react"
+import { Download, Eye, History, Redo2, Search, Undo2 } from "lucide-react"
 import { useEffect, useRef, useState } from "react"
 import { goHome } from "../App"
 import { useEditorAccount } from "../store/account"
@@ -7,10 +7,11 @@ import { stopFollowing, usePresence } from "../store/presence"
 import { tipsApi } from "../store/tips"
 import { projectApi, projectStorage, useProjectStore } from "../store/projectStore"
 import { uiApi, useUi, type View } from "../store/uiStore"
-import { IconButton, Segmented } from "../ui/controls"
+import { IconButton, Kbd, Segmented } from "../ui/controls"
 import { Tooltip } from "../ui/Tooltip"
 import { AccountMenu } from "./AccountMenu"
 import { Collaborators, OfflinePill } from "./Collaborators"
+import { CommandPalette } from "./CommandPalette"
 import { ExportDialogHost } from "./ExportDialog"
 import { SettingsMenu } from "./SettingsMenu"
 import { ShareButton, ShareDialog } from "./ShareDialog"
@@ -52,7 +53,7 @@ export function TopBar() {
   const canShare = !!projectStorage()?.sharing
   const hasHistory = !!projectStorage()?.history
   const historyShown = useDock((s) => isShown(s.root, "history"))
-  const [exporting, setExporting] = useState(false)
+  const exporting = useUi((s) => s.exportOpen)
   // Someone signed out, on a project open to anyone with its link, has no projects to go back to.
   const visitor = !!useEditorAccount()?.visitor
 
@@ -121,6 +122,18 @@ export function TopBar() {
         <OfflinePill />
         <Collaborators />
         <ToolsMenu />
+        <Tooltip label="Search commands" hint="Every tool, layer, setting and action, by name">
+          <button
+            aria-label="Search commands"
+            aria-keyshortcuts="Meta+K Control+K"
+            onClick={() => uiApi().setPaletteOpen(true)}
+            className="flex h-8 shrink-0 items-center gap-2 rounded-[var(--radius-ctl)] border border-line bg-chrome/50 pl-2.5 pr-1.5 text-[12.5px] text-ink-3 transition-colors hover:bg-chrome hover:text-ink-2"
+          >
+            <Search size={14} />
+            <span className="hidden pr-3 xl:inline">Search</span>
+            <Kbd>⌘K</Kbd>
+          </button>
+        </Tooltip>
         {hasHistory && (
           // A tab of the right panel, with the tools; lit while it shows.
           <IconButton label="Version history" hint="Every saved version, to look at, restore or fork" active={historyShown} onClick={() => uiApi().togglePanel("history")}>
@@ -129,10 +142,10 @@ export function TopBar() {
         )}
         {/* Relative: the line saying what was exported hangs under this button. */}
         <div className="relative shrink-0">
-          <IconButton label="Export" hint="Fabrication files, BOM, KiCad, Altium, STEP and more" onClick={() => setExporting(true)}>
+          <IconButton label="Export" hint="Fabrication files, BOM, KiCad, Altium, STEP and more" onClick={() => uiApi().setExportOpen(true)}>
             <Download size={17} />
           </IconButton>
-          <ExportDialogHost open={exporting} onClose={() => setExporting(false)} />
+          <ExportDialogHost open={exporting} onClose={() => uiApi().setExportOpen(false)} />
         </div>
         <span className="mx-1 h-4 w-px shrink-0 bg-line" />
         <IconButton label="Undo" shortcut="⌘Z" hint={together ? "Undoes your own changes, not other people's" : undefined} disabled={!canUndo || viewer} onClick={() => projectApi().undo()}>
@@ -158,6 +171,7 @@ export function TopBar() {
         <AccountMenu />
       </div>
       {sharing && <ShareDialog onClose={() => setSharing(false)} />}
+      <CommandPalette />
     </header>
   )
 }

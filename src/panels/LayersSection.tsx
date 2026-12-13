@@ -1,15 +1,18 @@
 import { Eye, EyeOff } from "lucide-react"
 import { useMemo, useState } from "react"
 import { copperColor } from "../editor/theme"
-import { defaultStackup, layerContent, setCopperLayer, setCopperLayerCount, setStackSettings, setStackup, updateStackRow, type LayerContent } from "../model/layerOps"
+import { contentSentence, defaultStackup, layerContent, setCopperLayer, setCopperLayerCount, setStackSettings, setStackup, updateStackRow } from "../model/layerOps"
 import { boardFab, refitFab } from "../model/fabs"
-import { copperLayers, innerLayers, layerLabel, layerType, MAX_COPPER_LAYERS } from "../model/stack"
+import { currentLayerTemplate, LAYER_TEMPLATES, mainSupplyNetOf, type LayerTemplate } from "../model/planeOps"
+import { copperLayers, innerLayers, layerAt, layerLabel, layerType, MAX_COPPER_LAYERS } from "../model/stack"
 import type { CopperLayerType, Project, StackRow } from "../model/types"
+import { getConnectivity } from "../store/analysis"
 import { projectApi } from "../store/projectStore"
 import { copperShown, useUi } from "../store/uiStore"
 import { Button, Field } from "../ui/controls"
 import { CommitInput, Group, LengthInput, Row, Section } from "../ui/form"
 import { Select } from "../ui/select"
+import { applyLayerTemplateAction, groundNetName } from "./copperActions"
 
 // X1: the board's copper layers and its stackup, as the Inspector edits them. A board has two to 32 copper layers (KiCad's range, an even number of them in the files
 // KiCad 9 writes); each can be named and told what it is for, and the stackup rows (thicknesses and materials) can be written out for the layers and edited.
@@ -22,19 +25,6 @@ const TYPES: { value: CopperLayerType; label: string; title: string }[] = [
   { value: "mixed", label: "Mixed", title: "Tracks and a plane on one layer" },
   { value: "jumper", label: "Jumper", title: "A layer used for a few short links" },
 ]
-
-/** What taking a layer away would delete, in words; empty for a layer with nothing on it. */
-export function contentSentence(c: LayerContent): string {
-  const parts = [
-    c.traces && `${c.traces} trace${c.traces === 1 ? "" : "s"}`,
-    c.zones && `${c.zones} zone${c.zones === 1 ? "" : "s"} (on that layer)`,
-    c.vias && `${c.vias} blind or buried via${c.vias === 1 ? "" : "s"}`,
-    c.drawings && `${c.drawings} drawing${c.drawings === 1 ? "" : "s"}`,
-    c.texts && `${c.texts} text${c.texts === 1 ? "" : "s"}`,
-    c.pads && `${c.pads} pad layer${c.pads === 1 ? "" : "s"}`,
-  ].filter(Boolean) as string[]
-  return parts.join(", ")
-}
 
 export function LayersSection({ project }: { project: Project }) {
   const stack = copperLayers(project.board)
@@ -51,6 +41,11 @@ export function LayersSection({ project }: { project: Project }) {
   const layers = useUi((s) => s.layers)
   const hiddenCopper = useUi((s) => s.hiddenCopper)
   const toggleCopper = useUi((s) => s.toggleCopper)
+  const [browsing, setBrowsing] = useState(false)
+  const [applied, setApplied] = useState<string | null>(null)
+  const changing = pending !== null && pending !== stack.length
+  // Picking 4, 6 or 8 layers offers the templates of that count; the link under the count offers them all.
+  const offered = changing ? LAYER_TEMPLATES.filter((t) => t.count === pending) : browsing ? LAYER_TEMPLATES : []
   return (
     <Section title="Copper layers" id="copper-layers" action={<span className="text-[12px] text-ink-3">{stack.length}</span>}>
       <div className="grid grid-cols-2 gap-2">
@@ -86,6 +81,37 @@ export function LayersSection({ project }: { project: Project }) {
             : "The stackup rows describe the board as it is now: they are dropped when the layers change, and the standard stackup below writes them again."}
         </p>
       )}
+      {!changing && (
+        <button
+          type="button"
+          className="text-[12px] font-medium text-ink-2 hover:text-ink"
+          aria-expanded={browsing}
+          title="Stackups with ground and power planes, typed, named and poured in one step"
+          onClick={() => {
+            setBrowsing(!browsing)
+            setApplied(null)
+          }}
+        >
+          {browsing ? "Hide plane templates" : "Plane templates…"}
+        </button>
+      )}
+      {offered.length > 0 && (
+        <LayerTemplates
+          project={project}
+          templates={offered}
+          heading={changing ? `Or ${pending} layers with planes` : null}
+          onApplied={(status) => {
+            setPending(null)
+            setBrowsing(false)
+            setApplied(status)
+          }}
+        />
+      )}
+      {applied && !browsing && !changing && (
+        <p role="status" className="text-[12px] text-ink-2">
+          {applied}
+        </p>
+      )}
       <ul className="-mx-1.5 max-h-[320px] space-y-0.5 overflow-y-auto overflow-x-hidden">
         {stack.map((l, i) => {
           const content = layerContent(project, l)
@@ -115,6 +141,94 @@ export function LayersSection({ project }: { project: Project }) {
       </ul>
       <StackupEditor project={project} />
     </Section>
+  )
+}
+
+/** A template's layers as a tiny cross-section, front to back: a plane is a solid bar of its layer's colour, a signal layer a faint one. */
+function TemplateStrip({ t }: { t: LayerTemplate }) {
+  return (
+    <span className="flex h-4 shrink-0 items-stretch gap-[2px]" aria-hidden>
+      {t.roles.map((r, i) => (
+        <span key={i} className="w-[5px] rounded-[1.5px]" style={{ background: copperColor(layerAt(i, t.count)), opacity: r === "signal" ? 0.35 : 1 }} />
+      ))}
+    </span>
+  )
+}
+
+/**
+ * Stackups with planes (`LAYER_TEMPLATES`): picking one asks for the ground and supply nets (the board's own by default) and applies it in one
+ * step: the layer count, the planes typed and named, and the nets poured on them.
+ */
+function LayerTemplates({ project, templates, heading, onApplied }: { project: Project; templates: readonly LayerTemplate[]; heading: string | null; onApplied: (status: string) => void }) {
+  const [picked, setPicked] = useState<string | null>(null)
+  const [ground, setGround] = useState<string | null>(null)
+  const [power, setPower] = useState<string | null>(null)
+  const nets = getConnectivity(project).nets
+  const named = nets.filter((n) => n.pins.length > 0 && !n.name.startsWith("Net-")).map((n) => n.name)
+  const current = currentLayerTemplate(project)
+  const chosen = templates.find((t) => t.id === picked) ?? null
+  const groundNet = ground ?? groundNetName(project) ?? ""
+  const powerNet = power ?? mainSupplyNetOf(nets) ?? ""
+  // What a template with fewer layers would delete.
+  const losing = useMemo(() => {
+    if (!chosen || chosen.count >= copperLayers(project.board).length) return ""
+    return contentSentence(setCopperLayerCount(project, chosen.count).removed)
+  }, [project, chosen])
+  const netOptions = (none: string) => [{ value: "", label: none }, ...named.map((n) => ({ value: n, label: n }))]
+  return (
+    <div role="group" aria-label={heading ?? "Plane templates"} className="space-y-1.5">
+      {heading && <span className="block text-[12px] text-ink-2">{heading}</span>}
+      <ul className="space-y-1">
+        {templates.map((t) => {
+          const on = t.id === picked
+          return (
+            <li key={t.id}>
+              <button
+                type="button"
+                aria-pressed={on}
+                onClick={() => setPicked(on ? null : t.id)}
+                className={`flex w-full min-w-0 items-center gap-2.5 rounded-[7px] border px-2 py-1.5 text-left text-[12px] transition-colors ${on ? "border-select bg-select-soft text-ink" : "border-line text-ink hover:bg-chrome"}`}
+              >
+                <TemplateStrip t={t} />
+                <span className="min-w-0 flex-1 truncate" title={t.label}>
+                  <span className="mr-1.5 font-[600]">{t.count}L</span>
+                  {t.label}
+                </span>
+                {current?.id === t.id && <span className="shrink-0 text-[11px] text-ink-3">In use</span>}
+              </button>
+            </li>
+          )
+        })}
+      </ul>
+      {chosen && (
+        <div className="space-y-1.5 rounded-[7px] bg-chrome px-2 py-2">
+          <div className="grid grid-cols-2 gap-2">
+            <Field label="Ground planes">
+              <Select mono aria-label="Ground plane net" value={groundNet} options={netOptions("Not poured")} onValueChange={setGround} />
+            </Field>
+            {chosen.roles.includes("power") && (
+              <Field label="Power plane">
+                <Select mono aria-label="Power plane net" value={powerNet} options={netOptions("Not poured")} onValueChange={setPower} />
+              </Field>
+            )}
+          </div>
+          {losing && <p className="text-[12px] text-warn">Going to {chosen.count} layers deletes what is on the layers that go: {losing}. Undo brings it back.</p>}
+          <div className="flex items-center gap-1.5">
+            <Button
+              variant="primary"
+              onClick={() => {
+                const status = applyLayerTemplateAction(chosen.id, { ground: groundNet, power: powerNet })
+                setPicked(null)
+                onApplied(status)
+              }}
+            >
+              Apply template
+            </Button>
+            <Button onClick={() => setPicked(null)}>Cancel</Button>
+          </div>
+        </div>
+      )}
+    </div>
   )
 }
 

@@ -141,13 +141,13 @@ describe("the top bar beside Tools", () => {
   const lineBetween = (a: Element, b: Element) =>
     [...host.querySelectorAll("header span.w-px")].some((s) => a.compareDocumentPosition(s) & Node.DOCUMENT_POSITION_FOLLOWING && s.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING)
 
-  it("puts Tools, Version history and Export on the right, a line, Undo and Redo, a line, then Share before Settings", () => {
+  it("puts Tools, then Search, Version history and Export on the right, a line, Undo and Redo, a line, then Share before Settings", () => {
     connectProjectStorage({ ...memoryStorage().storage, sharing: {} as SharingSource })
     act(() => root.render(<TopBar />))
     const names = order()
     const tools = names.indexOf("Tools")
     expect(names.indexOf("3D")).toBeLessThan(tools)
-    expect(names.slice(tools, tools + 7)).toEqual(["Tools", "Version history", "Export", "Undo", "Redo", "Share", "Settings"])
+    expect(names.slice(tools, tools + 8)).toEqual(["Tools", "Search commands", "Version history", "Export", "Undo", "Redo", "Share", "Settings"])
     // The Tools button has no outline of its own, as the icon buttons beside it have none.
     expect(button("Tools")!.className).not.toMatch(/\bborder\b/)
     expect(lineBetween(button("Export")!, button("Undo")!)).toBe(true)

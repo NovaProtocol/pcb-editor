@@ -16,20 +16,20 @@ import {
 } from "../../lib/geometry"
 import { findPart } from "../../model/library"
 import { pcbCourtyard, pcbSilk, type WorldPad } from "../../model/instances"
-import { addTrace, autoPlacePcb, netTraceWidth, removeItems, unplacedParts, updateComponent } from "../../model/ops"
-import { mountingHoles, mountingHoleSelectionId, selectedMountingHoles } from "../../model/board"
+import { addTrace, autoPlacePcb, netTraceWidth, unplacedParts, updateComponent } from "../../model/ops"
+import { mountingHoles, mountingHoleSelectionId } from "../../model/board"
 import { addOutlinePaths, addOutlineShape, addSlot, moveOutlineArcMid, moveOutlineVertex, nearestOutlineSeg, outlineSelectionId, parseOutlineSelectionId, pathVertices, removeOutlinePath, slotPath, splitOutlineSeg, toggleOutlineArc, translateOutlinePath } from "../../model/outlineOps"
 import { pathsSvgPath, segEnd, segStart, type ShapePath } from "../../model/shapes"
 import { outlineGeometry, pointInRing } from "../../model/outline"
 import { BOARD_OWNER, pointPadDistance, segmentPadDistance, type CopperItem, type PcbAnalysis } from "../../model/pcb"
-import { addDimension, expandToGroups, groupSelection, removeDimensions, removeImages, topGroup, touchesGroup } from "../../model/boardObjects"
-import { moveObjects, rotateObjects, selectionBounds } from "../../model/groupMoves"
+import { addDimension, expandToGroups, groupSelection, topGroup, touchesGroup } from "../../model/boardObjects"
+import { moveObjects, selectionBounds } from "../../model/groupMoves"
 import { BOARD_SHAPE_OWNER, worldShapes, type WorldShape } from "../../model/shapeItems"
 import { shapeLayerInfo } from "../../model/shapeLayers"
 import { textLayerKind } from "../../model/texts"
-import { addGraphic, moveGraphics, removeGraphics } from "../../model/shapeOps"
-import { addBoardText, movePartTexts, moveBoardTexts, removeBoardTexts, removePartText, updateBoardTexts, updatePartText } from "../../model/textOps"
-import { boardTextId, dimensionWorldText, parseTextId, worldTexts } from "../../model/texts"
+import { addGraphic, moveGraphics } from "../../model/shapeOps"
+import { addBoardText, movePartTexts, moveBoardTexts } from "../../model/textOps"
+import { boardTextId, dimensionWorldText, parseTextId } from "../../model/texts"
 import { imageSize } from "../../model/boardObjects"
 import { imageState, imageUrl } from "../../store/imageFiles"
 import { useImages } from "../../store/useImages"
@@ -74,7 +74,7 @@ import {
   type ShapeVisibility,
 } from "./shapeEditing"
 import { copperColor, copperLook, otherSideOpacity, PCB } from "../theme"
-import { addZone, deleteZoneCorner, insertZoneCorner, makeZone, moveZone, removeZones, setZoneCorner } from "../../model/zoneOps"
+import { addZone, deleteZoneCorner, insertZoneCorner, makeZone, moveZone, setZoneCorner } from "../../model/zoneOps"
 import { OtherZoneFills, ZoneOutlines, ZonePreview } from "./ZoneDraw"
 import { nonCopperFills } from "../../model/nonCopperFill"
 import { closesPolygon, cornerAt, KEEPOUT_TOOL_KEY, midpointAt, PLACEMENT_TOOL_KEY, selectedZoneIds, zonesAt, zoneSelectionId, ZONE_TOOL_KEY } from "./zoneEditing"
@@ -85,8 +85,11 @@ import { isTyping } from "../../ui/keys"
 import { onBoard } from "../../model/partFlags"
 import { padItemIndex, padSelectionId, parsePadSelectionId, selectedPad } from "../../model/padSelection"
 import { PickMenu, pickRows, type PickRow } from "./PickMenu"
+import { menuEntries, PcbContextMenu, type MenuEntry, type MenuTarget } from "./PcbContextMenu"
+import { deleteSelected, flipSelected, partsOf, pcbGrid, registerBoardFit, rotateSelected, stepActiveLayer } from "./pcbActions"
 import { AT_LEFT, AT_MIDDLE } from "../../ui/canvasInset"
 
+/** The snap grid a PCB view starts with (mm); the one in use is the user's choice, `settings.pcbGrid` (`pcbGrid`). */
 export const PCB_GRID = 0.25
 
 export type Hit =
@@ -357,9 +360,6 @@ function hitSelectionId(h: Hit | null): string | null {
   return null
 }
 
-/** The selected parts that are on the project: a hand moves, turns and flips each (a lock keeps a part out of automatic layout only, and is never shown). */
-const partsOf = (project: Project, ids: string[]) => ids.filter((id) => project.components.some((c) => c.id === id))
-
 const reportPcbPointer = (p: Vec2 | null) => reportPointer("pcb", p)
 const reportPcbViewport = (b: Box) => reportViewport("pcb", b)
 
@@ -399,6 +399,8 @@ export function PcbEditor() {
   const storeSelection = useUi((s) => s.selection)
   /** The list a double click opened where several things are under the pointer (`PickMenu`), and the row pointed at in it. */
   const [picker, setPicker] = useState<{ at: Vec2; rows: PickRow[]; preview: string | null } | null>(null)
+  /** The menu a right click opened, at its point on the canvas (pixels), with its rows as they were then: any of them closes it. */
+  const [menu, setMenu] = useState<{ at: Vec2; entries: MenuEntry[] } | null>(null)
   // The row pointed at in that list is drawn as the selection, so the board shows which thing it is before it is picked. The selection itself is
   // unchanged until then: handlers read the store's (`uiApi().selection`), never this.
   const selection = picker?.preview ? [picker.preview] : storeSelection
@@ -488,6 +490,7 @@ export function PcbEditor() {
   // A tool stays with its own clicks: switching tools drops a drawing that was half made, and the list of what was under a double click.
   useEffect(() => {
     setPicker(null)
+    setMenu(null)
     if (modeRef.current.kind === "draw" || modeRef.current.kind === "dim") setMode({ kind: "idle" })
     // A tool that draws at the pointer starts where the pointer is, not where the last such tool left it.
     setCursor(cursorRef.current)
@@ -520,7 +523,7 @@ export function PcbEditor() {
       if (h?.type === "pad") return { at: { x: h.pad.x, y: h.pad.y }, hit: h }
       if (h?.type === "via") return { at: h.at, hit: h }
       if (h?.type === "trace") return { at: { x: round(h.point.x), y: round(h.point.y) }, hit: h }
-      return { at: free ? { x: round(world.x, 3), y: round(world.y, 3) } : snapPoint(world, PCB_GRID), hit: h }
+      return { at: free ? { x: round(world.x, 3), y: round(world.y, 3) } : snapPoint(world, pcbGrid()), hit: h }
     },
     [],
   )
@@ -571,16 +574,19 @@ export function PcbEditor() {
   const commitZone = useCallback((m: Extract<Mode, { kind: "zone" }>) => {
     const p = projectApi().project!
     const nets = getConnectivity(p).nets.filter((n) => n.pins.length > 0 && !n.name.startsWith("Net-"))
+    // A split plane armed from the Copper menu (`startSplitPlane`) gives the copper zone its net and a priority above the plane.
+    const draft = m.keepout || m.placing ? null : uiApi().zoneDraft
     // A pour starts on ground when the board has it, or else on the net of the pour it follows: the Inspector changes it.
-    const net = m.keepout ? "" : (nets.find((n) => n.name === "GND")?.name ?? nets[0]?.name ?? "")
+    const net = m.keepout ? "" : (draft?.net ?? nets.find((n) => n.name === "GND")?.name ?? nets[0]?.name ?? "")
     // A placement area is a rule area that keeps nothing out, on the outer layers (both sides, as KiCad's own are), for the sheet of the selected part or the next sheet that has no area yet.
-    const made = makeZone(m.points, { layers: m.placing ? ["top", "bottom"] : [activeLayerNow()], net, keepout: m.placing ? {} : m.keepout ? { tracks: true, vias: true, pour: true } : undefined })
+    const made = makeZone(m.points, { layers: m.placing ? ["top", "bottom"] : [activeLayerNow()], net, priority: draft?.priority, keepout: m.placing ? {} : m.keepout ? { tracks: true, vias: true, pour: true } : undefined })
     const zone = made && m.placing ? { ...made, placement: defaultPlacement(p, selectionIds(uiApi().selection, "c")) } : made
     if (!zone) {
       setNote("A zone needs three corners that do not lie on a line")
       return
     }
     projectApi().commit((x) => addZone(x, zone))
+    if (draft) uiApi().setZoneDraft(null)
     uiApi().select([zoneSelectionId(zone.id)])
     uiApi().setPcbTool("select")
   }, [])
@@ -890,7 +896,7 @@ export function PcbEditor() {
     // Snapping to the copper under the pointer is for where a click lands. A drag (of a part, a corner, a marquee) snaps its own way, and picking
     // there would index the board again on every frame of it, the project being a new one each frame.
     const drawing = drawsAtCursor(uiApi().pcbTool, m)
-    const { at } = m.kind === "idle" || drawing ? snapTarget(e.world, native.altKey) : { at: native.altKey ? { x: round(e.world.x, 3), y: round(e.world.y, 3) } : snapPoint(e.world, PCB_GRID) }
+    const { at } = m.kind === "idle" || drawing ? snapTarget(e.world, native.altKey) : { at: native.altKey ? { x: round(e.world.x, 3), y: round(e.world.y, 3) } : snapPoint(e.world, pcbGrid()) }
     cursorRef.current = at
     if (drawing) setCursor(at)
     uiApi().setCursor(at)
@@ -900,7 +906,7 @@ export function PcbEditor() {
     }
     if (m.kind === "drag") {
       const raw = { x: e.world.x - m.start.x, y: e.world.y - m.start.y }
-      const delta = native.altKey ? { x: round(raw.x, 3), y: round(raw.y, 3) } : snapPoint(raw, PCB_GRID)
+      const delta = native.altKey ? { x: round(raw.x, 3), y: round(raw.y, 3) } : snapPoint(raw, pcbGrid())
       if (!m.moved && delta.x === 0 && delta.y === 0) return
       const ids = new Set(m.ids)
       projectApi().setTransient((base) => {
@@ -925,7 +931,7 @@ export function PcbEditor() {
       return
     }
     if (m.kind === "arcEdit") {
-      const to = native.altKey ? { x: round(e.world.x, 3), y: round(e.world.y, 3) } : snapPoint(e.world, PCB_GRID)
+      const to = native.altKey ? { x: round(e.world.x, 3), y: round(e.world.y, 3) } : snapPoint(e.world, pcbGrid())
       projectApi().setTransient((base) => moveArcPoint(base, m.id, m.index, to))
       if (!m.moved) setMode({ ...m, moved: true })
       return
@@ -934,13 +940,13 @@ export function PcbEditor() {
       const raw = { x: e.world.x - m.start.x, y: e.world.y - m.start.y }
       // A press that wanders a pixel or two is a click: snapping puts the segment's line on the grid, which would move one that is off it.
       if (!m.moved && Math.hypot(raw.x, raw.y) < tol() * 0.5) return
-      const delta = native.altKey ? { x: round(raw.x, 3), y: round(raw.y, 3) } : snapSegmentMove(m.plan, raw, PCB_GRID)
+      const delta = native.altKey ? { x: round(raw.x, 3), y: round(raw.y, 3) } : snapSegmentMove(m.plan, raw, pcbGrid())
       projectApi().setTransient((base) => dragSegment(base, m.plan, delta))
       if (!m.moved) setMode({ ...m, moved: true })
       return
     }
     if (m.kind === "vertexDrag") {
-      const to = native.altKey ? { x: round(e.world.x, 3), y: round(e.world.y, 3) } : snapPoint(e.world, PCB_GRID)
+      const to = native.altKey ? { x: round(e.world.x, 3), y: round(e.world.y, 3) } : snapPoint(e.world, pcbGrid())
       projectApi().setTransient((base) => dragVertex(base, m.plan, to))
       if (!m.moved) setMode({ ...m, moved: true })
       return
@@ -949,11 +955,11 @@ export function PcbEditor() {
       const free = native.altKey
       if (m.what === "move") {
         const raw = { x: e.world.x - m.start.x, y: e.world.y - m.start.y }
-        const delta = free ? { x: round(raw.x, 3), y: round(raw.y, 3) } : snapPoint(raw, PCB_GRID)
+        const delta = free ? { x: round(raw.x, 3), y: round(raw.y, 3) } : snapPoint(raw, pcbGrid())
         if (!m.moved && delta.x === 0 && delta.y === 0) return
         projectApi().setTransient((base) => ({ ...base, zones: base.zones.map((z) => (z.id === m.id ? moveZone(z, delta.x, delta.y) : z)) }))
       } else {
-        const to = free ? { x: round(e.world.x, 3), y: round(e.world.y, 3) } : snapPoint(e.world, PCB_GRID)
+        const to = free ? { x: round(e.world.x, 3), y: round(e.world.y, 3) } : snapPoint(e.world, pcbGrid())
         projectApi().setTransient((base) => ({ ...base, zones: base.zones.map((z) => (z.id === m.id ? setZoneCorner(z, m.ring, m.index, to) : z)) }))
       }
       if (!m.moved) setMode({ ...m, moved: true })
@@ -961,10 +967,10 @@ export function PcbEditor() {
     }
     if (m.kind === "outline") {
       const free = native.altKey
-      const to = free ? { x: round(e.world.x, 3), y: round(e.world.y, 3) } : snapPoint(e.world, PCB_GRID)
+      const to = free ? { x: round(e.world.x, 3), y: round(e.world.y, 3) } : snapPoint(e.world, pcbGrid())
       if (m.what === "move") {
         const raw = { x: e.world.x - m.start.x, y: e.world.y - m.start.y }
-        const delta = free ? { x: round(raw.x, 3), y: round(raw.y, 3) } : snapPoint(raw, PCB_GRID)
+        const delta = free ? { x: round(raw.x, 3), y: round(raw.y, 3) } : snapPoint(raw, pcbGrid())
         if (!m.moved && delta.x === 0 && delta.y === 0) return
         projectApi().setTransient((base) => translateOutlinePath(base, m.path, delta.x, delta.y))
       } else {
@@ -1061,7 +1067,47 @@ export function PcbEditor() {
   const closePicker = useCallback(() => setPicker(null), [])
   const previewPick = useCallback((id: string | null) => setPicker((x) => (x && x.preview !== id ? { ...x, preview: id } : x)), [])
 
-  const onContextMenu = () => {
+  const closeMenu = useCallback(() => setMenu(null), [])
+
+  /**
+   * The right-click menu for what is under the pointer, as KiCad's and Altium's: picked first as a click picks it, unless it is in the selection
+   * already, which then stays (a menu for several parts acts on them all).
+   */
+  const openMenu = (e: ViewportPointerEvent) => {
+    const p = projectApi().project!
+    const here = activeLayerNow()
+    const h = hitTest(p, e.world, tol(), here, pcb.items, pcb.zoneFills)
+    const id = hitSelectionId(h)
+    if (id && !uiApi().selection.includes(id)) uiApi().select(h?.type === "hole" ? mountingHoles(p.board).map((x) => mountingHoleSelectionId(x.id)) : expandToGroups(p, [id]))
+    const target: MenuTarget =
+      !h || !id
+        ? { kind: "board" }
+        : h.type === "pad" || h.type === "component"
+          ? { kind: "parts", clicked: h.type === "pad" ? h.pad.componentId : h.id }
+          : h.type === "trace"
+            ? { kind: "copper", what: "track", netId: pcb.traceNet.get(h.id) ?? null }
+            : h.type === "via"
+              ? { kind: "copper", what: "via", netId: pcb.viaNet.get(h.id) ?? null }
+              : h.type === "zone"
+                ? { kind: "zone", id: h.id }
+                : { kind: "other", id }
+    setPicker(null)
+    setMenu({
+      at: e.screen,
+      entries: menuEntries(target, {
+        project: p,
+        pcb,
+        layer: here,
+        viewer: projectApi().role === "viewer",
+        netName,
+        fit: () => vpRef.current?.fit(boardBox(projectApi().project!)),
+        note: setNote,
+        inspect: () => uiApi().openPanel("inspect"),
+      }),
+    })
+  }
+
+  const onContextMenu = (e: ViewportPointerEvent) => {
     const m = modeRef.current
     if (m.kind === "route") {
       commitRoute(m)
@@ -1072,15 +1118,18 @@ export function PcbEditor() {
     } else if (m.kind === "zone") {
       commitZone(m)
       setMode({ kind: "idle" })
-    } else if (m.kind === "idle" && cursorRef.current) {
-      const cursor = cursorRef.current
-      // A right click on a corner of the selected zone takes the corner away (the polygon keeps three).
+    } else if (m.kind === "idle") {
+      // A right click on a corner of the selected zone takes the corner away (the polygon keeps three); anywhere else it opens the menu.
       const zsel = selectedZoneIds(uiApi().selection)
       const z = zsel.length === 1 ? projectApi().project!.zones.find((x) => x.id === zsel[0]) : undefined
-      const c = z ? cornerAt(z, cursor, tol() * 1.3) : null
+      const c = z ? cornerAt(z, e.world, tol() * 1.3) : null
       if (z && c) projectApi().commit((x) => ({ ...x, zones: x.zones.map((q) => (q.id === z.id ? deleteZoneCorner(q, c.ring, c.index) : q)) }))
+      else openMenu(e)
     }
   }
+
+  // The palette's Fit board is this view's F.
+  useEffect(() => registerBoardFit(() => vpRef.current?.fit(boardBox(projectApi().project!))), [])
 
   // ---------- keyboard ----------
   useEffect(() => {
@@ -1088,7 +1137,6 @@ export function PcbEditor() {
       if (isTyping(e) || e.metaKey || e.ctrlKey) return
       const m = modeRef.current
       const key = e.key.toLowerCase()
-      const sel = uiApi().selection
       const drawKey = !e.altKey ? drawToolForKey(key, e.shiftKey) : undefined
       if (key === "escape") {
         if (m.kind === "route") {
@@ -1173,78 +1221,20 @@ export function PcbEditor() {
       else if (key === "v") uiApi().setPcbTool(tool === "select" && !viewer ? "via" : "select")
       else if (key === "s" && e.shiftKey) cycleOtherLayers()
       else if (key === "s") uiApi().setPcbTool("select")
-      else if (key === "l") uiApi().setActiveLayer(nextCopperLayer(projectApi().project!, activeLayerNow(), e.shiftKey ? -1 : 1))
-      else if (key === "f" && !e.shiftKey) {
-        const comps = partsOf(projectApi().project!, selectionIds(sel, "c"))
-        if (comps.length) {
-          projectApi().commit((p) =>
-            comps.reduce((acc, id) => {
-              const c = acc.components.find((x) => x.id === id)
-              return c ? updateComponent(acc, id, { pcb: { side: c.pcb.side === "top" ? "bottom" : "top" } }) : acc
-            }, p),
-          )
-        } else vpRef.current?.fit(boardBox(projectApi().project!))
-      } else if (key === "r" && touchesGroup(projectApi().project!, sel)) {
-        // A selection with a group in it turns as one body about the middle of its box.
-        const turned = rotateObjects(projectApi().project!, sel)
-        if (turned) {
-          projectApi().commit(() => turned.project)
-          if (turned.notes.length) setNote(turned.notes.join(". "))
-        }
-      } else if (key === "r" && textIds(sel).length && !selectionIds(sel, "c").length) {
-        // Selected texts turn a quarter turn counter-clockwise about their own anchor.
-        const ids = textIds(sel)
-        projectApi().commit((p) => {
-          const byId = new Map(worldTexts(p).map((t) => [t.id, t]))
-          return ids.reduce((acc, id) => {
-            const t = byId.get(id)
-            const parsed = parseTextId(id)
-            if (!t || !parsed) return acc
-            return parsed.kind === "board" ? updateBoardTexts(acc, [parsed.text], { rot: t.rot + 90 }) : updatePartText(acc, parsed.component, parsed.index, { rot: t.rot + 90 })
-          }, p)
-        })
-      } else if (key === "r") {
-        const comps = partsOf(projectApi().project!, selectionIds(sel, "c"))
-        if (!comps.length) return
-        projectApi().commit((p) =>
-          comps.reduce((acc, id) => {
-            const c = acc.components.find((x) => x.id === id)
-            return c ? updateComponent(acc, id, { pcb: { rot: normalizeAngle(c.pcb.rot + 90) } }) : acc
-          }, p),
-        )
-      } else if (key === "delete" || key === "backspace") {
-        const traces = selectionIds(sel, "t")
-        const vias = selectionIds(sel, "v")
-        const drawings = graphicIds(sel)
-        const texts = textIds(sel)
-        const dims = selectionIds(sel, "m")
-        const images = selectionIds(sel, "i")
-        const outlinePieces = sel.map(parseOutlineSelectionId).filter((x): x is { path: number; seg: number } => x !== null)
-        const zoneIds = selectedZoneIds(sel)
-        // The corner holes go together: they are one setting of the board (the Board section's Mounting holes brings them back).
-        const holes = selectedMountingHoles(sel).length > 0
-        if (!traces.length && !vias.length && !drawings.length && !texts.length && !dims.length && !images.length && !outlinePieces.length && !zoneIds.length && !holes) {
-          if (sel.some((id) => parsePadSelectionId(id))) setNote("A pad is part of its part's land pattern: select the part to delete it")
-          return
-        }
+      else if (key === "l") stepActiveLayer(e.shiftKey ? -1 : 1)
+      else if ((key === "pagedown" || key === "pageup") && uiApi().cursor) {
+        // The page keys go down and up the stack, as L and ⇧L do, while the pointer is on the board; over a panel they still scroll it.
         e.preventDefault()
-        projectApi().commit((current) => {
-          const p0 = holes ? { ...current, board: { ...current.board, mountingHoles: null } } : current
-          const p = zoneIds.length ? removeZones(p0, zoneIds) : p0
-          // Shapes of the outline go last index first, so the others keep their numbers.
-          const shapesOut = [...new Set(outlinePieces.map((x) => x.path))].sort((a, b) => b - a).reduce((acc, idx) => removeOutlinePath(acc, idx), p)
-          const rest = traces.length || vias.length ? removeItems(shapesOut, { traces, vias }) : shapesOut
-          let out = drawings.length ? removeGraphics(rest, drawings) : rest
-          if (dims.length) out = removeDimensions(out, dims)
-          if (images.length) out = removeImages(out, images)
-          const parsed = texts.map(parseTextId)
-          const board = parsed.flatMap((q) => (q?.kind === "board" ? [q.text] : []))
-          if (board.length) out = removeBoardTexts(out, board)
-          // A part's own text goes, last index first; its reference and value stay (hide them in the Inspector).
-          for (const q of parsed.filter((x): x is Extract<typeof x, { kind: "part" }> => x?.kind === "part").sort((a, b) => b.index - a.index)) out = removePartText(out, q.component, q.index)
-          return out
-        })
-        uiApi().clearSelection()
+        stepActiveLayer(key === "pagedown" ? 1 : -1)
+      } else if (key === "f" && !e.shiftKey) {
+        if (!flipSelected()) vpRef.current?.fit(boardBox(projectApi().project!))
+      } else if (key === "r") {
+        const said = rotateSelected()
+        if (said) setNote(said)
+      } else if (key === "delete" || key === "backspace") {
+        const res = deleteSelected()
+        if (res.done) e.preventDefault()
+        else if (res.note) setNote(res.note)
       }
     }
     window.addEventListener("keydown", onKey)
@@ -1817,7 +1807,7 @@ export function PcbEditor() {
                 }}
               />
             )}
-            {barComponent && !picker && <SelectionBar c={barComponent} t={t} />}
+            {barComponent && !picker && !menu && <SelectionBar c={barComponent} t={t} />}
             <PeerCursors view="pcb" project={project} t={t} />
             {selectedOutline && outlinePaths?.[selectedOutline.path]?.segs[selectedOutline.seg] && mode.kind === "idle" && tool === "select" && !picker && (
               <OutlineBar
@@ -1828,6 +1818,7 @@ export function PcbEditor() {
                 t={t}
               />
             )}
+            {menu && <PcbContextMenu at={menu.at} entries={menu.entries} onClose={closeMenu} />}
             {picker && (
               <PickMenu
                 at={picker.at}

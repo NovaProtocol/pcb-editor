@@ -60,6 +60,9 @@ export const copperShown = (s: { layers: LayerVisibility; hiddenCopper: Record<s
 /** What kind of via is placed: through, blind or buried (told by the layers), or micro. */
 export type ViaChoice = "through" | "blind" | "micro"
 
+/** The pages of the project's settings, the Inspector with nothing selected (`panels/ProjectInspector.tsx`). */
+export type ProjectPage = "overview" | "board" | "layers" | "rules" | "copper" | "nets"
+
 export interface LayerVisibility {
   top: boolean
   bottom: boolean
@@ -104,6 +107,8 @@ interface UiState {
   slotWidth: number
   /** The kind of dimension the dimension tool places. */
   dimensionKind: DimensionKind
+  /** A split plane armed from the Copper menu or the planes manager: the next zone the zone tool draws gets this net and priority. Cleared when the zone tool is left. */
+  zoneDraft: { net: string; priority: number } | null
   /**
    * The tool panels open in the right panel (parts library, Inspect, Checks, version history), shown or behind
    * another tab: a mirror of `store/dock.ts`, which holds where each is. A double click on an object opens Inspect.
@@ -115,6 +120,10 @@ interface UiState {
   sheetMenuOpen: boolean
   /** The keyboard shortcuts dialog (Settings, or `?`). */
   shortcutsOpen: boolean
+  /** The command palette (`panels/CommandPalette.tsx`): ⌘K, or Search in the top bar. */
+  paletteOpen: boolean
+  /** The Export dialog, from the top bar's Export or the command palette. */
+  exportOpen: boolean
   /** The use of a sheet whose tab is being renamed (a new sheet's starts so), or null. */
   renamingSheet: string | null
   cursor: { x: number; y: number } | null
@@ -131,6 +140,10 @@ interface UiState {
   partEditor: { id: string; remove?: true } | null
   /** Inspector sections folded away, by id, for the session. */
   folded: Record<string, boolean>
+  /** The page of the project's settings shown with nothing selected. */
+  projectPage: ProjectPage
+  /** A section of the Inspector to scroll to and flash once (`Section` in `ui/form.tsx`), by id; `at` makes the same one flash again. */
+  flashSection: { id: string; at: number } | null
   /** A line over the canvas saying why an edit was refused, or (`info`) what an edit did besides; `n` makes the same line show again. */
   notice: { text: string; n: number; info?: true } | null
   showNotice: (text: string, tone?: "info") => void
@@ -163,6 +176,7 @@ interface UiState {
   setDrawWidth: (w: number | null) => void
   setSlotWidth: (width: number) => void
   setDimensionKind: (k: DimensionKind) => void
+  setZoneDraft: (draft: { net: string; priority: number } | null) => void
   /** Open a tool panel in the dock, or bring it in front of the tabs of its group. */
   openPanel: (p: ToolPanel) => void
   closePanel: (p: ToolPanel) => void
@@ -171,12 +185,17 @@ interface UiState {
   toggleCopilot: () => void
   setSheetMenu: (open: boolean) => void
   setShortcutsOpen: (open: boolean) => void
+  setPaletteOpen: (open: boolean) => void
+  setExportOpen: (open: boolean) => void
   setRenamingSheet: (path: string | null) => void
   setCursor: (c: { x: number; y: number } | null) => void
   focus: (view: View, x: number, y: number, box?: Box, fit?: boolean) => void
   updateSettings: (s: Partial<Settings>) => void
   openPartEditor: (partId: string | null, opts?: { remove?: boolean }) => void
   toggleFolded: (id: string) => void
+  setProjectPage: (page: ProjectPage) => void
+  /** Show a page of the project's settings: nothing selected, Inspect open, and the section of that id (if any) unfolded, scrolled to and flashed. */
+  openProjectPage: (page: ProjectPage, section?: string) => void
   setDrawDefaults: (kind: keyof DrawDefaults, patch: Partial<DrawDefaults["text"]>) => void
 }
 
@@ -199,16 +218,21 @@ export const useUi = create<UiState>((set, get) => ({
   drawWidth: null,
   slotWidth: 2,
   dimensionKind: "aligned",
+  zoneDraft: null,
   panels: openPanels(useDock.getState().root),
   copilotOpen: false,
   sheetMenuOpen: false,
   shortcutsOpen: false,
+  paletteOpen: false,
+  exportOpen: false,
   renamingSheet: null,
   cursor: null,
   focusRequest: null,
   settings: loadSettings(),
   partEditor: null,
   folded: {},
+  projectPage: "overview",
+  flashSection: null,
   notice: null,
   drawDefaults: INITIAL_DRAW_DEFAULTS,
 
@@ -225,7 +249,8 @@ export const useUi = create<UiState>((set, get) => ({
     const at = choices.indexOf(get().labelKind)
     set({ labelKind: choices[(Math.max(at, 0) + (back ? choices.length - 1 : 1)) % choices.length] })
   },
-  setPcbTool: (pcbTool) => set({ pcbTool }),
+  // Leaving the zone tool drops a split plane armed for it.
+  setPcbTool: (pcbTool) => set(pcbTool === "zone" ? { pcbTool } : { pcbTool, zoneDraft: null }),
   startPlacing: (partId, preset) => set({ placing: { partId, rot: 0, ...preset }, schTool: "select", view: "schematic", ...(get().view !== "schematic" && { selection: [] }) }),
   rotatePlacing: () => {
     const p = get().placing
@@ -258,6 +283,7 @@ export const useUi = create<UiState>((set, get) => ({
   setDrawWidth: (drawWidth) => set({ drawWidth }),
   setSlotWidth: (slotWidth) => set({ slotWidth }),
   setDimensionKind: (dimensionKind) => set({ dimensionKind }),
+  setZoneDraft: (zoneDraft) => set({ zoneDraft }),
   openPanel: (p) => dockApi().reveal(p),
   closePanel: (p) => dockApi().close(p),
   // Shown, it closes; open behind another tab, it comes to the front.
@@ -266,6 +292,8 @@ export const useUi = create<UiState>((set, get) => ({
   toggleCopilot: () => set({ copilotOpen: !get().copilotOpen }),
   setSheetMenu: (sheetMenuOpen) => set({ sheetMenuOpen }),
   setShortcutsOpen: (shortcutsOpen) => set({ shortcutsOpen }),
+  setPaletteOpen: (paletteOpen) => set({ paletteOpen }),
+  setExportOpen: (exportOpen) => set({ exportOpen }),
   setRenamingSheet: (renamingSheet) => set({ renamingSheet }),
   setCursor: (cursor) => set({ cursor }),
   focus: (view, x, y, box, fit) =>
@@ -277,6 +305,17 @@ export const useUi = create<UiState>((set, get) => ({
   },
   openPartEditor: (id, opts) => set(id ? { partEditor: { id, ...(opts?.remove && { remove: true as const }) }, placing: null } : { partEditor: null }),
   toggleFolded: (id) => set({ folded: { ...get().folded, [id]: !get().folded[id] } }),
+  setProjectPage: (projectPage) => set({ projectPage }),
+  openProjectPage: (page, section) => {
+    const ui = get()
+    ui.select([])
+    ui.openPanel("inspect")
+    if (!section) return set({ projectPage: page })
+    // A group of the design rules (`rules-vias`) is inside the Design rules section: that unfolds too.
+    const unfold = section.startsWith("rules-") ? [section, "rules"] : [section]
+    const folded = unfold.some((id) => ui.folded[id]) ? { ...ui.folded, ...Object.fromEntries(unfold.map((id) => [id, false])) } : ui.folded
+    set({ projectPage: page, folded, flashSection: { id: section, at: Date.now() } })
+  },
   setDrawDefaults: (kind, patch) => {
     const d = get().drawDefaults
     set({ drawDefaults: { ...d, [kind]: { ...d[kind], ...patch } } })

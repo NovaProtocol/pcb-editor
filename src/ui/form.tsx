@@ -239,11 +239,54 @@ export function LayerSelect({ groups, value, mixed, onChange }: { groups: { labe
  */
 export const ReadOnly = createContext(false)
 
+/** How long a flash asked for stays wanted: one asked for a section that isn't drawn (a page without it) doesn't fire when it is drawn later. */
+const FLASH_WAIT = 5000
+
+/**
+ * Scroll the panel `el` is in so that `el` is at its top, less its scroll margin (`scroll-mt-*`); with `back`, only if `el` is above
+ * what is shown. The panel only: `scrollIntoView` would scroll the clipped boxes round it too.
+ */
+export function scrollToTop(el: HTMLElement | null, { smooth = false, back = false } = {}) {
+  let box = el?.parentElement
+  while (box && !/auto|scroll/.test(getComputedStyle(box).overflowY)) box = box.parentElement
+  if (!el || !box) return
+  const top = el.getBoundingClientRect().top - box.getBoundingClientRect().top + box.scrollTop - (parseFloat(getComputedStyle(el).scrollMarginTop) || 0)
+  if (!back || top < box.scrollTop) box.scrollTo({ top, behavior: smooth ? "smooth" : "auto" })
+}
+
+/**
+ * The element asked for by `openProjectPage` (`flashSection` in the UI store) with this id: scrolled to the top of its
+ * panel and lit for a moment. `ref` goes on the element; `lit` is true while it shows.
+ */
+export function useFlash<T extends HTMLElement>(id: string | undefined) {
+  const ref = useRef<T>(null)
+  const at = useUi((s) => (id && s.flashSection?.id === id ? s.flashSection.at : 0))
+  const [lit, setLit] = useState(false)
+  useEffect(() => {
+    if (!at) return
+    // Taken once: the section drawn again later (another page and back) doesn't flash again.
+    useUi.setState({ flashSection: null })
+    if (Date.now() - at > FLASH_WAIT) return
+    scrollToTop(ref.current, { smooth: true })
+    setLit(true)
+  }, [at])
+  useEffect(() => {
+    if (!lit) return
+    const t = setTimeout(() => setLit(false), 1200)
+    return () => clearTimeout(t)
+  }, [lit])
+  return { ref, lit }
+}
+
+/** The look of an element `useFlash` lights: a soft brand wash that fades in and out. The scroll margin clears the project pages' sticky bar. */
+export const flashClass = (lit: boolean) => `scroll-mt-24 transition-colors duration-500 ${lit ? "bg-brand-soft/70" : ""}`
+
 /** A titled Inspector section that folds away from its heading; the fold is kept for the session. */
 export function Section({
   title,
   children,
   action,
+  toolbar,
   navigation,
   id,
   collapsible = !!id,
@@ -251,6 +294,8 @@ export function Section({
   title: string
   children: ReactNode
   action?: ReactNode
+  /** Controls that change nothing, only show part of the section: at the top, and live for a viewer too. */
+  toolbar?: ReactNode
   /** Controls that change nothing, only go somewhere: under the rest, and live for a viewer too. */
   navigation?: ReactNode
   id?: string
@@ -258,8 +303,9 @@ export function Section({
 }) {
   const folded = useUi((s) => (id ? !!s.folded[id] : false))
   const readOnly = useContext(ReadOnly)
+  const flash = useFlash<HTMLElement>(id)
   return (
-    <section className="border-b border-line px-4 py-3.5">
+    <section ref={flash.ref} data-section={id} className={`border-b border-line px-4 py-3.5 ${flashClass(flash.lit)}`}>
       <div className={`flex items-center justify-between gap-2 ${folded ? "" : "mb-2.5"}`}>
         {collapsible && id ? (
           <button type="button" className="group -ml-1 flex min-w-0 items-center gap-1 rounded px-1 text-left" aria-expanded={!folded} onClick={() => uiApi().toggleFolded(id)}>
@@ -275,6 +321,7 @@ export function Section({
           </fieldset>
         )}
       </div>
+      {!folded && toolbar && <div className="mb-2.5">{toolbar}</div>}
       {!folded && (
         <fieldset disabled={readOnly} className="min-w-0 space-y-2.5">
           {children}

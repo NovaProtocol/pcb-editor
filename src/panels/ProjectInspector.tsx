@@ -1,7 +1,6 @@
-import { ChevronDown, Plus, Trash2 } from "lucide-react"
+import { Plus, Trash2 } from "lucide-react"
 import { resolvedComponents } from "../model/ruleAreas"
-import { useMemo, useState } from "react"
-import { uid } from "../lib/id"
+import { useMemo, useState, type ReactNode } from "react"
 import { KicadReportDialog } from "../kicadImport/ReportDialog"
 import { loadReport } from "../kicadImport/reportStore"
 import { boardColors, boardFinish, DEFAULT_MASK_COLOR, defaultSilkColor, holesClearOfEdge, MOUNTING_HOLE_PRESETS, mountingHoles, SURFACE_FINISHES } from "../model/board"
@@ -17,26 +16,20 @@ import { netTraceWidth } from "../model/ops"
 import {
   applyCapability,
   BOARD_THICKNESSES,
-  boardStackup,
   FAB_CAPABILITIES,
   formatLength,
   fromUnit,
   matchCapability,
   THERMAL_RELIEF_OPTIONS,
-  zoneClearance,
 } from "../model/rules"
-import { copperLayers, layerLabel } from "../model/stack"
-import { removeStitching, STITCH_PITCHES, stitchCount, stitchPitch, stitchVias } from "../model/stitch"
-import type { CopperLayer, CopperWeight, DesignRules, NetStyle, Project, SurfaceFinish } from "../model/types"
+import { copperLayers } from "../model/stack"
+import type { CopperWeight, DesignRules, NetStyle, Project, SurfaceFinish } from "../model/types"
 import { getConnectivity, getLiveAnalysis, useFillTick } from "../store/analysis"
 import { projectApi } from "../store/projectStore"
-import { uiApi, useUi } from "../store/uiStore"
-import { shapeLayerInfo } from "../model/shapeLayers"
-import { isOtherZone, isWholeBoardPour, keepoutFlags, zoneLayers, zoneOtherLayers } from "../model/zones"
-import { placementWords } from "../model/placementAreas"
+import { uiApi, useUi, type ProjectPage } from "../store/uiStore"
 import { Button, Field, IconButton, Segmented } from "../ui/controls"
 import { ClearanceRulesSection, NetClassesSection, NetClassField } from "./NetClassesSection"
-import { ColorField, CommitInput, Group, LengthInput, Row, RuleGroup, RuleRow, Section, Switch, useLengthUnit } from "../ui/form"
+import { ColorField, CommitInput, flashClass, Group, LengthInput, Row, RuleGroup, RuleRow, Section, Switch, useFlash, useLengthUnit } from "../ui/form"
 import { Select } from "../ui/select"
 import { onBoard } from "../model/partFlags"
 import { LayersSection } from "./LayersSection"
@@ -45,6 +38,9 @@ import { boardFab, rulesMatchFab } from "../model/fabs"
 import { VariantsSection } from "./VariantPanels"
 import { ViaProtectRules } from "./MachiningPanels"
 import { NetChainsSection } from "./GeneratorPanels"
+import { PlanesManager } from "./CopperSection"
+import { ProjectPages } from "./ProjectPages"
+import { ShownSheetInspector } from "./SheetInspectors"
 
 const commitProject = (fn: (p: Project) => Project) => projectApi().commit((p) => ({ ...fn(p), updatedAt: Date.now() }))
 const setBoard = (patch: Partial<Project["board"]>) => commitProject((p) => ({ ...p, board: { ...p.board, ...patch } }))
@@ -58,11 +54,63 @@ const setRules = (patch: Partial<DesignRules>) =>
 /** The via tenting rule for each side: one for both sides is `tentVias` alone, any other is the sides as well. */
 const tentRule = (t: { front: boolean; back: boolean }): Partial<DesignRules> => (t.front === t.back ? { tentVias: t.front, tentSides: undefined } : { tentVias: false, tentSides: t })
 
+/** The project's settings, with nothing selected: one page of them at a time (`ProjectPages`), the page kept in the UI store. */
 export function ProjectInspector({ project }: { project: Project }) {
-  const imported = importedNoConnectCount(project)
+  const page = useUi((s) => s.projectPage)
   return (
-    <div>
+    <ProjectPages project={project}>
+      <ProjectPageBody page={page} project={project} />
+    </ProjectPages>
+  )
+}
+
+function ProjectPageBody({ page, project }: { page: ProjectPage; project: Project }) {
+  switch (page) {
+    case "overview":
+      return <OverviewPage project={project} />
+    case "board":
+      return (
+        <>
+          <FabSection project={project} />
+          <BoardSection project={project} />
+        </>
+      )
+    case "layers":
+      return <LayersSection project={project} />
+    case "rules":
+      return (
+        <>
+          <RulesSection project={project} />
+          <NetClassesSection project={project} />
+          <ClearanceRulesSection project={project} />
+        </>
+      )
+    case "copper":
+      return (
+        <>
+          <PlanesManager project={project} />
+          <PourDefaultsSection project={project} />
+        </>
+      )
+    case "nets":
+      return (
+        <>
+          <NetsSection project={project} />
+          <NetChainsSection project={project} />
+        </>
+      )
+  }
+}
+
+/** The project's name and description, then on the schematic the sheet shown (its name, page and title block), then the project's properties. */
+function OverviewPage({ project }: { project: Project }) {
+  const imported = importedNoConnectCount(project)
+  const schematic = useUi((s) => s.view === "schematic")
+  const sheet = useUi((s) => s.sheet)
+  return (
+    <>
       <ProjectSection project={project} />
+      {schematic && <ShownSheetInspector project={project} path={sheet} />}
       {imported > 0 && (
         <Section title="Imported from KiCad" id="imported-marks">
           <Row label="No-connect pins" value={imported} />
@@ -73,16 +121,7 @@ export function ProjectInspector({ project }: { project: Project }) {
       <PropertiesSection project={project} />
       <VariantsSection project={project} />
       <KicadReportSection projectId={project.id} file={project.kicad?.report} />
-      <FabSection project={project} />
-      <BoardSection project={project} />
-      <LayersSection project={project} />
-      <RulesSection project={project} />
-      <PoursSection project={project} />
-      <NetsSection project={project} />
-      <NetClassesSection project={project} />
-      <ClearanceRulesSection project={project} />
-      <NetChainsSection project={project} />
-    </div>
+    </>
   )
 }
 
@@ -317,7 +356,6 @@ function BoardSection({ project }: { project: Project }) {
           />
         </Group>
       )}
-      <Stackup project={project} />
     </Section>
   )
 }
@@ -381,49 +419,6 @@ export function MountingHolesInspector({ project }: { project: Project }) {
   )
 }
 
-function Stackup({ project }: { project: Project }) {
-  const layers = boardStackup(project.board)
-  const open = useUi((s) => !s.folded["stackup"])
-  const unit = useLengthUnit()
-  const swatch = { silk: boardColors(project.board).silk, mask: boardColors(project.board).mask, paste: "#b9bcc4", copper: "#c8803c", core: "#8f8358" }
-  return (
-    <div>
-      <button type="button" className="flex w-full items-center justify-between text-[12px] text-ink-2 hover:text-ink" aria-expanded={open} onClick={() => uiApi().toggleFolded("stackup")}>
-        <span>Stackup</span>
-        <span className="flex items-center gap-1 text-ink-3">
-          {copperLayers(project.board).length} layers, {project.board.thickness} mm
-          <ChevronDown size={13} className={`transition-transform ${open ? "" : "-rotate-90"}`} />
-        </span>
-      </button>
-      {open && (
-        <table className="mt-1.5 w-full table-fixed text-[12px]">
-          <thead>
-            <tr className="text-left text-[11px] text-ink-3">
-              <th className="w-[44%] pb-1 font-normal">Layer</th>
-              <th className="pb-1 font-normal">Material</th>
-              <th className="w-[56px] pb-1 text-right font-normal">{unit}</th>
-            </tr>
-          </thead>
-          <tbody>
-            {layers.map((l) => (
-              <tr key={l.name} className="border-b border-chrome-2 last:border-0">
-                <td className="py-[5px] pr-2">
-                  <span className="flex min-w-0 items-center gap-2 whitespace-nowrap text-ink" title={l.name}>
-                    <span className="h-2.5 w-2.5 shrink-0 rounded-[2px] shadow-[inset_0_0_0_1px_rgb(0_0_0/0.25)]" style={{ background: swatch[l.kind] }} />
-                    <span className="min-w-0 truncate">{l.name}</span>
-                  </span>
-                </td>
-                <td className="max-w-[90px] truncate whitespace-nowrap py-[5px] pr-2 text-ink-3" title={l.material}>{l.material}</td>
-                <td className="mono py-[5px] text-right text-ink-2">{l.thickness === null ? "" : formatLength(l.thickness, unit)}</td>
-              </tr>
-            ))}
-          </tbody>
-        </table>
-      )}
-    </div>
-  )
-}
-
 /** Space-separated widths in the current unit. */
 function WidthsInput({ rules }: { rules: DesignRules }) {
   const unit = useLengthUnit()
@@ -466,6 +461,26 @@ function ViaSizesInput({ rules }: { rules: DesignRules }) {
   )
 }
 
+/** The groups of the design rules, shown one at a time or all; `rules-<group>` is each one's id for `openProjectPage`. */
+type RuleTab = "all" | "traces" | "clearance" | "vias" | "mask"
+const RULE_TABS: { value: RuleTab; label: string }[] = [
+  { value: "all", label: "All" },
+  { value: "traces", label: "Traces" },
+  { value: "clearance", label: "Clearance" },
+  { value: "vias", label: "Vias" },
+  { value: "mask", label: "Mask & paste" },
+]
+
+/** A group of the design rules that `openProjectPage` can scroll to and light. */
+function RuleTarget({ id, children }: { id: string; children: ReactNode }) {
+  const flash = useFlash<HTMLDivElement>(id)
+  return (
+    <div ref={flash.ref} className={`-mx-2 rounded-[8px] px-2 pb-1 ${flashClass(flash.lit)}`}>
+      {children}
+    </div>
+  )
+}
+
 function RulesSection({ project }: { project: Project }) {
   const r = project.rules
   const cap = matchCapability(r)
@@ -478,10 +493,21 @@ function RulesSection({ project }: { project: Project }) {
     <LengthInput ariaLabel={label} min={min} value={r[key] as number} onCommit={(v) => v !== null && setRules({ [key]: v })} />
   )
   const ring = (r.viaDiameter - r.viaDrill) / 2
+  // A group asked for by `openProjectPage` (a search result) is shown on its own, picked during the render so it is drawn by the time it scrolls into view.
+  const [tab, setTab] = useState<RuleTab>("all")
+  const [asked, setAsked] = useState(0)
+  const target = useUi((s) => (s.flashSection?.id.startsWith("rules-") ? s.flashSection : null))
+  if (target && target.at !== asked) {
+    setAsked(target.at)
+    const t = RULE_TABS.find((x) => `rules-${x.value}` === target.id)
+    if (t) setTab(t.value)
+  }
+  const shows = (t: RuleTab) => tab === "all" || tab === t
   return (
     <Section
       title="Design rules"
       id="rules"
+      toolbar={<Segmented<RuleTab> size="sm" value={tab} onChange={setTab} options={RULE_TABS} />}
       action={
         <Segmented<"mm" | "mil">
           size="sm"
@@ -506,114 +532,143 @@ function RulesSection({ project }: { project: Project }) {
         />
       </Field>
 
-      <RuleGroup title="Traces">
-        <RuleRow label="Default width" hint="Width of new traces, and of signal traces the autorouter lays">
-          {len("traceWidth", 0.05, "Default trace width")}
-        </RuleRow>
-        <RuleRow label="Minimum width" hint="Narrower traces fail the checks">
-          {len("minTraceWidth", 0.01, "Minimum trace width")}
-        </RuleRow>
-        <div className="space-y-1">
-          <span className="block text-[12.5px] text-ink-2" title="Offered for a selected trace, and cycled with W while routing">
-            Preferred widths <span className="text-ink-3">({unit})</span>
-          </span>
-          <WidthsInput rules={r} />
-        </div>
-        <div className="space-y-1">
-          <span className="block text-[12.5px] text-ink-2" title="Via sizes offered while routing besides the default, as diameter/drill; KiCad's user via sizes">
-            Via sizes offered <span className="text-ink-3">(diameter/drill, {unit})</span>
-          </span>
-          <ViaSizesInput rules={r} />
-        </div>
-      </RuleGroup>
-
-      <RuleGroup title="Clearance">
-        <RuleRow label="Copper to copper" hint="Between traces, pads, vias and pours on different nets">
-          {len("clearance", 0.01, "Copper clearance")}
-        </RuleRow>
-        <RuleRow label="Copper to board edge" hint="Traces, vias and pads keep this far from the outline; pours are inset by it">
-          {len("edgeClearance", 0, "Copper to board edge")}
-        </RuleRow>
-        <RuleRow label="Hole to hole" hint="Drill edge to drill edge, between vias and the holes of different parts">
-          {len("holeClearance", 0, "Hole to hole clearance")}
-        </RuleRow>
-        <RuleRow label="Minimum clearance" hint="No pair of nets is checked below this, whatever their net classes ask for; leave empty for none">
-          <LengthInput ariaLabel="Minimum clearance" min={0} optional placeholder="none" value={r.minClearance ?? null} onCommit={(v) => setRules({ minClearance: v === null || v <= 0 ? undefined : v })} />
-        </RuleRow>
-      </RuleGroup>
-
-      <RuleGroup title="Vias and holes">
-        <RuleRow label="Via diameter" hint="Copper diameter of new vias">
-          {len("viaDiameter", 0.1, "Via diameter")}
-        </RuleRow>
-        <RuleRow label="Via drill" hint="Drill of new vias">
-          {len("viaDrill", 0.05, "Via drill")}
-        </RuleRow>
-        <RuleRow label="Minimum drill" hint="Smaller holes fail the checks">
-          {len("minDrill", 0.01, "Minimum drill")}
-        </RuleRow>
-        <RuleRow label="Minimum via drill" hint="Vias drilled smaller than this fail the checks; leave empty to use the minimum drill, which then holds for vias as well as through holes">
-          <LengthInput ariaLabel="Minimum via drill" min={0} optional placeholder="same" value={r.minViaDrill ?? null} onCommit={(v) => setRules({ minViaDrill: v === null || v <= 0 ? undefined : v })} />
-        </RuleRow>
-        <RuleRow label="Minimum annular ring" hint="Copper left around a plated hole: (pad - drill) / 2">
-          {len("minAnnularRing", 0, "Minimum annular ring")}
-        </RuleRow>
-        <RuleRow label="Minimum via diameter" hint="Vias narrower than this fail the checks; leave empty for no minimum">
-          <LengthInput ariaLabel="Minimum via diameter" min={0} optional placeholder="none" value={r.minViaDiameter ?? null} onCommit={(v) => setRules({ minViaDiameter: v === null || v <= 0 ? undefined : v })} />
-        </RuleRow>
-        <RuleRow label="Via in pad" hint="Let vias sit in SMD pads; the fab fills and caps them, usually at extra cost">
-          <Switch label="Allow via in pad" checked={r.viaInPad} onChange={(viaInPad) => setRules({ viaInPad })} />
-        </RuleRow>
-        <p className={`text-[11.5px] ${ring < r.minAnnularRing - 1e-6 ? "text-danger" : "text-ink-3"}`}>
-          New vias have a {formatLength(ring, unit, true)} ring{ring < r.minAnnularRing - 1e-6 ? `, below the ${formatLength(r.minAnnularRing, unit, true)} minimum` : ""}.
-        </p>
-      </RuleGroup>
-
-      <RuleGroup title="Solder mask and paste">
-        <RuleRow label="Mask expansion" hint="How far the mask opening reaches past each pad">
-          {len("maskExpansion", 0, "Solder mask expansion")}
-        </RuleRow>
-        <RuleRow label="Paste expansion" hint="Stencil aperture past each SMD pad; negative shrinks it">
-          <LengthInput ariaLabel="Paste expansion" min={-1} value={r.pasteExpansion} onCommit={(v) => v !== null && setRules({ pasteExpansion: v })} />
-        </RuleRow>
-        <RuleRow label="Mask web" hint="Mask openings closer than this are merged into one when the mask is plotted, as KiCad does; leave empty to plot each opening on its own">
-          <LengthInput ariaLabel="Mask web" min={0} optional placeholder="none" value={r.maskMinWidth ?? null} onCommit={(v) => setRules({ maskMinWidth: v === null || v <= 0 ? undefined : v })} />
-        </RuleRow>
-        <RuleRow label="Paste ratio (%)" hint="Stencil aperture growth as a percentage of the pad, on each side, on top of the paste expansion; negative shrinks it">
-          <CommitInput
-            ariaLabel="Paste ratio"
-            type="number"
-            step={1}
-            value={r.pasteRatio === undefined ? "" : Number((r.pasteRatio * 100).toFixed(4))}
-            placeholder="0"
-            onCommit={(v) => {
-              const n = Number(v)
-              setRules({ pasteRatio: v.trim() === "" || !Number.isFinite(n) || n === 0 || Math.abs(n) >= 1000 ? undefined : n / 100 })
-            }}
-          />
-        </RuleRow>
-        <RuleRow label="Tent vias" hint="Cover vias with solder mask; untented vias are left open like pads">
-          <Switch label="Tent vias" checked={r.tentVias} onChange={(tentVias) => setRules({ tentVias, tentSides: undefined })} />
-        </RuleRow>
-        {(r.tentSides || project.board.stack !== undefined) && (
-          <>
-            <RuleRow label="Tent the front" hint="The rule for vias on the front side; a via can say its own">
-              <Switch label="Tent the front" checked={r.tentSides ? r.tentSides.front : r.tentVias} onChange={(front) => setRules(tentRule({ front, back: r.tentSides ? r.tentSides.back : r.tentVias }))} />
+      {shows("traces") && (
+        <RuleTarget id="rules-traces">
+          <RuleGroup title="Traces">
+            <RuleRow label="Default width" hint="Width of new traces, and of signal traces the autorouter lays">
+              {len("traceWidth", 0.05, "Default trace width")}
             </RuleRow>
-            <RuleRow label="Tent the back" hint="The rule for vias on the back side; a via can say its own">
-              <Switch label="Tent the back" checked={r.tentSides ? r.tentSides.back : r.tentVias} onChange={(back) => setRules(tentRule({ front: r.tentSides ? r.tentSides.front : r.tentVias, back }))} />
+            <RuleRow label="Minimum width" hint="Narrower traces fail the checks">
+              {len("minTraceWidth", 0.01, "Minimum trace width")}
             </RuleRow>
-          </>
-        )}
-        <ViaProtectRules project={project} />
-        {project.vias.some((v) => v.kind === "micro") || r.minMicroVia ? (
-          <RuleRow label="Smallest micro via" hint="KiCad's minimum micro via diameter and drill, which Checks holds micro vias to">
-            <span className="mono text-[12.5px] text-ink-2">{r.minMicroVia ? `${r.minMicroVia.diameter} / ${r.minMicroVia.drill} mm` : "not set"}</span>
-          </RuleRow>
-        ) : null}
-      </RuleGroup>
+            <div className="space-y-1">
+              <span className="block text-[12.5px] text-ink-2" title="Offered for a selected trace, and cycled with W while routing">
+                Preferred widths <span className="text-ink-3">({unit})</span>
+              </span>
+              <WidthsInput rules={r} />
+            </div>
+            <div className="space-y-1">
+              <span className="block text-[12.5px] text-ink-2" title="Via sizes offered while routing besides the default, as diameter/drill; KiCad's user via sizes">
+                Via sizes offered <span className="text-ink-3">(diameter/drill, {unit})</span>
+              </span>
+              <ViaSizesInput rules={r} />
+            </div>
+          </RuleGroup>
+        </RuleTarget>
+      )}
 
-      <RuleGroup title="Copper pours">
+      {shows("clearance") && (
+        <RuleTarget id="rules-clearance">
+          <RuleGroup title="Clearance">
+            <RuleRow label="Copper to copper" hint="Between traces, pads, vias and pours on different nets">
+              {len("clearance", 0.01, "Copper clearance")}
+            </RuleRow>
+            <RuleRow label="Copper to board edge" hint="Traces, vias and pads keep this far from the outline; pours are inset by it">
+              {len("edgeClearance", 0, "Copper to board edge")}
+            </RuleRow>
+            <RuleRow label="Hole to hole" hint="Drill edge to drill edge, between vias and the holes of different parts">
+              {len("holeClearance", 0, "Hole to hole clearance")}
+            </RuleRow>
+            <RuleRow label="Minimum clearance" hint="No pair of nets is checked below this, whatever their net classes ask for; leave empty for none">
+              <LengthInput ariaLabel="Minimum clearance" min={0} optional placeholder="none" value={r.minClearance ?? null} onCommit={(v) => setRules({ minClearance: v === null || v <= 0 ? undefined : v })} />
+            </RuleRow>
+          </RuleGroup>
+        </RuleTarget>
+      )}
+
+      {shows("vias") && (
+        <RuleTarget id="rules-vias">
+          <RuleGroup title="Vias and holes">
+            <RuleRow label="Via diameter" hint="Copper diameter of new vias">
+              {len("viaDiameter", 0.1, "Via diameter")}
+            </RuleRow>
+            <RuleRow label="Via drill" hint="Drill of new vias">
+              {len("viaDrill", 0.05, "Via drill")}
+            </RuleRow>
+            <RuleRow label="Minimum drill" hint="Smaller holes fail the checks">
+              {len("minDrill", 0.01, "Minimum drill")}
+            </RuleRow>
+            <RuleRow label="Minimum via drill" hint="Vias drilled smaller than this fail the checks; leave empty to use the minimum drill, which then holds for vias as well as through holes">
+              <LengthInput ariaLabel="Minimum via drill" min={0} optional placeholder="same" value={r.minViaDrill ?? null} onCommit={(v) => setRules({ minViaDrill: v === null || v <= 0 ? undefined : v })} />
+            </RuleRow>
+            <RuleRow label="Minimum annular ring" hint="Copper left around a plated hole: (pad - drill) / 2">
+              {len("minAnnularRing", 0, "Minimum annular ring")}
+            </RuleRow>
+            <RuleRow label="Minimum via diameter" hint="Vias narrower than this fail the checks; leave empty for no minimum">
+              <LengthInput ariaLabel="Minimum via diameter" min={0} optional placeholder="none" value={r.minViaDiameter ?? null} onCommit={(v) => setRules({ minViaDiameter: v === null || v <= 0 ? undefined : v })} />
+            </RuleRow>
+            <RuleRow label="Via in pad" hint="Let vias sit in SMD pads; the fab fills and caps them, usually at extra cost">
+              <Switch label="Allow via in pad" checked={r.viaInPad} onChange={(viaInPad) => setRules({ viaInPad })} />
+            </RuleRow>
+            <p className={`text-[11.5px] ${ring < r.minAnnularRing - 1e-6 ? "text-danger" : "text-ink-3"}`}>
+              New vias have a {formatLength(ring, unit, true)} ring{ring < r.minAnnularRing - 1e-6 ? `, below the ${formatLength(r.minAnnularRing, unit, true)} minimum` : ""}.
+            </p>
+          </RuleGroup>
+        </RuleTarget>
+      )}
+
+      {shows("mask") && (
+        <RuleTarget id="rules-mask">
+          <RuleGroup title="Solder mask and paste">
+            <RuleRow label="Mask expansion" hint="How far the mask opening reaches past each pad">
+              {len("maskExpansion", 0, "Solder mask expansion")}
+            </RuleRow>
+            <RuleRow label="Paste expansion" hint="Stencil aperture past each SMD pad; negative shrinks it">
+              <LengthInput ariaLabel="Paste expansion" min={-1} value={r.pasteExpansion} onCommit={(v) => v !== null && setRules({ pasteExpansion: v })} />
+            </RuleRow>
+            <RuleRow label="Mask web" hint="Mask openings closer than this are merged into one when the mask is plotted, as KiCad does; leave empty to plot each opening on its own">
+              <LengthInput ariaLabel="Mask web" min={0} optional placeholder="none" value={r.maskMinWidth ?? null} onCommit={(v) => setRules({ maskMinWidth: v === null || v <= 0 ? undefined : v })} />
+            </RuleRow>
+            <RuleRow label="Paste ratio (%)" hint="Stencil aperture growth as a percentage of the pad, on each side, on top of the paste expansion; negative shrinks it">
+              <CommitInput
+                ariaLabel="Paste ratio"
+                type="number"
+                step={1}
+                value={r.pasteRatio === undefined ? "" : Number((r.pasteRatio * 100).toFixed(4))}
+                placeholder="0"
+                onCommit={(v) => {
+                  const n = Number(v)
+                  setRules({ pasteRatio: v.trim() === "" || !Number.isFinite(n) || n === 0 || Math.abs(n) >= 1000 ? undefined : n / 100 })
+                }}
+              />
+            </RuleRow>
+            <RuleRow label="Tent vias" hint="Cover vias with solder mask; untented vias are left open like pads">
+              <Switch label="Tent vias" checked={r.tentVias} onChange={(tentVias) => setRules({ tentVias, tentSides: undefined })} />
+            </RuleRow>
+            {(r.tentSides || project.board.stack !== undefined) && (
+              <>
+                <RuleRow label="Tent the front" hint="The rule for vias on the front side; a via can say its own">
+                  <Switch label="Tent the front" checked={r.tentSides ? r.tentSides.front : r.tentVias} onChange={(front) => setRules(tentRule({ front, back: r.tentSides ? r.tentSides.back : r.tentVias }))} />
+                </RuleRow>
+                <RuleRow label="Tent the back" hint="The rule for vias on the back side; a via can say its own">
+                  <Switch label="Tent the back" checked={r.tentSides ? r.tentSides.back : r.tentVias} onChange={(back) => setRules(tentRule({ front: r.tentSides ? r.tentSides.front : r.tentVias, back }))} />
+                </RuleRow>
+              </>
+            )}
+            <ViaProtectRules project={project} />
+            {project.vias.some((v) => v.kind === "micro") || r.minMicroVia ? (
+              <RuleRow label="Smallest micro via" hint="KiCad's minimum micro via diameter and drill, which Checks holds micro vias to">
+                <span className="mono text-[12.5px] text-ink-2">{r.minMicroVia ? `${r.minMicroVia.diameter} / ${r.minMicroVia.drill} mm` : "not set"}</span>
+              </RuleRow>
+            ) : null}
+          </RuleGroup>
+        </RuleTarget>
+      )}
+    </Section>
+  )
+}
+
+/** What every pour uses unless it sets its own: the gap to other nets, the thinnest copper kept, and how pads join it. */
+function PourDefaultsSection({ project }: { project: Project }) {
+  const r = project.rules
+  const unit = useLengthUnit()
+  const len = (key: keyof DesignRules, min = 0, label?: string) => (
+    <LengthInput ariaLabel={label} min={min} value={r[key] as number} onCommit={(v) => v !== null && setRules({ [key]: v })} />
+  )
+  return (
+    <Section title="Pour defaults" id="pour-defaults">
+      <p className="text-[11.5px] text-ink-3">Every pour uses these unless it sets its own.</p>
+      <div className="space-y-1">
         <RuleRow label="Clearance" hint="Gap between a pour and copper on other nets">
           {len("pourClearance", 0.05, "Pour clearance")}
         </RuleRow>
@@ -665,106 +720,11 @@ function RulesSection({ project }: { project: Project }) {
             </RuleRow>
           </>
         )}
-      </RuleGroup>
+      </div>
     </Section>
   )
 }
 
-
-function PoursSection({ project }: { project: Project }) {
-  useFillTick((s) => s.tick)
-  const conn = getConnectivity(project)
-  const fills = getLiveAnalysis(project).zoneFills
-  const named = conn.nets.filter((n) => n.pins.length > 0 && !n.name.startsWith("Net-")).map((n) => n.name)
-  const [net, setNet] = useState("")
-  const [layer, setLayer] = useState<CopperLayer>("bottom")
-  const chosen = named.includes(net) ? net : (named.find((n) => n === "GND") ?? named[0] ?? "")
-  const exists = project.zones.some((z) => isWholeBoardPour(z) && z.net === chosen && z.layer === layer)
-  const [pitch, setPitch] = useState(() => String(stitchPitch(project.board)))
-  const unit = useLengthUnit()
-  // Stitching needs the same net poured on both layers.
-  const whole = project.zones.filter(isWholeBoardPour)
-  const stitchable = [...new Set(whole.map((z) => z.net))].filter((n) => (["top", "bottom"] as const).every((l) => whole.some((z) => z.net === n && z.layer === l)))
-  return (
-    <Section title="Copper pours" id="pours">
-      {project.zones.length === 0 ? (
-        <p className="text-[12.5px] text-ink-2">Fill unused copper with a net, usually GND, to shield signals and save routing.</p>
-      ) : (
-        <ul className="-mx-1.5">
-          {project.zones.map((z) => {
-            const fill = fills.find((f) => f.zoneId === z.id)
-            const empty = !fill || fill.polygons.length === 0
-            return (
-              <li key={z.id} className="flex items-center justify-between rounded-[6px] px-1.5 py-0.5 hover:bg-chrome">
-                <span className={`text-[12.5px] ${z.outline ? "cursor-pointer" : ""}`} onClick={z.outline ? () => uiApi().select([`z:${z.id}`]) : undefined}>
-                  <span className="mono text-ink">{z.keepout ? (z.placement ? "Placement area" : "Keepout") : isOtherZone(z) ? "Zone" : z.net || "No net"}</span>
-                  {z.name && <span className="text-ink-2"> {z.name}</span>}
-                  <span className="text-ink-2"> on {[...zoneLayers(z).map((l) => layerLabel(project.board, l)), ...zoneOtherLayers(z).map((n) => shapeLayerInfo(n)?.label ?? n)].map((s) => s.toLowerCase()).join(" and ")}</span>
-                  {z.outline && <span className="text-ink-3">, {z.keepout ? (z.placement ? `holds ${placementWords(z.placement)}${z.placement.off ? " (off)" : ""}` : "") + (keepoutFlags(z).length || !z.placement ? `${z.placement ? "; " : ""}keeps out ` + (keepoutFlags(z).map((f) => (f === "footprints" ? "parts" : f)).join(", ") || "nothing") : "") : "polygon"}</span>}
-                  {z.clearance !== undefined && <span className="text-ink-3">, {formatLength(zoneClearance(project, z.clearance), unit, true)} gap</span>}
-                  {empty && !z.keepout && !isOtherZone(z) && <span className="text-warn"> (no copper to fill)</span>}
-                </span>
-                <IconButton
-                  label={`Remove ${z.net} pour on ${z.layer}`}
-                  onClick={() => commitProject((p) => ({ ...p, zones: p.zones.filter((x) => x.id !== z.id) }))}
-                >
-                  <Trash2 size={14} />
-                </IconButton>
-              </li>
-            )
-          })}
-        </ul>
-      )}
-      {named.length > 0 && (
-        <div className="flex items-center gap-1.5">
-          <Select mono aria-label="Pour net" className="min-w-0 flex-1" value={chosen} options={named.map((n) => ({ value: n, label: n }))} onValueChange={setNet} />
-          <Select
-            aria-label="Pour layer"
-            className="w-[96px]"
-            value={layer}
-            options={copperLayers(project.board).map((l) => ({ value: l, label: layerLabel(project.board, l) }))}
-            onValueChange={(l) => setLayer(l as CopperLayer)}
-          />
-          <Button
-            disabled={!chosen || exists}
-            onClick={() => commitProject((p) => ({ ...p, zones: [...p.zones, { id: uid("z"), net: chosen, layer }] }))}
-            className="px-2"
-          >
-            <Plus size={14} /> Add
-          </Button>
-        </div>
-      )}
-      {stitchable.map((n) => {
-        const count = stitchCount(project, n)
-        return (
-          <div key={n} className="space-y-1.5 pt-1">
-            <div className="flex items-center justify-between">
-              <span className="text-[12.5px] text-ink-2">
-                <span className="mono text-ink">{n}</span> stitching{count ? `: ${count} vias` : " is off"}
-              </span>
-              {count > 0 && (
-                <IconButton label={`Remove ${n} stitching vias`} onClick={() => projectApi().commit((p) => removeStitching(p, n))}>
-                  <Trash2 size={14} />
-                </IconButton>
-              )}
-            </div>
-            <div className="flex items-center gap-1.5">
-              <Segmented
-                size="sm"
-                value={pitch}
-                onChange={setPitch}
-                options={STITCH_PITCHES.map(String).map((v) => ({ value: v, label: `${v} mm`, title: `One via every ${v} mm` }))}
-              />
-              <Button onClick={() => projectApi().commit((p) => stitchVias(p, n, Number(pitch)).project)} className="flex-1 px-2">
-                {count ? "Restitch" : "Stitch layers"}
-              </Button>
-            </div>
-          </div>
-        )
-      })}
-    </Section>
-  )
-}
 
 function NetsSection({ project }: { project: Project }) {
   const conn = getConnectivity(project)

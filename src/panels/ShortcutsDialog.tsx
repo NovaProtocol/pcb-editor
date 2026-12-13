@@ -16,13 +16,14 @@ const key = (k: string | undefined) => (k ? [k] : [])
 
 /**
  * Every key, as the key handlers read them (`pages/Editor.tsx`, `SchematicEditor.tsx`,
- * `PcbEditor.tsx`); the tool panels' and the PCB tools' come from the constants those handlers use.
+ * `PcbEditor.tsx`, `CommandPalette.tsx`); the tool panels' and the PCB tools' come from the constants those handlers use.
  * The website's `/docs/shortcuts` lists the same, and a key changed here is a row to change there.
  */
 const SECTIONS: Section[] = [
   {
     title: "Everywhere",
     rows: [
+      { does: "Search commands", keys: ["⌘K"] },
       { does: "Show or hide Inspect", keys: key(toolShortcut("inspect")) },
       { does: "Show or hide Parts", keys: key(toolShortcut("parts")) },
       { does: "Open or close Sakura", keys: ["⌃L"] },
@@ -64,6 +65,7 @@ const SECTIONS: Section[] = [
       { does: "Route", keys: ["W"] },
       { does: "Via", keys: ["V"] },
       { does: "Next layer, previous", keys: ["L", "⇧L"] },
+      { does: "Layer down, up", keys: ["PgDn", "PgUp"] },
       { does: "Other layers", keys: ["⇧S"] },
       { does: "Rotate", keys: ["R"] },
       { does: "Flip side, or fit the board", keys: ["F"] },

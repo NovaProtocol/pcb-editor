@@ -54,11 +54,12 @@ afterEach(() => {
 })
 
 describe("the Sheet section", () => {
-  it("shows on a project of one sheet, with nothing selected, before the project's", () => {
+  it("shows on a project of one sheet, with nothing selected, on Overview under the project's name", () => {
     projectApi().open(createProject("one"))
+    uiApi().setProjectPage("overview")
     mount(<Inspector />)
     const titles = [...host.querySelectorAll("section h3")].map((h) => h.textContent)
-    expect(titles[0]).toBe("Sheet")
+    expect(titles.slice(0, 2)).toEqual(["Project", "Sheet"])
     expect(field<HTMLInputElement>("Name").value).toBe("Main")
     expect(valueOf(field("Size"))).toBe("A4")
     expect(host.textContent).toContain("1 of 1")

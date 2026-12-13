@@ -161,6 +161,19 @@ export interface LayerContent {
   pads: number
 }
 
+/** What taking a layer away would delete, in words; empty for a layer with nothing on it. */
+export function contentSentence(c: LayerContent): string {
+  const parts = [
+    c.traces && `${c.traces} trace${c.traces === 1 ? "" : "s"}`,
+    c.zones && `${c.zones} zone${c.zones === 1 ? "" : "s"} (on that layer)`,
+    c.vias && `${c.vias} blind or buried via${c.vias === 1 ? "" : "s"}`,
+    c.drawings && `${c.drawings} drawing${c.drawings === 1 ? "" : "s"}`,
+    c.texts && `${c.texts} text${c.texts === 1 ? "" : "s"}`,
+    c.pads && `${c.pads} pad layer${c.pads === 1 ? "" : "s"}`,
+  ].filter(Boolean) as string[]
+  return parts.join(", ")
+}
+
 const onLayerName = (name: string, layer: CopperLayer) => layerOfKicadName(name) === layer
 
 export function layerContent(project: Project, layer: CopperLayer): LayerContent {

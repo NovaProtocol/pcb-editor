@@ -158,6 +158,8 @@ describe("the pad panel", () => {
 describe("the board's rule", () => {
   it("switches the board's protection on and off, and a via that says nothing follows it", () => {
     viaProject()
+    // The board's rule is in the design rules' mask group, on the Rules page.
+    uiApi().setProjectPage("rules")
     mount(<ProjectInspector project={projectApi().project!} />)
     click(el('button[aria-label="Rule: filling"]'))
     expect(projectApi().project!.rules.viaProtect).toMatchObject({ fill: true })

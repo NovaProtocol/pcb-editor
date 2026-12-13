@@ -53,7 +53,7 @@ docs/         README images
 
 ## Host props (`App`, all optional)
 
-`src/index.ts` exports `App` and the interface types below. In the editor, every missing prop just turns its feature off. The desktop app passes `managedAi` (no token: Sakura asks to sign in), `storage`, `partModels`, `agents` and `tips`; the rest are the hosted app's, and their features stay off here.
+`src/index.ts` exports `App` and the interface types below. In the editor, every missing prop just turns its feature off. The desktop app passes `managedAi` (the account signed in in the app; signed out, Sakura asks to sign in), `supplierParts` and `web` while signed in, `storage`, `partModels`, `agents` and `tips`; the rest are the hosted app's, and their features stay off here.
 
 - `storage` (`ProjectStorage`): the project list, load/push/watch changes, plus optional `sharing`, `presence`, `history`, `locks` (board lease), `chats`. Defaults to `localStorage`.
 - `modelFiles` (`ModelFileStore`): 3D model files the user adds. Defaults to IndexedDB.
@@ -78,6 +78,14 @@ npm run dist      # installers into desktop/release/ (electron-builder.yml)
 - It has its own `package.json`, so the editor's CI (`.github/workflows/ci.yml`) never installs Electron. Keep `desktop/package.json`'s `version` equal to the root's.
 - The main process is the only writer of the projects folder (`main/projects.ts`). Windows reach it over IPC through `window.desktop` (`preload/preload.ts`, typed in `shared/api.ts`). The folder holds only `<id>.json` project files. External edits are picked up by rescanning.
 - Pages are served from `app://cherryblossom`, sandboxed with context isolation. The main process answers only that origin. Web links open in the system browser.
+- Sakura and the account (`main/account.ts`, `main/cloud.ts`, `main/apiProxy.ts`, `renderer/sakura.ts`):
+  - Sign-in is WorkOS AuthKit in the system browser: PKCE, a redirect to `http://127.0.0.1:<port>/callback`, no secret. Production and staging each have a desktop application (`cloud.ts`); only a development build may point elsewhere (`CHERRYBLOSSOM_SERVER`).
+  - The refresh token never leaves the main process (encrypted with `safeStorage`; in memory only where there is no keychain). Pages get access tokens over IPC.
+  - The editor calls `/api/v1` on its own origin; `apiProxy.ts` passes only the API's headers on, and tags `x-cherryblossom-surface: desktop`. Plans, usage and billing stay on the website: the app only links to it.
+- Usage data (`main/telemetry.ts`, `renderer/telemetry.ts`):
+  - Off without `CHERRYBLOSSOM_POSTHOG_TOKEN` at build time (only the Desktop workflow's release builds have it, from the repository variable `POSTHOG_PROJECT_TOKEN`), under `DO_NOT_TRACK`, and by Help > Share Usage Data.
+  - Pages load `posthog-js/full/no-external` only: no remote script may run on a page that reaches `window.desktop`. Session replay stays off.
+  - Send names, counts, durations and outcomes; never typed text, project content or file names. A new kind of data goes in the website's privacy policy first.
 - MCP server (`main/mcpServer.ts`):
   - It binds to `127.0.0.1` only. `allowedRequest` refuses any request with an `Origin` header or a foreign `Host` (DNS rebinding). Keep those checks.
   - Each agent's per-request server (`main/agents/bridge.ts`) uses a random port and a secret path, with the same checks.

@@ -1,15 +1,19 @@
 import { existsSync } from "node:fs"
-import { mkdir, readFile, stat, writeFile } from "node:fs/promises"
+import { mkdir, readFile, rm, stat, writeFile } from "node:fs/promises"
 import os from "node:os"
 import path from "node:path"
-import { app, BrowserWindow, clipboard, dialog, ipcMain, Menu, net, protocol, shell, type IpcMainEvent, type IpcMainInvokeEvent, type MenuItemConstructorOptions } from "electron"
-import type { AgentToolResult } from "../../src/ai/agents"
+import { app, BrowserWindow, clipboard, dialog, ipcMain, Menu, net, protocol, safeStorage, shell, type IpcMainEvent, type IpcMainInvokeEvent, type MenuItemConstructorOptions } from "electron"
+import type { AgentRequest, AgentToolResult } from "../../src/ai/agents"
 import { CHANNELS, type ConnectInfo } from "../shared/api"
+import { Account, type SavedSession, type SessionStore } from "./account"
 import { AgentManager } from "./agents/manager"
+import { isApiRequest, proxyApi } from "./apiProxy"
+import { cloudFor, type Cloud } from "./cloud"
 import { kicadModels } from "./kicadModels"
 import { startMcpServer, type RunningMcpServer } from "./mcpServer"
 import { fileVersion, ProjectFolder, summaryOf } from "./projects"
 import { serveRenderer } from "./serve"
+import { Telemetry } from "./telemetry"
 import { ToolRunner } from "./toolRunner"
 
 // The desktop app: the editor in a window, its projects as files in a folder, the user's own agents
@@ -35,6 +39,19 @@ if (downloadsFlag) app.setPath("downloads", path.resolve(downloadsFlag))
 const projectsFlag = flag("projects-dir")
 const portFlag = flag("mcp-port")
 
+/**
+ * The analytics project's public key and host, given to release builds by the Desktop workflow
+ * (`CHERRYBLOSSOM_POSTHOG_TOKEN`, written into the build by `build.mjs`). A build without it, as
+ * any build from source, sends nothing.
+ */
+const TELEMETRY_KEY = {
+  token: process.env.CHERRYBLOSSOM_POSTHOG_TOKEN ?? "",
+  host: process.env.CHERRYBLOSSOM_POSTHOG_HOST || "https://us.i.posthog.com",
+}
+
+/** The network, through Chromium's stack, so the system's proxy and certificates apply. */
+const netFetch: typeof fetch = (input, init) => net.fetch(input instanceof Request ? input : String(input), init)
+
 protocol.registerSchemesAsPrivileged([
   { scheme: SCHEME, privileges: { standard: true, secure: true, supportFetchAPI: true, corsEnabled: true, stream: true, codeCache: true } },
 ])
@@ -43,19 +60,22 @@ interface Settings {
   mcpEnabled: boolean
   mcpPort: number
   projectsDir: string
+  /** Help > Share Usage Data. */
+  telemetry: boolean
 }
 
 const settingsFile = () => path.join(app.getPath("userData"), "settings.json")
 const portFile = () => path.join(app.getPath("userData"), "mcp.json")
 
 async function readSettings(): Promise<Settings> {
-  const defaults: Settings = { mcpEnabled: true, mcpPort: DEFAULT_MCP_PORT, projectsDir: path.join(app.getPath("documents"), "Cherry Blossom") }
+  const defaults: Settings = { mcpEnabled: true, mcpPort: DEFAULT_MCP_PORT, projectsDir: path.join(app.getPath("documents"), "Cherry Blossom"), telemetry: true }
   try {
     const saved = JSON.parse(await readFile(settingsFile(), "utf8")) as Partial<Settings>
     return {
       mcpEnabled: typeof saved.mcpEnabled === "boolean" ? saved.mcpEnabled : defaults.mcpEnabled,
       mcpPort: Number.isInteger(saved.mcpPort) ? (saved.mcpPort as number) : defaults.mcpPort,
       projectsDir: typeof saved.projectsDir === "string" && saved.projectsDir ? saved.projectsDir : defaults.projectsDir,
+      telemetry: typeof saved.telemetry === "boolean" ? saved.telemetry : defaults.telemetry,
     }
   } catch {
     return defaults
@@ -71,6 +91,9 @@ let settings: Settings
 let projects: ProjectFolder
 let tools: ToolRunner
 let agents: AgentManager
+let cloud: Cloud
+let account: Account
+let telemetry: Telemetry
 let mcp: RunningMcpServer | null = null
 let mcpError: string | null = null
 let connectWindow: BrowserWindow | null = null
@@ -100,7 +123,30 @@ async function start() {
   // Only the installed app answers the links: registering a development build, or one under test, would take them from it.
   if (app.isPackaged && !userDataFlag) app.setAsDefaultProtocolClient(LINK_SCHEME)
 
-  protocol.handle(SCHEME, (request) => serveRenderer(request, RENDERER))
+  // Another server than production only in a development build: an installed app signs in to production alone.
+  cloud = cloudFor(app.isPackaged ? undefined : process.env.CHERRYBLOSSOM_SERVER)
+  telemetry = new Telemetry({
+    key: TELEMETRY_KEY,
+    file: path.join(app.getPath("userData"), "telemetry.json"),
+    enabled: settings.telemetry,
+    forbidden: doNotTrack(),
+    fetch: netFetch,
+    appVersion: app.getVersion(),
+    platform: process.platform,
+    osVersion: os.release(),
+    arch: process.arch,
+  })
+  await telemetry.load()
+  account = new Account({ cloud, open: (url) => void shell.openExternal(url), fetch: netFetch, store: sessionStore(path.join(app.getPath("userData"), "account.bin")) })
+  await account.load()
+  telemetry.identify(account.state().user?.id ?? null)
+  account.onChanged((state) => {
+    telemetry.identify(state.user?.id ?? null)
+    broadcast(CHANNELS.accountChanged, state)
+    Menu.setApplicationMenu(Menu.buildFromTemplate(menu()))
+  })
+
+  protocol.handle(SCHEME, (request) => (isApiRequest(new URL(request.url)) ? proxyApi(request, cloud.origin, netFetch) : serveRenderer(request, RENDERER)))
   projects = await ProjectFolder.open(settings.projectsDir, {
     indexFile: path.join(app.getPath("userData"), "projects-index.json"),
     trash: (file) => shell.trashItem(file),
@@ -121,6 +167,12 @@ async function start() {
     window.webContents.once("did-finish-load", () => openLink(link))
   }
   if (settings.mcpEnabled) await startMcp()
+  telemetry.capture("desktop_app_opened", {
+    first_run: telemetry.isFirstRun,
+    signed_in: !!account.state().user,
+    mcp_enabled: settings.mcpEnabled,
+    packaged: app.isPackaged,
+  })
 
   app.on("activate", () => focusOrOpen())
   app.on("browser-window-focus", () => void projects.rescan())
@@ -131,12 +183,59 @@ app.on("window-all-closed", () => {
   if (process.platform !== "darwin") app.quit()
 })
 
+// The last events are sent before the app goes, for two seconds at most.
+let flushedForQuit = false
+app.on("before-quit", (event) => {
+  if (flushedForQuit || !telemetry?.pending) return
+  event.preventDefault()
+  flushedForQuit = true
+  void Promise.race([telemetry.flush(), new Promise((resolve) => setTimeout(resolve, 2000))]).finally(() => app.quit())
+})
+
 app.on("will-quit", () => {
   projects?.close()
   tools?.close()
   agents?.close()
+  telemetry?.close()
+  account?.cancelSignIn()
   void mcp?.close()
 })
+
+/** `DO_NOT_TRACK=1` (consoledonottrack.com): no usage data, whatever the setting says. */
+function doNotTrack(): boolean {
+  const value = process.env.DO_NOT_TRACK?.trim().toLowerCase()
+  return !!value && value !== "0" && value !== "false"
+}
+
+/**
+ * Where the session is kept between launches: encrypted by the system's keychain (Keychain,
+ * DPAPI, libsecret). Where there is none to encrypt with, it is kept only until the app quits, as
+ * it is under test (`--user-data`), where the keychain would ask the person at the computer.
+ * The keychain is asked only when there is a session to read or to keep: on macOS, a build that
+ * isn't signed is asked for each time.
+ */
+function sessionStore(file: string): SessionStore {
+  let memory: SavedSession | null = null
+  const encrypted = () =>
+    !userDataFlag && safeStorage.isEncryptionAvailable() && !(process.platform === "linux" && safeStorage.getSelectedStorageBackend() === "basic_text")
+  return {
+    async read() {
+      if (memory || userDataFlag || !existsSync(file)) return memory
+      try {
+        return encrypted() ? (JSON.parse(safeStorage.decryptString(await readFile(file))) as SavedSession) : null
+      } catch {
+        return null
+      }
+    },
+    async write(session) {
+      memory = session
+      if (!session) return rm(file, { force: true })
+      if (!encrypted()) return
+      await mkdir(path.dirname(file), { recursive: true })
+      await writeFile(file, safeStorage.encryptString(JSON.stringify(session)), { mode: 0o600 })
+    },
+  }
+}
 
 /** Tell every page of the app. */
 function broadcast(channel: string, ...args: unknown[]) {
@@ -242,16 +341,70 @@ function handleIpc() {
   })
   handle(CHANNELS.connectClaudeDesktop, () => addToClaudeDesktop())
   handleAgents(handle, on)
+  handle(CHANNELS.accountState, () => account.state())
+  handle(CHANNELS.accountSignIn, () => signIn())
+  handle(CHANNELS.accountSignOut, () => signOut())
+  handle(CHANNELS.accountToken, () => account.accessToken())
+  handle(CHANNELS.telemetryInfo, () => telemetry.info())
   on(CHANNELS.copy, (_e, text: string) => clipboard.writeText(String(text)))
   on(CHANNELS.openExternal, (_e, url: string) => {
     if (/^https:\/\//i.test(url)) void shell.openExternal(url)
   })
 }
 
+// ---------- The Cherry Blossom account, and usage data ----------
+
+/** Sign in in the browser, then bring the app back to the front, where Sakura is ready. */
+async function signIn() {
+  telemetry.capture("desktop_sign_in_started")
+  const outcome = await account.signIn()
+  if (outcome === "signed_in") {
+    telemetry.capture("desktop_signed_in")
+    focusOrOpen()
+  } else {
+    telemetry.capture("desktop_sign_in_ended", { outcome })
+  }
+  return outcome
+}
+
+async function signOut() {
+  telemetry.capture("desktop_signed_out")
+  await account.signOut()
+}
+
+/** One of the hosted app's pages, in the browser: the account, its plan and billing live there. */
+const openSite = (pagePath: string) => void shell.openExternal(`${cloud.origin}${pagePath}`)
+
+async function setTelemetry(enabled: boolean) {
+  // Said before it stops, so the choice is counted; nothing is sent after it.
+  if (!enabled) telemetry.capture("desktop_usage_data_turned_off")
+  await telemetry.flush()
+  settings.telemetry = enabled
+  telemetry.setEnabled(enabled)
+  await saveSettings()
+  broadcast(CHANNELS.telemetryChanged, telemetry.info())
+  Menu.setApplicationMenu(Menu.buildFromTemplate(menu()))
+}
+
+/** The account's items, in the app menu on macOS and the File menu elsewhere. */
+function accountMenu(): MenuItemConstructorOptions[] {
+  const { user, signingIn } = account.state()
+  if (!user) return [{ label: signingIn ? "Finish Signing In in Your Browser…" : "Sign In to Cherry Blossom…", click: () => void signIn() }]
+  return [
+    { label: `Signed In as ${user.email}`, enabled: false },
+    { label: "Manage Account…", click: () => openSite("/account") },
+    { label: "Plans and Billing…", click: () => openSite("/account/billing") },
+    { label: "Sign Out", click: () => void signOut() },
+  ]
+}
+
 // ---------- The user's own agents ----------
 
 type Handle = (channel: string, listener: (event: IpcMainInvokeEvent, ...args: never[]) => unknown) => void
 type On = (channel: string, listener: (event: IpcMainEvent, ...args: never[]) => void) => void
+
+/** Turns the user stopped, until they end: told apart from a failure in usage data. */
+const stopped = new Set<string>()
 
 /** The tool calls agents made that a window hasn't answered yet, by call id. */
 const agentCalls = new Map<number, (result: AgentToolResult) => void>()
@@ -272,16 +425,26 @@ function handleAgents(handle: Handle, on: On) {
     const send = (channel: string, ...args: unknown[]) => {
       if (!sender.isDestroyed()) sender.send(channel, ...args)
     }
+    // What the turn was, for usage data: which agent and model, how long, how many tool calls, how it ended. Never what was said.
+    const started = Date.now()
+    const asked = (request && typeof request === "object" ? request : {}) as Partial<AgentRequest>
+    const usage = { tool_calls: 0, tool_errors: 0, failed: false }
+    stopped.delete(key)
     return agents
       .run(key, request, {
-        emit: (agentEvent) => send(CHANNELS.agentEvent, turn, agentEvent),
+        emit: (agentEvent) => {
+          if (agentEvent.type === "error") usage.failed = true
+          send(CHANNELS.agentEvent, turn, agentEvent)
+        },
         callTool: (name, args, signal) =>
           new Promise<AgentToolResult>((resolve) => {
+            usage.tool_calls++
             if (sender.isDestroyed()) return resolve({ content: [{ type: "text", text: "The window closed." }], isError: true })
             // A call the agent made as it was being stopped: an abort listener added now would never fire.
             if (signal.aborted) return resolve({ content: [{ type: "text", text: "Stopped." }], isError: true })
             const id = ++nextAgentCall
             const done = (result: AgentToolResult) => {
+              if (result.isError) usage.tool_errors++
               agentCalls.delete(id)
               signal.removeEventListener("abort", cancel)
               resolve(result)
@@ -298,13 +461,37 @@ function handleAgents(handle: Handle, on: On) {
       .finally(() => {
         sender.off("destroyed", gone)
         sender.off("did-navigate", gone)
+        const outcome = stopped.has(key) ? "stopped" : usage.failed ? "error" : "done"
+        stopped.delete(key)
+        const agent = typeof asked.agent === "string" ? asked.agent : null
+        const model = typeof asked.model === "string" ? asked.model : null
+        // A model the agent lists goes by its id; one the user typed is only "custom": what is typed is never sent.
+        void agents.list().then(
+          (list) => list.find((a) => a.id === agent)?.models.some((m) => m.id === model) ?? false,
+          () => false,
+        ).then((listed) =>
+          telemetry.capture("desktop_agent_turn", {
+            agent,
+            model: model === null ? null : listed ? model : "custom",
+            effort: typeof asked.effort === "string" ? asked.effort : null,
+            fast: typeof asked.fast === "boolean" ? asked.fast : null,
+            outcome,
+            duration_ms: Date.now() - started,
+            tool_calls: usage.tool_calls,
+            tool_errors: usage.tool_errors,
+          }),
+        )
       })
   })
   on(CHANNELS.agentToolResult, (_e, id: number, result: AgentToolResult) => {
     const ok = result && Array.isArray(result.content)
     agentCalls.get(id)?.(ok ? { content: result.content, isError: !!result.isError } : { content: [{ type: "text", text: "The tool gave no answer." }], isError: true })
   })
-  on(CHANNELS.agentStop, (event, turn: string) => agents.stop(`${event.sender.id}:${String(turn)}`))
+  on(CHANNELS.agentStop, (event, turn: string) => {
+    const key = `${event.sender.id}:${String(turn)}`
+    stopped.add(key)
+    agents.stop(key)
+  })
   on(CHANNELS.agentForget, (_e, chat: string) => agents.forget(String(chat)))
 }
 
@@ -333,12 +520,25 @@ async function saveExport(name: string, bytes: Uint8Array): Promise<string> {
 async function startMcp() {
   if (mcp) return
   try {
-    mcp = await startMcpServer({ port: settings.mcpPort, version: app.getVersion(), call: (name, args, signal) => tools.call(name, args, signal) })
+    mcp = await startMcpServer({ port: settings.mcpPort, version: app.getVersion(), call: (name, args, signal) => mcpCall(name, args, signal) })
     mcpError = null
     await writeFile(portFile(), JSON.stringify({ url: mcp.url }))
   } catch (error) {
     mcp = null
     mcpError = error instanceof Error ? error.message : String(error)
+  }
+}
+
+/** A call from an assistant the user connected, counted by tool and outcome (never its arguments) for usage data. */
+async function mcpCall(name: string, args: Record<string, unknown>, signal: AbortSignal) {
+  const started = Date.now()
+  let outcome = "error"
+  try {
+    const result = await tools.call(name, args, signal)
+    outcome = result.isError ? "error" : "ok"
+    return result
+  } finally {
+    telemetry.capture("desktop_mcp_tool_call", { tool: name.slice(0, 64), outcome: signal.aborted ? "cancelled" : outcome, duration_ms: Date.now() - started })
   }
 }
 
@@ -442,6 +642,13 @@ async function chooseProjectsFolder() {
 function menu(): MenuItemConstructorOptions[] {
   const mac = process.platform === "darwin"
   const connect: MenuItemConstructorOptions = { label: "Connect Your AI…", click: () => openConnectWindow() }
+  const usageData: MenuItemConstructorOptions = {
+    label: "Share Usage Data",
+    type: "checkbox",
+    checked: telemetry.active,
+    enabled: telemetry.available,
+    click: (item) => void setTelemetry(item.checked),
+  }
   return [
     ...(mac
       ? [
@@ -449,6 +656,8 @@ function menu(): MenuItemConstructorOptions[] {
             role: "appMenu" as const,
             submenu: [
               { role: "about" as const },
+              { type: "separator" as const },
+              ...accountMenu(),
               { type: "separator" as const },
               connect,
               { type: "separator" as const },
@@ -472,6 +681,7 @@ function menu(): MenuItemConstructorOptions[] {
         { label: "Show Projects Folder", click: () => void shell.openPath(projects.dir) },
         { label: "Change Projects Folder…", click: () => void chooseProjectsFolder() },
         { type: "separator" },
+        ...(mac ? [] : [...accountMenu(), { type: "separator" as const }]),
         mac ? { role: "close" } : { role: "quit" },
       ],
     },
@@ -497,6 +707,9 @@ function menu(): MenuItemConstructorOptions[] {
         { type: "separator" },
         { label: "Cherry Blossom on GitHub", click: () => void shell.openExternal("https://github.com/cherryblossomhq/pcb-editor") },
         { label: "Report an Issue", click: () => void shell.openExternal("https://github.com/cherryblossomhq/pcb-editor/issues/new") },
+        { type: "separator" },
+        usageData,
+        { label: "About Usage Data", click: () => openSite("/privacy") },
       ],
     },
   ]

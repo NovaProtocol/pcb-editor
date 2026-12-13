@@ -50,11 +50,11 @@
 > [!NOTE]
 > **One editor, two places to run it.** This repository is Cherry Blossom for
 > desktop: the whole editor, offline, with projects as files on your computer
-> and the AI agent you already use built in. The same editor runs
-> [trycherryblossom.com](https://www.trycherryblossom.com) in the browser,
-> where it adds **Sakura** (an AI agent inside the editor), projects in the
-> cloud that you share and edit together, version history and supplier part
-> data. A project file opens in both.
+> and the AI agent you already use built in. **Sakura**, the AI agent inside
+> the editor, runs in both once you sign in with your Cherry Blossom account.
+> The same editor runs [trycherryblossom.com](https://www.trycherryblossom.com)
+> in the browser, where it adds projects in the cloud that you share and edit
+> together and version history. A project file opens in both.
 > [Compare them](#desktop-or-browser).
 
 <p align="center">
@@ -134,6 +134,15 @@ browser app designs with, and Sakura's design guide, with no shell or file
 access. Its edits show live on the canvas as it works, and every change is one
 undo step.
 
+**Sakura**, the editor's own agent, is in the same menu. Pick her and sign in
+with your Cherry Blossom account (the app opens the sign-in page in your
+browser): she runs on Cherry Blossom's managed AI, included from the
+[Pro plan](https://www.trycherryblossom.com/pricing), and reads datasheets,
+searches the web and builds parts from supplier data. Signed in, your own agent
+gets the supplier part data too. Your account, plan, usage and billing stay on
+[trycherryblossom.com](https://www.trycherryblossom.com/account): the app's
+menu links there.
+
 Open a project and ask:
 
 > Design a USB-C powered LED driver, lay out and route the board, and check it.
@@ -201,7 +210,7 @@ on its own:
       <br><br>
       Attach a sketch, a datasheet PDF or a BOM, and pick Claude or GPT, or leave it on Auto.
       <br><br>
-      Every change it makes can be undone like your own, and your chats are kept with each project. Included from the <b>Pro</b> plan.
+      Every change it makes can be undone like your own, and your chats are kept with each project. Included from the <b>Pro</b> plan, in the browser and, once you sign in, in the desktop app.
     </td>
     <td width="50%" valign="top">
       <h3>☁️ Projects in the cloud, edited together</h3>
@@ -224,14 +233,14 @@ on its own:
 | | Desktop app (this repository) | In your browser |
 |---|---|---|
 | **Install** | macOS, Windows, Linux | Nothing: any current browser |
-| **Price** | Free and open source | The editor free; Sakura from Pro |
+| **Price** | Free and open source; Sakura from Pro | The editor free; Sakura from Pro |
 | **Works offline** | ✅ | — |
 | **Your projects** | Files in a folder on your computer | In your account, on any computer |
 | **Your own AI agent in the app** | ✅ Claude Code, Codex, Gemini CLI, OpenCode, Qwen Code, Goose | — |
-| **Sakura, the AI agent in the editor** | — | ✅ Pro |
+| **Sakura, the AI agent in the editor** | ✅ Pro, signed in | ✅ Pro |
 | **Working together** | Windows on your computer follow each other | ✅ Shared by email or link, live |
 | **Version history** | — | ✅ |
-| **Supplier part data and datasheets** | — | ✅ |
+| **Supplier part data and datasheets** | ✅ Signed in | ✅ |
 | **KiCad's 3D model library** | ✅ Fetched once, then kept for offline use | ✅ |
 
 A project moves between them as a file: download it from one and import it in

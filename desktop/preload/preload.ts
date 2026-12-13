@@ -92,6 +92,25 @@ const api: DesktopApi = {
     stop: (turn) => ipcRenderer.send(CHANNELS.agentStop, turn),
     forget: (chat) => ipcRenderer.send(CHANNELS.agentForget, chat),
   },
+  account: {
+    state: () => ipcRenderer.invoke(CHANNELS.accountState),
+    signIn: () => ipcRenderer.invoke(CHANNELS.accountSignIn),
+    signOut: () => ipcRenderer.invoke(CHANNELS.accountSignOut),
+    accessToken: () => ipcRenderer.invoke(CHANNELS.accountToken),
+    onChanged(listener) {
+      const handler = (_event: unknown, state: Parameters<typeof listener>[0]) => listener(state)
+      ipcRenderer.on(CHANNELS.accountChanged, handler)
+      return () => void ipcRenderer.off(CHANNELS.accountChanged, handler)
+    },
+  },
+  telemetry: {
+    info: () => ipcRenderer.invoke(CHANNELS.telemetryInfo),
+    onChanged(listener) {
+      const handler = (_event: unknown, info: Parameters<typeof listener>[0]) => listener(info)
+      ipcRenderer.on(CHANNELS.telemetryChanged, handler)
+      return () => void ipcRenderer.off(CHANNELS.telemetryChanged, handler)
+    },
+  },
   openExternal: (url) => ipcRenderer.send(CHANNELS.openExternal, url),
   onNavigate(listener) {
     const handler = (_event: unknown, path: string) => listener(path)

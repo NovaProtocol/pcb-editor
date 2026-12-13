@@ -3,9 +3,12 @@
  *
  * The hosted app keeps the roster of models each plan includes, with the
  * name, vendor, tagline, default effort and credit weight of each, and the
- * picker lists what the signed-in plan has, after Auto. This build has no
- * managed AI, so the picker never opens, a model is named by its id, and every
- * model counts one credit a token.
+ * picker lists what the signed-in plan has, after Auto. That roster is the
+ * hosted app's business and isn't here: the picker lists the models the
+ * account's plan names (`GET /api/v1/me`), each named from its id
+ * ("anthropic/claude-opus-5.5" is Claude Opus 5.5, by Anthropic), and every
+ * model counts one credit a token here. The server decides what a plan may
+ * call, whatever this says.
  */
 
 /** The plans, in the order they are bought up. */
@@ -55,12 +58,47 @@ export function firstPlanWith(_id: string): ModelAccessPlan | null {
   return null;
 }
 
+/** Vendors by the first part of a model's id, as they write their names. */
+const VENDORS: Readonly<Record<string, string>> = {
+  anthropic: "Anthropic",
+  openai: "OpenAI",
+  google: "Google",
+  "x-ai": "xAI",
+  deepseek: "DeepSeek",
+  mistralai: "Mistral",
+  moonshotai: "Moonshot AI",
+  qwen: "Qwen",
+  "z-ai": "Z.ai",
+  "meta-llama": "Meta",
+};
+
+/** Words a model's name writes in capitals. */
+const UPPER = new Set(["gpt", "glm", "ai"]);
+
+/** A model's name from its id: "openai/gpt-6.3-astra" is "GPT-6.3 Astra", "google/gemini-4-neon" "Gemini 4 Neon". */
+function nameOf(model: string): string {
+  const words = model.replace(/:.*$/, "").split(/[-_\s]+/).filter(Boolean);
+  const out: string[] = [];
+  for (const word of words) {
+    const lower = word.toLowerCase();
+    // A version straight after a capitalised family name joins it, as "GPT-6.3" does.
+    if (/^\d/.test(word) && out.length && UPPER.has(out[out.length - 1].toLowerCase())) out[out.length - 1] += `-${word}`;
+    else out.push(UPPER.has(lower) ? word.toUpperCase() : /^\d/.test(word) ? word : word[0].toUpperCase() + word.slice(1));
+  }
+  return out.join(" ") || model;
+}
+
 export function describeManagedModel(id: string): ManagedModel {
+  const slash = id.indexOf("/");
+  const vendorId = slash > 0 ? id.slice(0, slash) : "";
+  const label = nameOf(slash > 0 ? id.slice(slash + 1) : id);
+  // Where room is short, a family's own name: "Opus 5.5" for Claude Opus 5.5.
+  const shortLabel = /^Claude /.test(label) ? label.slice("Claude ".length) : label;
   return {
     id,
-    label: id,
-    shortLabel: id.slice(id.indexOf("/") + 1),
-    vendor: "",
+    label,
+    shortLabel,
+    vendor: VENDORS[vendorId] ?? (vendorId ? nameOf(vendorId) : ""),
     tagline: "",
     creditWeight: 1,
     efforts: ["low", "medium", "high"],

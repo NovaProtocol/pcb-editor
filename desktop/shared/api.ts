@@ -98,8 +98,58 @@ export interface DesktopAgents {
   forget(chat: string): void
 }
 
+/** Who is signed in to Cherry Blossom in the app, for Sakura (`main/account.ts`). */
+export interface AccountUser {
+  /** The account's id (WorkOS user id). */
+  id: string
+  email: string
+  /** Their name, or "" when the account has none. */
+  name: string
+  pictureUrl: string | null
+}
+
+export interface AccountState {
+  user: AccountUser | null
+  /** The browser is open on the sign-in page and the app waits for its answer. */
+  signingIn: boolean
+  /** The hosted app's address: plans, usage, billing and the account's settings are its pages. */
+  siteUrl: string
+}
+
+/** The Cherry Blossom account, held by the main process: the pages never see its refresh token. */
+export interface DesktopAccount {
+  state(): Promise<AccountState>
+  /** Opens the sign-in page in the browser; settles once it has answered, or the user gave up. */
+  signIn(): Promise<"signed_in" | "cancelled" | "failed">
+  signOut(): Promise<void>
+  /** An access token for `/api/v1`, renewed when it is about to expire; null when signed out. */
+  accessToken(): Promise<string | null>
+  onChanged(listener: (state: AccountState) => void): () => void
+}
+
+/** What the pages need to send their usage events as the main process does (`main/telemetry.ts`). */
+export interface TelemetryInfo {
+  /** Whether events are sent now. */
+  enabled: boolean
+  /** Whether the user's setting can turn them on (a release build, and no `DO_NOT_TRACK`). */
+  available: boolean
+  /** The analytics project's public key; "" when off. */
+  token: string
+  host: string
+  /** This install's id: who the events are about until someone signs in. */
+  installId: string
+  appVersion: string
+}
+
+export interface DesktopTelemetry {
+  info(): Promise<TelemetryInfo>
+  onChanged(listener: (info: TelemetryInfo) => void): () => void
+}
+
 export interface DesktopApi {
   platform: string
+  account: DesktopAccount
+  telemetry: DesktopTelemetry
   projects: DesktopProjects
   tools: DesktopTools
   connect: DesktopConnect
@@ -139,6 +189,13 @@ export const CHANNELS = {
   agentToolCall: "agents:tool-call",
   agentToolCancel: "agents:tool-cancel",
   agentToolResult: "agents:tool-result",
+  accountState: "account:state",
+  accountSignIn: "account:sign-in",
+  accountSignOut: "account:sign-out",
+  accountToken: "account:token",
+  accountChanged: "account:changed",
+  telemetryInfo: "telemetry:info",
+  telemetryChanged: "telemetry:changed",
   copy: "app:copy",
   openExternal: "app:open-external",
   navigate: "app:navigate",

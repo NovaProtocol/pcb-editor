@@ -86,6 +86,9 @@ jobs:
         working-directory: desktop
       - run: npm run dist
         working-directory: desktop
+        env:
+          # The analytics project's public key: only these builds send usage data (`desktop/main/telemetry.ts`).
+          CHERRYBLOSSOM_POSTHOG_TOKEN: ${{ vars.POSTHOG_PROJECT_TOKEN }}
 
       - uses: actions/upload-artifact@v4
         with:

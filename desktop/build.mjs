@@ -20,7 +20,12 @@ const common = {
     "@cherryblossom/ai-models": here("../host/ai-models.ts"),
     "@cherryblossom/project-changes": here("../host/project-changes.ts"),
   },
-  define: { "process.env.NODE_ENV": JSON.stringify(development ? "development" : "production") },
+  define: {
+    "process.env.NODE_ENV": JSON.stringify(development ? "development" : "production"),
+    // The analytics project's public key, from the Desktop workflow's release builds only: a build from source has none and sends nothing (`main/telemetry.ts`).
+    "process.env.CHERRYBLOSSOM_POSTHOG_TOKEN": JSON.stringify(process.env.CHERRYBLOSSOM_POSTHOG_TOKEN ?? ""),
+    "process.env.CHERRYBLOSSOM_POSTHOG_HOST": JSON.stringify(process.env.CHERRYBLOSSOM_POSTHOG_HOST ?? ""),
+  },
   // The editor's workers are started with `new URL(..., import.meta.url)` in code the main process
   // never runs (it only lists the tools); the pages run them, built by Vite.
   logOverride: { "empty-import-meta": "silent" },

@@ -59,10 +59,28 @@ command to copy; **Look again** in the menu finds it once it's ready.
 - **Your plan, your limits.** The requests go from the agent to its maker, on
   your subscription. Nothing passes through Cherry Blossom.
 - **Sakura**, the editor's own AI agent, is in the same menu. She runs on
-  Cherry Blossom's managed AI, which the desktop app doesn't have: picked, she
-  offers to sign in to the browser app at
-  [trycherryblossom.com](https://www.trycherryblossom.com/app), where she's
-  included from the Pro plan.
+  Cherry Blossom's managed AI, on your Cherry Blossom account: picked, she
+  offers to sign in, which opens the sign-in page in your browser and brings
+  you back to the app. She's included from the Pro plan, with web search,
+  datasheets and supplier part data (which your own agent then gets too). The
+  account's items are in the app menu (File on Windows and Linux): Manage
+  Account and Plans and Billing open
+  [trycherryblossom.com](https://www.trycherryblossom.com/account), where the
+  plan, usage and billing are.
+
+## Usage data
+
+Installers from the releases send usage data to Cherry Blossom's analytics, so
+we know what to fix: when the app opens, its version and your operating system,
+the screens and buttons you use, errors, which agent and model a request went
+to, how it ended and how long it took, and the same for the MCP server's tool
+calls. Events carry an id made for your installation and, once you sign in,
+your account. They never carry what you type, your projects or your files, and
+nothing records the screen. See the
+[privacy policy](https://www.trycherryblossom.com/privacy).
+
+Turn it off with **Help > Share Usage Data**. It is also off when the
+`DO_NOT_TRACK` environment variable is set, and in any build from source.
 
 ## Connect your AI
 
@@ -128,7 +146,9 @@ main/        the main process: the projects folder (projects.ts), the pages'
              app://cherryblossom origin (serve.ts), the MCP server
              (mcpServer.ts), the hidden window tool calls run in
              (toolRunner.ts), KiCad's 3D models (kicadModels.ts), the user's
-             agents (agents/), menus, links and settings (main.ts)
+             agents (agents/), the Cherry Blossom account (account.ts,
+             cloud.ts) and its /api/v1 (apiProxy.ts), usage data
+             (telemetry.ts), menus, links and settings (main.ts)
 preload/     window.desktop, the only way a page reaches the main process
 renderer/    the pages, built by Vite: the editor (index.html), the tools
              window (tools.html), Connect Your AI (connect.html)
@@ -155,3 +175,12 @@ tests/       unit tests (vitest); e2e/ launches the app with Playwright (launch.
 - **The pages are sandboxed.** They are served from `app://cherryblossom`
   with no Node access, may not navigate away (a web link opens in the
   browser), and reach the main process only through `window.desktop`.
+- **Signing in is the browser's.** The app opens WorkOS's sign-in page with a
+  PKCE challenge and a redirect to a server of its own on `127.0.0.1`, then
+  trades the code for the session; it has no secret. The refresh token stays
+  in the main process, encrypted by the system's keychain; the pages ask it
+  for short-lived access tokens. Sakura's requests go to the app's own
+  `app://cherryblossom/api/v1`, which the main process passes to
+  trycherryblossom.com. A development build signs in to another server with
+  `CHERRYBLOSSOM_SERVER=http://localhost:<port>` (the hosted app's staging
+  sign-in).

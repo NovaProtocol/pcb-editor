@@ -21,6 +21,7 @@ type EditorHook = {
       commit: (fn: (p: EditorProject) => EditorProject) => void
       project: {
         id: string
+        board: { x: number; y: number }
         components: {
           id: string
           ref: string
@@ -40,7 +41,7 @@ type EditorHook = {
     }
     projectStorage: () => { push: (...args: unknown[]) => Promise<unknown> }
     getConnectivity: (project: EditorProject) => { pinNet: Map<string, string> }
-    uiApi: () => { sheet: string; select: (ids: string[]) => void }
+    uiApi: () => { sheet: string; select: (ids: string[]) => void; panels: string[]; closePanel: (p: string) => void }
   }
 }
 
@@ -57,6 +58,16 @@ const at = (page: Page, x: number, y: number) =>
     },
     [x, y] as const,
   )
+
+/** Where a board point is on the page, through the PCB view's own transform (the largest SVG in the canvas). */
+const onScreen = (page: Page, x: number, y: number) =>
+  page.evaluate(([x, y]) => {
+    const area = (e: Element) => e.getBoundingClientRect().width * e.getBoundingClientRect().height
+    const svg = [...document.querySelectorAll("main svg")].sort((a, b) => area(b) - area(a))[0] as SVGSVGElement
+    const m = (svg.querySelector("g") as SVGGraphicsElement).getCTM()!
+    const r = svg.getBoundingClientRect()
+    return { x: r.left + m.a * x + m.c * y + m.e, y: r.top + m.b * x + m.d * y + m.f }
+  }, [x, y] as const)
 
 /** The window's size: an app's window has no emulated viewport (`page.viewportSize()` is null). */
 const windowSize = (page: Page) => page.evaluate(() => ({ width: window.innerWidth, height: window.innerHeight }))
@@ -465,10 +476,11 @@ test.describe("reshaping a trace", () => {
     page.on("pageerror", (err) => pageErrors.push(err.message))
     await newProject(page)
     await page.getByRole("tab", { name: "PCB" }).click()
-    const c = await page.evaluate(() => {
-      const r = [...document.querySelectorAll("svg")].map((s) => s.getBoundingClientRect()).sort((a, b) => b.width * b.height - a.width * a.height)[0]
-      return { x: Math.round(r.left + r.width / 2), y: Math.round(r.top + r.height / 2) }
-    })
+    // The board's middle, which the view frames in the room the right panel leaves: the canvas's own middle is under that panel
+    // in a small window (a Windows runner's screen is 1024×768).
+    const board = (await project(page)).board
+    const middle = await onScreen(page, board.x, board.y)
+    const c = { x: Math.round(middle.x), y: Math.round(middle.y) }
     // A bump: 45° up, flat, 45° down.
     await page.keyboard.press("w")
     for (const [dx, dy] of [[-200, 60], [-100, -40], [100, -40], [200, 60]]) await page.mouse.click(c.x + dx, c.y + dy)
@@ -530,16 +542,6 @@ test.describe("picking on the board", () => {
       u.clearSelection()
       u.closePanel("inspect")
     })
-  /** Where a board point is on the page, through the PCB view's own transform (the largest SVG in the canvas). */
-  const onScreen = (page: Page, x: number, y: number) =>
-    page.evaluate(([x, y]) => {
-      const area = (e: Element) => e.getBoundingClientRect().width * e.getBoundingClientRect().height
-      const svg = [...document.querySelectorAll("main svg")].sort((a, b) => area(b) - area(a))[0] as SVGSVGElement
-      const m = (svg.querySelector("g") as SVGGraphicsElement).getCTM()!
-      const r = svg.getBoundingClientRect()
-      return { x: r.left + m.a * x + m.c * y + m.e, y: r.top + m.b * x + m.d * y + m.f }
-    }, [x, y] as const)
-
   test("a double click opens a track, a via or a corner mounting hole in the Inspector, and the holes can be picked and deleted", async ({ page }) => {
     const pageErrors: string[] = []
     page.on("pageerror", (err) => pageErrors.push(err.message))
@@ -911,7 +913,7 @@ test.describe("parts and Sakura", () => {
     await expect.poll(() => list.evaluate((el) => el.scrollTop)).toBeGreaterThan(0)
   })
 
-  test("with none of the user's agents ready, the AI panel says how to get one, and Sakura asks to sign in in the browser instead of calling a model", async ({ page, desktop }) => {
+  test("with none of the user's agents ready, the AI panel says how to get one, and Sakura asks to sign in instead of calling a model", async ({ page, desktop }) => {
     const modelCalls: string[] = []
     page.on("request", (request) => {
       if (/\/api\/v1\/chat\//.test(request.url())) modelCalls.push(request.url())
@@ -931,14 +933,14 @@ test.describe("parts and Sakura", () => {
     await expect(composer).toBeDisabled()
     await expect(composer).toHaveAttribute("placeholder", "Claude Code isn't ready yet")
 
-    // Sakura, picked instead, runs on Cherry Blossom's managed AI, which the app doesn't have: she asks to sign in, which opens
-    // the hosted app in the browser.
+    // Sakura, picked instead, runs on Cherry Blossom's managed AI, on the user's account: signed out, she asks to sign in, which
+    // opens the sign-in page in the browser.
     await panel.getByRole("button", { name: /^Agent: Claude Code/ }).click()
     await page.getByRole("dialog", { name: "Agent and model" }).getByRole("tab", { name: /^Sakura/ }).click()
     await expect(panel.getByText("Sign in to use Sakura").first()).toBeVisible()
     await expect(composer).toBeDisabled()
     await panel.getByRole("button", { name: "Sign in" }).click()
-    await expect.poll(() => desktop.opened()).toEqual(["https://www.trycherryblossom.com/app"])
+    await expect.poll(async () => (await desktop.opened()).map((url) => url.split("?")[0])).toEqual(["https://api.workos.com/user_management/authorize"])
     expect(modelCalls).toEqual([])
 
     // ⌃L closes and reopens the panel.
@@ -949,8 +951,101 @@ test.describe("parts and Sakura", () => {
     await expect(panel.getByText("Sign in to use Sakura").first()).toBeVisible()
   })
 
+  test("signed in in the browser, Sakura has the account's plan from the hosted app, and signing out takes it back", async ({ page, desktop, app }) => {
+    // The sign-in service and the hosted app as the main process reaches them, through `net.fetch`.
+    const me = {
+      user: { id: "user_e2e", email: "ada@example.com", name: "Ada Lovelace" },
+      plan: { tier: "pro", name: "Pro", managedAi: true, allowedModels: ["anthropic/claude-opus-5.5"] },
+      limits: { maxTokensPerRequest: 64000, monthlyTokens: 4_000_000 },
+      usage: { monthlyTokens: 0, monthResetsAt: null },
+      credits: { available: true, balance: 0, balanceCents: 0, autoRefill: false, refilling: false },
+    }
+    await app.evaluate(({ net }, me) => {
+      const sent: { url: string; authorization: string | null; surface: string | null; body: string | null }[] = []
+      ;(globalThis as unknown as { __sent: typeof sent }).__sent = sent
+      const token = `h.${Buffer.from(JSON.stringify({ exp: Math.floor(Date.now() / 1000) + 3600, sid: "session_e2e" })).toString("base64url")}.s`
+      net.fetch = async (input, init) => {
+        const request = new Request(input, init)
+        const body = init?.body ? String(init.body) : null
+        sent.push({ url: request.url, authorization: request.headers.get("authorization"), surface: request.headers.get("x-cherryblossom-surface"), body })
+        if (request.url === "https://api.workos.com/user_management/authenticate") {
+          return Response.json({ user: { id: "user_e2e", email: "ada@example.com", first_name: "Ada", last_name: "Lovelace" }, access_token: token, refresh_token: "refresh-e2e" })
+        }
+        if (request.url === "https://www.trycherryblossom.com/api/v1/me") {
+          return request.headers.get("authorization") === `Bearer ${token}`
+            ? Response.json(me)
+            : Response.json({ error: { type: "not_authenticated", message: "Sign in to use Cherry Blossom managed AI." } }, { status: 401 })
+        }
+        if (request.url.startsWith("https://api.workos.com/user_management/sessions/logout")) return new Response(null, { status: 302 })
+        throw new TypeError("Failed to fetch: the e2e suite has no network.")
+      }
+    }, me)
+    const sent = () => app.evaluate(() => (globalThis as unknown as { __sent: { url: string; authorization: string | null; surface: string | null; body: string | null }[] }).__sent)
+    const menuLabels = () =>
+      app.evaluate(({ Menu }) => {
+        const labels: string[] = []
+        const walk = (items: Electron.MenuItem[]) => items.forEach((i) => (labels.push(i.label), i.submenu && walk(i.submenu.items)))
+        walk(Menu.getApplicationMenu()?.items ?? [])
+        return labels
+      })
+
+    await newProject(page)
+    await openSakura(page)
+    const panel = page.getByRole("complementary", { name: "Sakura" })
+    await panel.getByRole("button", { name: /^Agent: Claude Code/ }).click()
+    await page.getByRole("dialog", { name: "Agent and model" }).getByRole("tab", { name: /^Sakura/ }).click()
+    await expect(panel.getByText("Sign in to use Sakura").first()).toBeVisible()
+    expect(await menuLabels()).toContain("Sign In to Cherry Blossom…")
+    await panel.getByRole("button", { name: "Sign in" }).click()
+
+    // The browser comes back to the app's own server on 127.0.0.1 with the code, which the app trades with its PKCE verifier.
+    await expect.poll(async () => (await desktop.opened()).length).toBe(1)
+    const authorize = new URL((await desktop.opened())[0])
+    expect(authorize.searchParams.get("client_id")).toBe("client_01KWXBVDSWTGCJKJXM6N64Q34F")
+    const back = new URL(authorize.searchParams.get("redirect_uri")!)
+    expect(back.origin).toMatch(/^http:\/\/127\.0\.0\.1:\d+$/)
+    back.search = new URLSearchParams({ code: "code-e2e", state: authorize.searchParams.get("state")! }).toString()
+    expect(await (await fetch(back)).text()).toContain("You're signed in")
+
+    // Sakura asks the plan again, through the app's own /api/v1, which the main process passes to the hosted app's.
+    const composer = panel.getByRole("textbox", { name: "Message Sakura" })
+    await expect(composer).toBeEnabled()
+    await expect(panel.getByText("Sign in to use Sakura")).toHaveCount(0)
+    const asked = await sent()
+    const exchange = JSON.parse(asked.find((r) => r.url.endsWith("/user_management/authenticate"))!.body!) as Record<string, string>
+    expect(exchange).toMatchObject({ client_id: "client_01KWXBVDSWTGCJKJXM6N64Q34F", grant_type: "authorization_code", code: "code-e2e" })
+    expect(exchange.code_verifier).toBeTruthy()
+    expect(exchange).not.toHaveProperty("client_secret")
+    const plan = asked.find((r) => r.url === "https://www.trycherryblossom.com/api/v1/me" && r.authorization !== null)!
+    expect(plan.authorization).toMatch(/^Bearer h\./)
+    expect(plan.surface).toBe("desktop")
+    expect(await menuLabels()).toEqual(expect.arrayContaining(["Signed In as ada@example.com", "Manage Account…", "Plans and Billing…", "Sign Out"]))
+
+    // Signing out, from the menu: the session ends with the sign-in service, and Sakura asks to sign in again.
+    await app.evaluate(({ Menu }) => {
+      const find = (items: Electron.MenuItem[]): Electron.MenuItem | undefined => {
+        for (const item of items) {
+          if (item.label === "Sign Out") return item
+          const inner = item.submenu && find(item.submenu.items)
+          if (inner) return inner
+        }
+      }
+      find(Menu.getApplicationMenu()?.items ?? [])!.click()
+    })
+    await expect(panel.getByText("Sign in to use Sakura").first()).toBeVisible()
+    await expect(composer).toBeDisabled()
+    expect((await sent()).some((r) => r.url === "https://api.workos.com/user_management/sessions/logout?session_id=session_e2e")).toBe(true)
+  })
+
   test("Sakura's panel is as wide as its right edge is dragged, and stays so", async ({ page }) => {
     await newProject(page)
+    // The right panel closed (and kept closed), so the canvas leaves Sakura room to widen in a small window too (a Windows
+    // runner's screen is 1024×768).
+    await page.evaluate(() => {
+      const ui = (window as unknown as EditorHook).__cherryblossom.uiApi()
+      for (const p of ui.panels) ui.closePanel(p)
+    })
+    await expect(page.getByRole("separator", { name: "Resize tool panels" })).toHaveCount(0)
     await openSakura(page)
     const sakura = page.getByRole("complementary", { name: "Sakura" })
     const grip = page.getByRole("separator", { name: "Resize Sakura" })

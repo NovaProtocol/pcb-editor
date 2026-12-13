@@ -1,6 +1,6 @@
-import { ChevronDown, CircuitBoard, Cloud, Copy, Download, Ellipsis, FileUp, Folder, FolderOpen, HardDrive, LayoutGrid, List, Loader2, Pencil, Plus, Search, Trash2, Upload, X } from "lucide-react"
+import { ChevronDown, CircuitBoard, Cloud, CloudUpload, Copy, Download, Ellipsis, FileUp, Folder, FolderOpen, HardDrive, HardDriveDownload, LayoutGrid, List, Loader2, LogOut, Monitor, Pencil, Plus, Search, Trash2, Upload, X } from "lucide-react"
 import { useCallback, useEffect, useMemo, useRef, useState, type DragEvent, type ReactNode } from "react"
-import { openProjectRoute } from "../App"
+import { leaveFor, openProjectRoute } from "../App"
 import { EXAMPLES, type Example } from "../model/examples"
 import { createProject } from "../model/ops"
 import type { Project } from "../model/types"
@@ -8,9 +8,12 @@ import { entriesFromDrop, entriesFromFiles, isProjectFileDrop } from "../kicadIm
 import { KicadImportDialog } from "../kicadImport/KicadImportDialog"
 import { ACCEPTED_EXTENSIONS, IMPORT_FORMATS, type DesignFormat } from "../kicadImport/formats"
 import { useKicadImport } from "../kicadImport/useKicadImport"
+import { AccountMenu } from "../panels/AccountMenu"
 import { SettingsMenu } from "../panels/SettingsMenu"
+import type { ProjectPlace } from "../store/places"
 import {
   actionFailure,
+  copyStoredProject,
   createStoredProject,
   downloadStoredProject,
   duplicateStoredProject,
@@ -20,7 +23,7 @@ import {
   removeStoredProject,
   renameStoredProject,
 } from "../store/projectActions"
-import type { ProjectStorage, StoredProjectSummary } from "../store/storage"
+import { inInstalledApp, type ProjectStorage, type StoredProjectSummary } from "../store/storage"
 import { useUi } from "../store/uiStore"
 import { Button, IconButton, Kbd, Segmented, useDismiss } from "../ui/controls"
 import { LazyPreview } from "./BoardPreview"
@@ -126,9 +129,14 @@ interface ProjectActions {
   open: () => void
   rename: () => void
   duplicate: () => void
+  /** Copies into the host's other places (`ProjectPlace.copy`). */
+  copies: { label: string; kind: ProjectPlace["kind"]; run: () => void }[]
   download: () => void
   remove: () => void
 }
+
+/** A project the user doesn't own is left, not deleted: it stays with its owner. */
+const leaves = (m: StoredProjectSummary) => !!m.role && m.role !== "owner"
 
 function MenuItem({ icon, danger = false, onClick, children }: { icon: ReactNode; danger?: boolean; onClick: () => void; children: ReactNode }) {
   return (
@@ -143,7 +151,7 @@ function MenuItem({ icon, danger = false, onClick, children }: { icon: ReactNode
   )
 }
 
-function ProjectMenu({ name, actions }: { name: string; actions: ProjectActions }) {
+function ProjectMenu({ name, actions, leave }: { name: string; actions: ProjectActions; leave: boolean }) {
   const [open, setOpen] = useState(false)
   // Near the bottom of the window the menu opens upwards, so it isn't cut off.
   const [up, setUp] = useState(false)
@@ -181,12 +189,17 @@ function ProjectMenu({ name, actions }: { name: string; actions: ProjectActions 
           <MenuItem icon={<Copy size={15} />} onClick={run(actions.duplicate)}>
             Duplicate
           </MenuItem>
+          {actions.copies.map((c) => (
+            <MenuItem key={c.label} icon={c.kind === "account" ? <CloudUpload size={15} /> : <HardDriveDownload size={15} />} onClick={run(c.run)}>
+              {c.label}
+            </MenuItem>
+          ))}
           <MenuItem icon={<Download size={15} />} onClick={run(actions.download)}>
             Download project file
           </MenuItem>
           <div className="mx-1 my-1 h-px bg-line" />
-          <MenuItem icon={<Trash2 size={15} />} danger onClick={run(actions.remove)}>
-            Delete…
+          <MenuItem icon={leave ? <LogOut size={15} /> : <Trash2 size={15} />} danger onClick={run(actions.remove)}>
+            {leave ? "Leave…" : "Delete…"}
           </MenuItem>
         </div>
       )}
@@ -227,6 +240,8 @@ interface ItemProps {
 }
 
 const edited = (m: StoredProjectSummary) => `Edited ${relativeTime(m.updatedAt)}`
+/** Who shared a project the user doesn't own. */
+const sharedBy = (m: StoredProjectSummary) => (m.owner ? ` · Shared by ${m.owner.name || m.owner.email}` : "")
 
 function ProjectCard({ meta, storage, renaming, onRenamed, actions }: ItemProps) {
   return (
@@ -245,9 +260,10 @@ function ProjectCard({ meta, storage, renaming, onRenamed, actions }: ItemProps)
           )}
           <div className="mt-0.5 truncate text-[12px] text-ink-2">
             {edited(meta)} · {plural(meta.componentCount, "part")}
+            {sharedBy(meta)}
           </div>
         </div>
-        <ProjectMenu name={meta.name} actions={actions} />
+        <ProjectMenu name={meta.name} actions={actions} leave={leaves(meta)} />
       </div>
     </li>
   )
@@ -267,16 +283,20 @@ function ProjectRow({ meta, storage, renaming, onRenamed, actions }: ItemProps) 
             {meta.name}
           </button>
         )}
-        <div className="truncate text-[12px] text-ink-2">{meta.description || "No description"}</div>
+        <div className="truncate text-[12px] text-ink-2">
+          {meta.description || "No description"}
+          {sharedBy(meta)}
+        </div>
       </div>
       <div className="mono hidden w-16 shrink-0 text-right text-[12px] text-ink-2 sm:block">{meta.componentCount}</div>
       <div className="hidden w-28 shrink-0 text-[12px] text-ink-2 md:block">{relativeTime(meta.updatedAt)}</div>
-      <ProjectMenu name={meta.name} actions={actions} />
+      <ProjectMenu name={meta.name} actions={actions} leave={leaves(meta)} />
     </li>
   )
 }
 
 function ConfirmDelete({ meta, location, onCancel, onConfirm }: { meta: StoredProjectSummary; location: ProjectStorage["location"]; onCancel: () => void; onConfirm: () => void }) {
+  const leave = leaves(meta)
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => e.key === "Escape" && onCancel()
     window.addEventListener("keydown", onKey)
@@ -297,17 +317,19 @@ function ConfirmDelete({ meta, location, onCancel, onConfirm }: { meta: StoredPr
         className="w-full max-w-[400px] animate-pop-in rounded-[var(--radius-panel)] border border-line bg-surface p-5 shadow-dialog"
       >
         <h2 id="delete-title" className="text-[15px] font-[650] text-ink">
-          Delete “{meta.name}”?
+          {leave ? "Leave" : "Delete"} “{meta.name}”?
         </h2>
         <p id="delete-detail" className="mt-1.5 text-[13px] text-ink-2">
-          {location === "folder"
-            ? "Its file is moved from your projects folder to the trash."
-            : `${location === "account" ? "It is deleted from your account and can't be brought back." : "It is only saved in this browser, so it can't be brought back."} Download the project file first to keep a copy.`}
+          {leave
+            ? `It stays with ${meta.owner?.name || meta.owner?.email || "its owner"}, and goes from your projects. To open it again, ask to be invited back.`
+            : location === "folder"
+              ? "Its file is moved from your projects folder to the trash."
+              : `${location === "account" ? "It is deleted from your account, for everyone it is shared with, and can't be brought back." : "It is only saved in this browser, so it can't be brought back."} Download the project file first to keep a copy.`}
         </p>
         <div className="mt-5 flex justify-end gap-2">
           <Button onClick={onCancel}>Cancel</Button>
           <Button autoFocus variant="danger" onClick={onConfirm}>
-            <Trash2 size={15} /> Delete project
+            {leave ? <LogOut size={15} /> : <Trash2 size={15} />} {leave ? "Leave project" : "Delete project"}
           </Button>
         </div>
       </div>
@@ -324,9 +346,46 @@ function SectionTitle({ title, children }: { title: ReactNode; children?: ReactN
   )
 }
 
-export function Dashboard({ storage }: { storage: ProjectStorage }) {
+/**
+ * The host's places (`ProjectPlace`), for a host with more than one: each is its own dashboard, a page load away. Only
+ * the switch shows here; what a place keeps is said by its own dashboard.
+ */
+function PlaceSwitch({ places }: { places: ProjectPlace[] }) {
+  const current = places.find((p) => p.current)?.id ?? places[0].id
+  return (
+    <Segmented<string>
+      value={current}
+      onChange={(id) => {
+        const place = places.find((p) => p.id === id)
+        if (place && !place.current) leaveFor(place.href)
+      }}
+      options={places.map((p) => ({
+        value: p.id,
+        title: p.hint ? p.label : undefined,
+        hint: p.hint,
+        label: (
+          <span className="flex items-center gap-1.5">
+            {p.kind === "account" ? <Cloud size={14} /> : <Monitor size={14} />}
+            {p.label}
+          </span>
+        ),
+      }))}
+    />
+  )
+}
+
+/** Where the paragraph under the title says the projects are worked on. */
+const WHERE: Record<ProjectStorage["location"], string> = {
+  folder: "all on your computer",
+  browser: "all in the browser",
+  account: "saved to your account and edited live with the people you share them with",
+}
+
+export function Dashboard({ storage, places }: { storage: ProjectStorage; places?: ProjectPlace[] }) {
   const [projects, setProjects] = useState<StoredProjectSummary[] | null>(null)
   const [error, setError] = useState<string | null>(null)
+  /** What an action did, with where it leads: a copy in another place. */
+  const [notice, setNotice] = useState<{ text: string; href: string } | null>(null)
   const [query, setQuery] = useState("")
   const [renaming, setRenaming] = useState<string | null>(null)
   const [deleting, setDeleting] = useState<StoredProjectSummary | null>(null)
@@ -382,7 +441,8 @@ export function Dashboard({ storage }: { storage: ProjectStorage }) {
   /** Run a dashboard action, turning its failure into the error line. */
   const attempt = (doing: string, action: () => Promise<unknown>) => {
     setError(null)
-    action().catch((e: unknown) => setError(actionFailure(e, doing, storage.location)))
+    setNotice(null)
+    action().catch((e: unknown) => setError(actionFailure(e, doing, storage.location, inInstalledApp(storage))))
   }
 
   const importFile = (file: File) => attempt("import the project", async () => openProjectRoute(await importProjectFile(storage, file)))
@@ -398,6 +458,21 @@ export function Dashboard({ storage }: { storage: ProjectStorage }) {
     open: () => openProjectRoute(m.id),
     rename: () => setRenaming(m.id),
     duplicate: () => attempt("duplicate the project", () => duplicateStoredProject(storage, m)),
+    copies: (places ?? []).flatMap((p) =>
+      p.current || !p.copy
+        ? []
+        : [
+            {
+              label: p.copy.label,
+              kind: p.kind,
+              run: () =>
+                attempt("copy the project", async () => {
+                  const href = await copyStoredProject(storage, m, p.copy!)
+                  setNotice({ text: `Copied “${m.name}” to ${p.label}.`, href })
+                }),
+            },
+          ],
+    ),
     download: () => attempt("download the project", () => downloadStoredProject(storage, m)),
     remove: () => setDeleting(m),
   })
@@ -454,6 +529,7 @@ export function Dashboard({ storage }: { storage: ProjectStorage }) {
           <Button variant="primary" onClick={newProject}>
             <Plus size={15} /> New project
           </Button>
+          <AccountMenu />
           <input
             ref={fileRef}
             type="file"
@@ -481,10 +557,23 @@ export function Dashboard({ storage }: { storage: ProjectStorage }) {
       </header>
 
       <main className="mx-auto max-w-[1200px] px-6 pb-12 pt-9">
-        <h1 className="text-[26px] font-[720] leading-tight tracking-[-0.02em] text-ink">Projects</h1>
-        <p className="mt-1 text-[13.5px] text-ink-2">
-          Draw the schematic, lay out and route the board, and export Gerbers, all {storage.location === "folder" ? "on your computer" : "in the browser"}.
-        </p>
+        <div className="flex flex-wrap items-end justify-between gap-x-6 gap-y-3">
+          <div className="min-w-0">
+            <h1 className="text-[26px] font-[720] leading-tight tracking-[-0.02em] text-ink">Projects</h1>
+            <p className="mt-1 text-[13.5px] text-ink-2">Draw the schematic, lay out and route the board, and export Gerbers, {WHERE[storage.location]}.</p>
+          </div>
+          {places && places.length > 1 && <PlaceSwitch places={places} />}
+        </div>
+
+        {notice && (
+          <div role="status" className="mt-5 flex items-center gap-3 rounded-[10px] border border-line bg-surface py-2 pl-3.5 pr-1.5 text-[13px] text-ink">
+            <span className="flex-1">{notice.text}</span>
+            <Button onClick={() => leaveFor(notice.href)}>Open it</Button>
+            <IconButton label="Dismiss" onClick={() => setNotice(null)} className="!h-7 !w-7">
+              <X size={15} />
+            </IconButton>
+          </div>
+        )}
 
         {error && (
           <div role="alert" className="mt-5 flex items-center gap-3 rounded-[10px] border border-danger/25 bg-danger-soft py-2 pl-3.5 pr-1.5 text-[13px] text-danger">
@@ -594,7 +683,7 @@ export function Dashboard({ storage }: { storage: ProjectStorage }) {
           {storage.location === "account" ? (
             <>
               <Cloud size={14} className="shrink-0" />
-              Projects are saved to your account as you work, and open on any computer you sign in on.
+              Projects are saved to your account as you work, and open on any computer you sign in on. Share one to edit it together, live.
             </>
           ) : storage.location === "folder" ? (
             <>

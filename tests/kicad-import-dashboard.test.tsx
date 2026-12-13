@@ -107,6 +107,8 @@ describe("the editor's dashboard", () => {
     const tooNew = new ProjectFileError("too_new", "")
     expect(actionFailure(tooNew, "open it", "folder")).toContain("Install the latest version")
     expect(actionFailure(tooNew, "open it", "browser")).toContain("Reload the page")
+    // The desktop app's account projects: a newer editor is installed there too, not reloaded.
+    expect(actionFailure(tooNew, "open it", "account", true)).toContain("Install the latest version")
     expect(actionFailure(new Error("x"), "rename it", "folder")).toBe("Couldn't rename it. Check that the projects folder is still there and try again.")
     expect(actionFailure(new Error("x"), "rename it")).toBe("Couldn't rename it. Check your connection and try again.")
   })

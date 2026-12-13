@@ -168,6 +168,22 @@ test("a token about to expire is renewed before it leaves", async () => {
   expect(second).not.toBe(first)
 })
 
+test("a token turned away is renewed when asked to, but not twice in a few seconds", async () => {
+  let now = Date.now()
+  let n = 0
+  const { fetch } = workos(() => tokens(jwt({ exp: Math.floor(now / 1000) + 3600, n: ++n }), `refresh-${n}`))
+  const account = new Account({ cloud: CLOUD, fetch, store: memoryStore(saved()), open: () => {}, now: () => now })
+  const first = await account.accessToken()
+  // Every window asks at once after a wake: the token just renewed is the answer.
+  expect(await account.accessToken(true)).toBe(first)
+  now += 11_000
+  const forced = await account.accessToken(true)
+  expect(forced).not.toBe(first)
+  // Not forced, the one held serves while it has time left.
+  expect(await account.accessToken()).toBe(forced)
+  expect(n).toBe(2)
+})
+
 test("a refused renewal signs out; an unreachable service keeps the session for later", async () => {
   let answer: () => Response | Promise<Response> = () => Promise.reject(new TypeError("fetch failed"))
   const { fetch } = workos(() => answer())

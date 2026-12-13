@@ -96,7 +96,7 @@ const api: DesktopApi = {
     state: () => ipcRenderer.invoke(CHANNELS.accountState),
     signIn: () => ipcRenderer.invoke(CHANNELS.accountSignIn),
     signOut: () => ipcRenderer.invoke(CHANNELS.accountSignOut),
-    accessToken: () => ipcRenderer.invoke(CHANNELS.accountToken),
+    accessToken: (force) => ipcRenderer.invoke(CHANNELS.accountToken, !!force),
     onChanged(listener) {
       const handler = (_event: unknown, state: Parameters<typeof listener>[0]) => listener(state)
       ipcRenderer.on(CHANNELS.accountChanged, handler)
@@ -109,6 +109,17 @@ const api: DesktopApi = {
       const handler = (_event: unknown, info: Parameters<typeof listener>[0]) => listener(info)
       ipcRenderer.on(CHANNELS.telemetryChanged, handler)
       return () => void ipcRenderer.off(CHANNELS.telemetryChanged, handler)
+    },
+  },
+  updates: {
+    status: () => ipcRenderer.invoke(CHANNELS.updatesStatus),
+    check: () => ipcRenderer.send(CHANNELS.updatesCheck),
+    restart: () => ipcRenderer.send(CHANNELS.updatesAct, "restart"),
+    download: () => ipcRenderer.send(CHANNELS.updatesAct, "download"),
+    onChanged(listener) {
+      const handler = (_event: unknown, status: Parameters<typeof listener>[0]) => listener(status)
+      ipcRenderer.on(CHANNELS.updatesChanged, handler)
+      return () => void ipcRenderer.off(CHANNELS.updatesChanged, handler)
     },
   },
   openExternal: (url) => ipcRenderer.send(CHANNELS.openExternal, url),

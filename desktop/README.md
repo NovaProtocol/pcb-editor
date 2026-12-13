@@ -22,6 +22,13 @@ The editor as a desktop app for macOS, Windows and Linux, built with Electron.
   own plan, with Sakura's tools on the open project. Nothing to connect: pick
   it in the panel and ask. Assistants that run elsewhere (Claude Desktop,
   Cursor) reach the same tools through the app's MCP server.
+- **Your account's projects, live.** Signed in (top right), the Cloud tab
+  of the projects page lists the projects in your Cherry Blossom account and
+  the ones shared with you. They open in the app and are edited live with
+  everyone on them, in the app or on the website: their faces, edits, version
+  history and the Share dialog work as they do on the website. Copy a project
+  from your computer to the account, or from the account to your computer,
+  from its menu on the projects page.
 
 > [!NOTE]
 > **Beta.** The installers aren't signed with a developer certificate yet.
@@ -68,13 +75,37 @@ command to copy; **Look again** in the menu finds it once it's ready.
   [trycherryblossom.com](https://www.trycherryblossom.com/account), where the
   plan, usage and billing are.
 
+## Updates
+
+The app looks for a new version when it opens and every few hours, in this
+repository's latest release.
+
+- **Settings menu** (the gear at the top right): your version and **Check for
+  updates**. The update downloads there, with its progress. Once it has
+  downloaded, **Restart to update** shows in the menu and beside the gear.
+- **Windows, Linux in the AppImage, and macOS signed with a Developer ID:** the
+  new version downloads in the background and installs when you quit, or on
+  **Restart to update**. The app never restarts on its own, and a restart
+  saves your open projects first, as quitting does.
+- **macOS signed ad hoc** (a release built without the Developer ID): macOS
+  won't let the app replace itself. **Update available** beside the gear gets
+  the DMG: quit the app and drag the new one to Applications.
+- **Check for Updates…** is also in the app menu on macOS and in Help on
+  Windows and Linux. `CHERRYBLOSSOM_DISABLE_UPDATES=1` turns the checks off;
+  builds from source never look.
+- **Signing the Mac app:** with the `MAC_CERTIFICATE`,
+  `MAC_CERTIFICATE_PASSWORD`, `APPLE_API_KEY`, `APPLE_API_KEY_ID` and
+  `APPLE_API_ISSUER` secrets set, the Desktop workflow signs the Mac app with
+  the Developer ID, notarizes it, and ships the zip it updates from
+  (`electron-builder.js`).
+
 ## Usage data
 
 Installers from the releases send usage data to Cherry Blossom's analytics, so
 we know what to fix: when the app opens, its version and your operating system,
 the screens and buttons you use, errors, which agent and model a request went
-to, how it ended and how long it took, and the same for the MCP server's tool
-calls. Events carry an id made for your installation and, once you sign in,
+to, how it ended and how long it took, the same for the MCP server's tool
+calls, and whether an update was found, downloaded or failed. Events carry an id made for your installation and, once you sign in,
 your account. They never carry what you type, your projects or your files, and
 nothing records the screen. See the
 [privacy policy](https://www.trycherryblossom.com/privacy).
@@ -137,7 +168,8 @@ npm run test:e2e       # launches the app (a development build), drives the edit
 ```
 
 Installers for every OS are built by the [Desktop workflow](../.github/workflows/desktop.yml)
-and attached to each GitHub release.
+and attached to each GitHub release, with the update feeds (`latest*.yml`) and
+blockmaps installed apps update from.
 
 ## How it works
 
@@ -148,10 +180,12 @@ main/        the main process: the projects folder (projects.ts), the pages'
              (toolRunner.ts), KiCad's 3D models (kicadModels.ts), the user's
              agents (agents/), the Cherry Blossom account (account.ts,
              cloud.ts) and its /api/v1 (apiProxy.ts), usage data
-             (telemetry.ts), menus, links and settings (main.ts)
+             (telemetry.ts), updates (updater.ts), menus, links and
+             settings (main.ts)
 preload/     window.desktop, the only way a page reaches the main process
 renderer/    the pages, built by Vite: the editor (index.html), the tools
-             window (tools.html), Connect Your AI (connect.html)
+             window (tools.html), Connect Your AI (connect.html); cloud/ is
+             the storage the editor uses for the account's projects
 mcp/         the tools an assistant gets (tools.ts), how a call runs on a
              project (calls.ts), and the stdio bridges (stdio.ts for
              assistants, agentStdio.ts for agents the app runs)
@@ -184,3 +218,14 @@ tests/       unit tests (vitest); e2e/ launches the app with Playwright (launch.
   trycherryblossom.com. A development build signs in to another server with
   `CHERRYBLOSSOM_SERVER=http://localhost:<port>` (the hosted app's staging
   sign-in).
+- **The account's projects are the website's.** The projects page has two
+  places: this computer (`/`, `/p/<id>`) and the account (`/cloud`,
+  `/cloud/p/<id>`), and moving between them loads the page again. In the
+  account's place, the editor's storage (`renderer/cloud/`) calls the hosted
+  app's backend directly, the functions the website's own pages call, with
+  the account's access token; the backend decides who may read or change
+  what. Its address comes from the website (`/api/v1/cloud`), kept for a start
+  with no connection. Edits are batches applied by id, as everywhere else, so
+  the app and the website edit one project together, and the agent in the
+  app's AI panel edits it as the user does.
+  `cherryblossom://cloud/p/<id>` opens one of the account's projects.

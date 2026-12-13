@@ -54,12 +54,12 @@ export function TopBar() {
   const historyShown = useDock((s) => isShown(s.root, "history"))
   const [exporting, setExporting] = useState(false)
   // Someone signed out, on a project open to anyone with its link, has no projects to go back to.
-  const signedOut = !!useEditorAccount()?.signIn
+  const visitor = !!useEditorAccount()?.visitor
 
   return (
     <header className="flex h-12 shrink-0 items-center gap-3 border-b border-line bg-surface px-2.5">
       <div className="flex min-w-0 flex-1 items-center gap-1.5">
-        {signedOut ? (
+        {visitor ? (
           <span className={BRAND}>
             <BrandMark />
           </span>
@@ -93,7 +93,7 @@ export function TopBar() {
           onKeyDown={(e) => e.key === "Enter" && (e.target as HTMLInputElement).blur()}
         />
         {viewer && !previewing && (
-          <Tooltip label="View only" hint={signedOut ? "You can look around, select, run checks and export. Sign in to do more." : "You can look around, select, run checks and export. Ask the owner for edit access to change it."}>
+          <Tooltip label="View only" hint={visitor ? "You can look around, select, run checks and export. Sign in to do more." : "You can look around, select, run checks and export. Ask the owner for edit access to change it."}>
             <span className="flex h-6 shrink-0 items-center gap-1 rounded-full bg-chrome-2 px-2 text-[11.5px] font-[600] text-ink-2">
               <Eye size={12} />
               View only

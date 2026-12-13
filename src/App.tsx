@@ -11,14 +11,16 @@ import { EditorSkeleton } from "./pages/EditorSkeleton"
 import { AccountContext, type EditorAccount } from "./store/account"
 import { useCopilot } from "./store/copilotStore"
 import { connectFabQuotes, type FabQuoteSource } from "./store/fabQuotes"
+import { AppUpdatesContext, type AppUpdates } from "./store/appUpdates"
 import { connectFeedback, type FeedbackSink } from "./store/feedback"
 import { browserModelFiles, connectModelFiles, type ModelFileStore } from "./store/modelFiles"
 import { connectPartModels, type PartModelSource } from "./store/partModels"
+import type { ProjectPlace } from "./store/places"
 import { browserPresence } from "./store/presence"
 import { connectTips } from "./store/tips"
 import { localSharing } from "./store/sharing"
 import { connectProjectStorage, settleSaves, useProjectStore } from "./store/projectStore"
-import { browserProjectStorage, movedProjectId, moveBrowserProjects, openStoredProject, projectRecord, storageAdvice, type ProjectStorage } from "./store/storage"
+import { browserProjectStorage, inInstalledApp, movedProjectId, moveBrowserProjects, openStoredProject, projectRecord, storageAdvice, type ProjectStorage } from "./store/storage"
 import { useUi, type View } from "./store/uiStore"
 
 /** Where the host mounts the editor (`AppProps.basePath`). */
@@ -136,15 +138,26 @@ export interface AppProps {
   partModels?: PartModelSource
   /**
    * The signed-in account, for a host that has one: who it is, shown at the right of the top bar,
-   * and the host's pages for projects, settings and signing out. The host's projects page replaces
-   * the editor's dashboard. Without it, as in the harness, the editor is its own home.
+   * and the host's pages for projects, settings and signing out. The host's projects page, when it
+   * names one, replaces the editor's dashboard. Without it, as in the harness, the editor is its own home.
    */
   account?: EditorAccount
+  /**
+   * The places the host keeps projects, for a host with more than one (the desktop app: this
+   * computer and the account), each its own dashboard: the dashboard switches between them and
+   * copies projects across. Without it the dashboard shows `storage` alone.
+   */
+  places?: ProjectPlace[]
   /**
    * Where the top bar's Feedback form sends what is typed in it: the website's is a survey in its
    * analytics. Without it the Settings menu has no Send feedback.
    */
   feedback?: FeedbackSink
+  /**
+   * An installed app's updates (the desktop app's): the Settings menu checks for one, and once one is downloaded, a
+   * "Restart to update" beside it installs it. Without it, as on the website, which is always the latest, neither shows.
+   */
+  updates?: AppUpdates
   /**
    * The send to PCBWay behind the Export dialog's "Order on PCBWay", and PCBWay's own price for the bare boards, shown in its
    * row: the website's sends and asks on its server, where the keys are and where PCBWay's upload can be read. Without it the
@@ -175,7 +188,7 @@ let promptHandled = false
 
 type Load = { state: "loading" } | { state: "ready" } | { state: "missing" } | { state: "failed"; message: string }
 
-export function App({ managedAi, storage: given, initialPrompt, supplierParts, web, agents, modelFiles, partModels, account, feedback, fabQuotes, tips = false, basePath: base = "" }: AppProps) {
+export function App({ managedAi, storage: given, initialPrompt, supplierParts, web, agents, modelFiles, partModels, account, places, feedback, updates, fabQuotes, tips = false, basePath: base = "" }: AppProps) {
   // During render rather than in an effect: the copilot panel's effects run before this
   // component's, and its first account fetch needs the host's token already. Only when the
   // prop changes, so a host installed through the development hook isn't undone by a re-render.
@@ -231,16 +244,18 @@ export function App({ managedAi, storage: given, initialPrompt, supplierParts, w
   }, [])
 
   // Projects from before they were saved to accounts are still in this browser's storage, and a
-  // link to one names the id it had here. Signed out, there is no account to move them to yet.
+  // link to one names the id it had here. Signed out, there is no account to move them to yet. Only
+  // on the website, whose projects page is its own: no other host kept projects in a browser.
   const signedOut = !!account?.signIn
+  const movesBrowserProjects = storage.location === "account" && !signedOut && !!account?.projectsUrl
   useEffect(() => {
-    if (storage.location !== "account" || signedOut) return
+    if (!movesBrowserProjects) return
     void moveBrowserProjects(storage).then(() => {
       const r = parseRoute()
       const to = r.page === "editor" ? movedProjectId(r.id) : undefined
       if (to) navigate(projectPath(to), { replace: true })
     })
-  }, [storage, signedOut])
+  }, [storage, movesBrowserProjects])
 
   useEffect(() => {
     if (!initialPrompt?.trim() || promptHandled) return
@@ -259,9 +274,10 @@ export function App({ managedAi, storage: given, initialPrompt, supplierParts, w
   }, [initialPrompt, storage])
 
   // With a host projects page, the editor has no home of its own: a URL with no project goes there.
+  const hostHome = account?.projectsUrl
   useEffect(() => {
-    if (route.page === "home" && account && !handingOff) window.location.replace(account.projectsUrl)
-  }, [route, account, handingOff])
+    if (route.page === "home" && hostHome && !handingOff) window.location.replace(hostHome)
+  }, [route, hostHome, handingOff])
 
   useEffect(() => {
     const store = useProjectStore.getState()
@@ -289,7 +305,7 @@ export function App({ managedAi, storage: given, initialPrompt, supplierParts, w
       })
       .catch((error: unknown) => {
         if (!current) return
-        const advice = storageAdvice(storage.location)
+        const advice = storageAdvice(storage.location, inInstalledApp(storage))
         const message =
           error instanceof ProjectFileError
             ? error.problem === "too_new"
@@ -311,13 +327,17 @@ export function App({ managedAi, storage: given, initialPrompt, supplierParts, w
     window.history.replaceState(null, "", `${pathname}${viewQuery(search, view)}${hash}`)
   }, [shown, view])
 
-  return <AccountContext.Provider value={account}>{content()}</AccountContext.Provider>
+  return (
+    <AccountContext.Provider value={account}>
+      <AppUpdatesContext.Provider value={updates}>{content()}</AppUpdatesContext.Provider>
+    </AccountContext.Provider>
+  )
 
   function content() {
     if (route.page === "home") {
-      if (!account) return <Dashboard storage={storage} />
-      // With an account the home route is leaving for the host's projects page, unless it is making the handed-over
-      // prompt's project, which opens next.
+      if (!hostHome) return <Dashboard storage={storage} places={places} />
+      // With a host projects page the home route is leaving for it, unless it is making the handed-over prompt's project,
+      // which opens next.
       return handingOff ? <EditorSkeleton /> : null
     }
     if (load.state === "missing") {

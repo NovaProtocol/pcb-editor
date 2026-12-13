@@ -64,6 +64,7 @@ export { App, type AppProps } from "./App"
 export type { AssistantActivity, ManagedAiHost } from "./ai/managedAi"
 export type { AccountUser, EditorAccount } from "./store/account"
 export type { EditorFeedback, FeedbackSink, FeedbackTopic } from "./store/feedback"
+export type { AppUpdates, AppUpdateStatus } from "./store/appUpdates"
 export type { FabQuoteSource, PcbwayUpload } from "./store/fabQuotes"
 export type { PartsIndexSource, SupplierPartsSource } from "./ai/supplierParts"
 export type { WebModelFile, WebSource } from "./ai/webSource"
@@ -84,6 +85,7 @@ export type {
   StoredProject,
   StoredProjectSummary,
 } from "./store/storage"
+export type { ProjectPlace } from "./store/places"
 export type { PresenceMe, PresencePeer, PresenceSource } from "./store/presence"
 export type { ChatPart, ChatSaveOutcome, ChatSource, ChatSummary, ChatWrite, StoredChat } from "./store/chats"
 export type { LeaseAnswer, LeaseHolder, LockSource } from "./store/boardLease"

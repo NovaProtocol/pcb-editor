@@ -477,7 +477,7 @@ function MemberRow({ member, state, onRole, onRemove }: { member: ShareMember; s
 function GeneralAccess({ state, source, projectId, onError }: { state: SharingState; source: SharingSource; projectId: string; onError: (text: string) => void }) {
   const [busy, setBusy] = useState(false)
   const { link } = state
-  const url = projectLink(projectId)
+  const url = source.projectUrl?.(projectId) ?? projectLink(projectId)
   const set = (role: MemberRole | null) => {
     if (busy) return
     setBusy(true)

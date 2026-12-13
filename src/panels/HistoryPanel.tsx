@@ -213,7 +213,8 @@ type Note = { text: string; error: true } | { text: string; error: false; link?:
 export function HistoryPanel() {
   const projectId = useProjectStore((s) => s.project?.id)
   const preview = useProjectStore((s) => s.preview)
-  const signedOut = !!useEditorAccount()?.signIn
+  // Someone signed out, on a project open to anyone with its link, only looks.
+  const visitor = !!useEditorAccount()?.visitor
   const [limit, setLimit] = useState(PAGE)
   const { state, error } = useHistory(projectId, limit)
   const source = projectStorage()?.history
@@ -352,7 +353,7 @@ export function HistoryPanel() {
                 <Changes version={v} />
                 <People people={v.kind === "restore" && v.by ? [v.by] : v.editors} />
               </button>
-              {!signedOut && renaming !== v.id && <VersionMenu label={label} selected={selected} actions={actionsFor(v)} />}
+              {!visitor && renaming !== v.id && <VersionMenu label={label} selected={selected} actions={actionsFor(v)} />}
             </li>
           )
         })}

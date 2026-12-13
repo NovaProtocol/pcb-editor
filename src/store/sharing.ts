@@ -82,6 +82,11 @@ export interface SharingSource {
   removeMember(projectId: string, userId: string): Promise<void>
   /** The link an invitation opens, to copy and send by hand. */
   inviteUrl(token: string): string
+  /**
+   * The project's link to copy, for someone it is shared with. Absent, it is the project's address in this editor, which
+   * is the link where the editor is a website; an app's own address opens nowhere else (the desktop app's is the website's).
+   */
+  projectUrl?(projectId: string): string
   /** Open the project to anyone who has its link, as viewers or editors, or (`null`) only to the people invited. */
   setLink(projectId: string, role: MemberRole | null): Promise<{ ok: true } | { ok: false; message: string }>
 }

@@ -204,15 +204,30 @@ test.describe("editor smoke", () => {
     await expect(page.getByRole("link", { name: "Cherry Blossom" })).toHaveAttribute("href", "/")
   })
 
-  test("without an account there is no account menu, and the dashboard is the editor's own", async ({ page }) => {
+  test("signed out, the top right offers to sign in rather than an account menu, and the dashboard is the editor's own", async ({ page }) => {
     await openExample(page, /555 LED blinker/)
     await expect(page.getByRole("button", { name: "Account" })).toHaveCount(0)
+    await expect(page.getByRole("banner").getByRole("button", { name: "Sign in" })).toBeVisible()
     await page.getByRole("button", { name: "All projects" }).click()
     await expect(page.getByRole("heading", { name: "Projects", level: 1 })).toBeVisible()
     await expect(page).toHaveURL(HOME)
     // Back is the project again, without a page load.
     await page.goBack()
     await expect(page.getByRole("textbox", { name: "Project name" })).toHaveValue(/555/)
+  })
+
+  test("the Settings menu ends with the app's version and its updates, from the main process: none in a build from source", async ({ page, app }) => {
+    const version = await app.evaluate(({ app }) => app.getVersion())
+    for (const where of ["dashboard", "editor"]) {
+      if (where === "editor") await openExample(page, /555 LED blinker/)
+      await page.getByRole("button", { name: "Settings" }).click()
+      const row = page.getByRole("menu", { name: "Settings" }).getByRole("menuitem").last()
+      await expect(row).toHaveText(`Version ${version}A build from source: no updates`)
+      await expect(row).toHaveAttribute("aria-disabled", "true")
+      await page.keyboard.press("Escape")
+      await page.mouse.click(5, 300)
+      await expect(page.getByRole("button", { name: /Restart to update|Update available/ })).toHaveCount(0)
+    }
   })
 
   test("a part dragged off the canvas and released over a panel stays where it was dropped", async ({ page }) => {

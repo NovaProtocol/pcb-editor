@@ -4,7 +4,8 @@ import type { Example } from "../model/examples"
 import { parseProjectFile, ProjectFileError, serializeProject } from "../model/projectFile"
 import type { Project } from "../model/types"
 import { boardPreview, drawnPreview, queue, rasterize } from "../pages/previews"
-import { openStoredProject, projectRecord, storageAdvice, type ProjectStorage, type SaveRefusal, type StoredProjectSummary } from "./storage"
+import type { ProjectPlace } from "./places"
+import { inInstalledApp, openStoredProject, projectRecord, storageAdvice, type ProjectStorage, type SaveRefusal, type StoredProjectSummary } from "./storage"
 
 /**
  * What a projects page does to stored projects: the editor's own dashboard and the website's
@@ -14,18 +15,18 @@ import { openStoredProject, projectRecord, storageAdvice, type ProjectStorage, t
  */
 
 /** What went wrong, in a sentence for a projects page's error line, with the advice for where the projects are kept. */
-export function actionFailure(error: unknown, doing: string, location: ProjectStorage["location"] = "account") {
-  const advice = storageAdvice(location)
+export function actionFailure(error: unknown, doing: string, location: ProjectStorage["location"] = "account", installedApp?: boolean) {
+  const advice = storageAdvice(location, installedApp)
   if (error instanceof ProjectFileError) return error.problem === "too_new" ? advice.tooNew : error.message
   return error instanceof Error && error.message.startsWith("Couldn't") ? error.message : `Couldn't ${doing}. ${advice.check} and try again.`
 }
 
-const renameRefused = (reason: SaveRefusal, location: ProjectStorage["location"]) =>
+const renameRefused = (reason: SaveRefusal, storage: ProjectStorage) =>
   (({
     conflict: "it changed somewhere else meanwhile. Try again.",
     not_found: "it was deleted elsewhere.",
     too_large: "it is too large to save.",
-    outdated: `a newer version of Cherry Blossom saved it. ${storageAdvice(location).newer}, then try again.`,
+    outdated: `a newer version of Cherry Blossom saved it. ${storageAdvice(storage.location, inInstalledApp(storage)).newer}, then try again.`,
     forbidden: "it is shared with you to view, not to change.",
   }) satisfies Record<SaveRefusal, string>)[reason]
 
@@ -73,6 +74,12 @@ export async function duplicateStoredProject(storage: ProjectStorage, m: StoredP
   return createStoredProject(storage, { ...project, name: `${project.name} copy` })
 }
 
+/** A copy of a stored project, kept in another of the host's places (`ProjectPlace.copy`). Resolves to the copy's address. */
+export async function copyStoredProject(storage: ProjectStorage, m: StoredProjectSummary, to: NonNullable<ProjectPlace["copy"]>): Promise<string> {
+  const { project } = await read(storage, m)
+  return to.run(projectRecord(project), m)
+}
+
 export async function downloadStoredProject(storage: ProjectStorage, m: StoredProjectSummary) {
   const { project } = await read(storage, m)
   downloadProjectFile(project)
@@ -81,7 +88,7 @@ export async function downloadStoredProject(storage: ProjectStorage, m: StoredPr
 export async function renameStoredProject(storage: ProjectStorage, m: StoredProjectSummary, name: string) {
   const { project, revision } = await read(storage, m)
   const outcome = await storage.replace(m.id, revision, projectRecord({ ...project, name }))
-  if (!outcome.ok) throw new Error(`Couldn't rename “${m.name}”: ${renameRefused(outcome.reason, storage.location)}`)
+  if (!outcome.ok) throw new Error(`Couldn't rename “${m.name}”: ${renameRefused(outcome.reason, storage)}`)
 }
 
 export async function removeStoredProject(storage: ProjectStorage, id: string) {

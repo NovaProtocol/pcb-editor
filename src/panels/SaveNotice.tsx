@@ -2,6 +2,7 @@ import { AlertTriangle, Loader2 } from "lucide-react"
 import type { ReactNode } from "react"
 import { downloadProjectFile } from "../export/bundle"
 import { projectStorage, reloadKeepingEdits, useProjectStore } from "../store/projectStore"
+import { inInstalledApp } from "../store/storage"
 
 const ACTION = "h-6 shrink-0 rounded-[6px] px-2 text-[12px] font-[600] hover:bg-danger/10"
 
@@ -43,8 +44,9 @@ export function SaveNotice() {
     )
   }
   const reload = () => window.location.reload()
-  // The desktop app keeps a projects folder: it has windows rather than tabs, and a newer editor is installed, not reloaded.
-  const app = projectStorage()?.location === "folder"
+  // The desktop app has windows rather than tabs, and a newer editor is installed, not reloaded.
+  const storage = projectStorage()
+  const app = !!storage && inInstalledApp(storage)
   let text: string
   let actions: ReactNode = null
   if (save.state === "retrying") {

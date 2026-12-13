@@ -2,7 +2,7 @@ import { existsSync } from "node:fs"
 import { mkdir, readFile, rm, stat, writeFile } from "node:fs/promises"
 import os from "node:os"
 import path from "node:path"
-import { app, BrowserWindow, clipboard, dialog, ipcMain, Menu, net, protocol, safeStorage, shell, type IpcMainEvent, type IpcMainInvokeEvent, type MenuItemConstructorOptions } from "electron"
+import { app, autoUpdater, BrowserWindow, clipboard, dialog, ipcMain, Menu, net, Notification, protocol, safeStorage, shell, type IpcMainEvent, type IpcMainInvokeEvent, type MenuItemConstructorOptions } from "electron"
 import type { AgentRequest, AgentToolResult } from "../../src/ai/agents"
 import { CHANNELS, type ConnectInfo } from "../shared/api"
 import { Account, type SavedSession, type SessionStore } from "./account"
@@ -15,6 +15,7 @@ import { fileVersion, ProjectFolder, summaryOf } from "./projects"
 import { serveRenderer } from "./serve"
 import { Telemetry } from "./telemetry"
 import { ToolRunner } from "./toolRunner"
+import { electronUpdaterHost, Updater } from "./updater"
 
 // The desktop app: the editor in a window, its projects as files in a folder, the user's own agents
 // (Claude Code, Codex and the rest) run in its chat panel, and an MCP server an assistant of the
@@ -26,6 +27,8 @@ const SCHEME = "app"
 const ORIGIN = `${SCHEME}://cherryblossom`
 /** Links that open a project in the app: `cherryblossom://p/<id>`, given to assistants and the user. */
 const LINK_SCHEME = "cherryblossom"
+/** `appId` in electron-builder.js: on Windows, the id the installer gives the Start menu shortcut, which notifications need. */
+const APP_ID = "com.trycherryblossom.desktop"
 const DEFAULT_MCP_PORT = 47821
 const RENDERER = path.join(__dirname, "renderer")
 const PRELOAD = path.join(__dirname, "preload.cjs")
@@ -94,6 +97,7 @@ let agents: AgentManager
 let cloud: Cloud
 let account: Account
 let telemetry: Telemetry
+let updater: Updater
 let mcp: RunningMcpServer | null = null
 let mcpError: string | null = null
 let connectWindow: BrowserWindow | null = null
@@ -137,6 +141,16 @@ async function start() {
     arch: process.arch,
   })
   await telemetry.load()
+  if (process.platform === "win32") app.setAppUserModelId(APP_ID)
+  updater = new Updater(electronUpdaterHost({ app, autoUpdater, BrowserWindow, dialog, Notification, shell }, (event, properties) => telemetry.capture(event, properties)))
+  // The menu's item changes with what the updater is doing, not with each percent of a download; the pages are told of each.
+  let updateShown = updater.current.kind
+  updater.onChanged(() => {
+    broadcast(CHANNELS.updatesChanged, updater.status())
+    if (updater.current.kind === updateShown) return
+    updateShown = updater.current.kind
+    Menu.setApplicationMenu(Menu.buildFromTemplate(menu()))
+  })
   account = new Account({ cloud, open: (url) => void shell.openExternal(url), fetch: netFetch, store: sessionStore(path.join(app.getPath("userData"), "account.bin")) })
   await account.load()
   telemetry.identify(account.state().user?.id ?? null)
@@ -173,6 +187,8 @@ async function start() {
     mcp_enabled: settings.mcpEnabled,
     packaged: app.isPackaged,
   })
+  // Installed builds only (`main/updater.ts`).
+  void updater.start()
 
   app.on("activate", () => focusOrOpen())
   app.on("browser-window-focus", () => void projects.rescan())
@@ -256,8 +272,68 @@ function openWindow(pagePath = "/"): BrowserWindow {
     webPreferences: { preload: PRELOAD, sandbox: true, contextIsolation: true, nodeIntegration: false },
   })
   window.once("ready-to-show", () => window.show())
+  askBeforeLosingEdits(window)
   void window.loadURL(`${ORIGIN}${pagePath}`)
   return window
+}
+
+/** Set when the app is asked to quit, so a window that waited for its last edits quits again rather than only closing. */
+let quitting = false
+app.on("before-quit", () => {
+  quitting = true
+})
+
+/** How often, and how long apart, a closing window whose page is still sending edits tries again before it asks. */
+const CLOSE_RETRIES = 6
+const CLOSE_RETRY_MS = 500
+
+/**
+ * A page with edits still on their way asks to stay (the editor's `beforeunload`), and Electron would then cancel the
+ * close, the quit or the page change without a word. Edits usually land in a moment (the folder's at once, the account's
+ * over the network), so a closing window tries again for a few seconds first, and asks the user only if they still
+ * haven't: offline, say, with edits to the account's projects.
+ */
+function askBeforeLosingEdits(window: BrowserWindow) {
+  let closingAt = 0
+  let retries = 0
+  // One try at a time: a second quit or close while one waits (Quit pressed twice, a restart to update asking again)
+  // would start a second round of tries, and a second dialog after the user has answered the first.
+  let retry: ReturnType<typeof setTimeout> | null = null
+  window.on("close", () => {
+    closingAt = Date.now()
+  })
+  window.webContents.on("will-prevent-unload", (event) => {
+    const closing = Date.now() - closingAt < 2_000
+    closingAt = 0
+    if (closing && retry) return
+    if (closing && retries < CLOSE_RETRIES) {
+      retries++
+      retry = setTimeout(() => {
+        retry = null
+        if (window.isDestroyed()) return
+        if (quitting) app.quit()
+        else window.close()
+      }, CLOSE_RETRY_MS)
+      return
+    }
+    if (retry) clearTimeout(retry)
+    retry = null
+    retries = 0
+    const choice = dialog.showMessageBoxSync(window, {
+      type: "warning",
+      buttons: ["Stay", "Leave"],
+      defaultId: 0,
+      cancelId: 0,
+      message: "Your latest edits aren't saved yet",
+      detail: "Cherry Blossom can't send them right now. Stay, and they're sent when the connection is back; leave, and they may be lost.",
+    })
+    // Leaving ignores the page's ask; staying keeps the app open too, and calls off a restart to update.
+    if (choice === 1) event.preventDefault()
+    else {
+      quitting = false
+      updater?.quitCancelled()
+    }
+  })
 }
 
 function focusOrOpen(): BrowserWindow {
@@ -275,7 +351,10 @@ function showPage(pagePath: string) {
   else window.webContents.send(CHANNELS.navigate, pagePath)
 }
 
-/** `cherryblossom://p/<id>`: open that project. Anything else just brings the app forward. */
+/**
+ * `cherryblossom://p/<id>`: open that project. `cherryblossom://cloud/p/<id>`: open that project of the account.
+ * Anything else just brings the app forward.
+ */
 function openLink(link: string) {
   let url: URL
   try {
@@ -283,8 +362,9 @@ function openLink(link: string) {
   } catch {
     return focusOrOpen()
   }
-  const id = url.pathname.replace(/^\/+/, "")
-  if (url.host === "p" && /^[\w-]+$/.test(id)) showPage(`/p/${id}`)
+  const path = url.pathname.replace(/^\/+/, "")
+  if (url.host === "p" && /^[\w-]+$/.test(path)) showPage(`/p/${path}`)
+  else if (url.host === "cloud" && /^p\/[\w-]+$/.test(path)) showPage(`/cloud/${path}`)
   else focusOrOpen()
 }
 
@@ -344,8 +424,13 @@ function handleIpc() {
   handle(CHANNELS.accountState, () => account.state())
   handle(CHANNELS.accountSignIn, () => signIn())
   handle(CHANNELS.accountSignOut, () => signOut())
-  handle(CHANNELS.accountToken, () => account.accessToken())
+  handle(CHANNELS.accountToken, (_event, force: unknown) => account.accessToken(force === true))
   handle(CHANNELS.telemetryInfo, () => telemetry.info())
+  handle(CHANNELS.updatesStatus, () => updater.status())
+  on(CHANNELS.updatesCheck, () => void updater.check("settings"))
+  on(CHANNELS.updatesAct, (_e, action: unknown) => {
+    if (action === "restart" || action === "download") updater.act(action)
+  })
   on(CHANNELS.copy, (_e, text: string) => clipboard.writeText(String(text)))
   on(CHANNELS.openExternal, (_e, url: string) => {
     if (/^https:\/\//i.test(url)) void shell.openExternal(url)
@@ -656,6 +741,7 @@ function menu(): MenuItemConstructorOptions[] {
             role: "appMenu" as const,
             submenu: [
               { role: "about" as const },
+              updater.menuItem(),
               { type: "separator" as const },
               ...accountMenu(),
               { type: "separator" as const },
@@ -710,6 +796,7 @@ function menu(): MenuItemConstructorOptions[] {
         { type: "separator" },
         usageData,
         { label: "About Usage Data", click: () => openSite("/privacy") },
+        ...(mac ? [] : [{ type: "separator" as const }, updater.menuItem()]),
       ],
     },
   ]

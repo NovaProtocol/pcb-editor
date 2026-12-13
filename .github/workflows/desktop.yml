@@ -1,7 +1,8 @@
 name: Desktop
 
 # The desktop app (`desktop/`): its checks on a pull request that touches it or the editor it is
-# built from, and its installers for macOS, Windows and Linux, attached to each release.
+# built from, and its installers for macOS, Windows and Linux, attached to each release with the
+# update feeds installed apps read (`desktop/main/updater.ts`).
 
 on:
   pull_request:
@@ -84,11 +85,74 @@ jobs:
       - run: npm ci
       - run: npm ci
         working-directory: desktop
+
+      # macOS: with a Developer ID in the repository's secrets, the app is signed with it, notarized, and ships the
+      # zip Squirrel.Mac installs in place (`desktop/electron-builder.js`); without one, it is signed ad hoc and offered
+      # the DMG to update. Never on the other systems: electron-builder would take an Apple certificate for Windows'.
+      #   MAC_CERTIFICATE           the "Developer ID Application" certificate and its key, a .p12, base64
+      #   MAC_CERTIFICATE_PASSWORD  the .p12's password
+      #   APPLE_API_KEY             an App Store Connect API key (.p8) to notarize with, its text
+      #   APPLE_API_KEY_ID, APPLE_API_ISSUER  its key id and issuer id
+      # The certificate and the key become files for the build, and only their paths are kept for the steps after; the
+      # password and ids go to the build alone.
+      - name: Sign with the Developer ID
+        if: runner.os == 'macOS'
+        shell: bash
+        env:
+          MAC_CERTIFICATE: ${{ secrets.MAC_CERTIFICATE }}
+          MAC_CERTIFICATE_PASSWORD: ${{ secrets.MAC_CERTIFICATE_PASSWORD }}
+          APPLE_API_KEY: ${{ secrets.APPLE_API_KEY }}
+          APPLE_API_KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
+          APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
+        run: |
+          if [ -z "$MAC_CERTIFICATE" ]; then
+            echo "No Developer ID: the Mac app is signed ad hoc, and updates by its DMG."
+            exit 0
+          fi
+          # Signed and not notarized, Gatekeeper would refuse the app to everyone who downloads it.
+          if [ -z "$MAC_CERTIFICATE_PASSWORD" ] || [ -z "$APPLE_API_KEY" ] || [ -z "$APPLE_API_KEY_ID" ] || [ -z "$APPLE_API_ISSUER" ]; then
+            echo "MAC_CERTIFICATE is set without MAC_CERTIFICATE_PASSWORD, APPLE_API_KEY, APPLE_API_KEY_ID and APPLE_API_ISSUER." >&2
+            exit 1
+          fi
+          printf '%s' "$MAC_CERTIFICATE" | base64 --decode > "$RUNNER_TEMP/developer-id.p12"
+          printf '%s\n' "$APPLE_API_KEY" > "$RUNNER_TEMP/apple-api-key.p8"
+          echo "CSC_LINK=$RUNNER_TEMP/developer-id.p12" >> "$GITHUB_ENV"
+          echo "APPLE_API_KEY=$RUNNER_TEMP/apple-api-key.p8" >> "$GITHUB_ENV"
+
       - run: npm run dist
         working-directory: desktop
         env:
           # The analytics project's public key: only these builds send usage data (`desktop/main/telemetry.ts`).
           CHERRYBLOSSOM_POSTHOG_TOKEN: ${{ vars.POSTHOG_PROJECT_TOKEN }}
+          # Read only with the Developer ID above (CSC_LINK), so empty elsewhere.
+          CSC_KEY_PASSWORD: ${{ runner.os == 'macOS' && secrets.MAC_CERTIFICATE_PASSWORD || '' }}
+          APPLE_API_KEY_ID: ${{ runner.os == 'macOS' && secrets.APPLE_API_KEY_ID || '' }}
+          APPLE_API_ISSUER: ${{ runner.os == 'macOS' && secrets.APPLE_API_ISSUER || '' }}
+
+      - name: Remove the Developer ID files
+        if: always() && runner.os == 'macOS'
+        shell: bash
+        run: rm -f "$RUNNER_TEMP/developer-id.p12" "$RUNNER_TEMP/apple-api-key.p8"
+
+      # Each update feed (latest.yml, latest-mac.yml, latest-linux.yml) names the files an installed
+      # app downloads: they must be the ones built here, under the names they are uploaded with. A Mac
+      # signed with the Developer ID updates in place from the zips, so its feed must name them.
+      - name: Check the update feeds
+        shell: bash
+        run: |
+          shopt -s nullglob
+          feeds=(desktop/release/latest*.yml)
+          if [ ${#feeds[@]} -eq 0 ]; then echo "No update feed was written." >&2; exit 1; fi
+          for feed in "${feeds[@]}"; do
+            for name in $(sed -n -e 's/^ *- url: //p' -e 's/^path: //p' "$feed"); do
+              if [ ! -f "desktop/release/$name" ]; then echo "$feed names $name, which wasn't built." >&2; exit 1; fi
+            done
+          done
+          if [ -n "$CSC_LINK" ]; then
+            for arch in arm64 x64; do
+              grep -q "url: Cherry-Blossom-mac-$arch.zip" desktop/release/latest-mac.yml || { echo "latest-mac.yml names no $arch zip." >&2; exit 1; }
+            done
+          fi
 
       - uses: actions/upload-artifact@v4
         with:
@@ -98,6 +162,8 @@ jobs:
             desktop/release/*.zip
             desktop/release/*.exe
             desktop/release/*.AppImage
+            desktop/release/*.blockmap
+            desktop/release/latest*.yml
           if-no-files-found: error
           retention-days: 14
 
@@ -108,5 +174,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           shopt -s nullglob
-          files=(desktop/release/*.dmg desktop/release/*.zip desktop/release/*.exe desktop/release/*.AppImage)
+          files=(desktop/release/*.dmg desktop/release/*.zip desktop/release/*.exe desktop/release/*.AppImage desktop/release/*.blockmap)
           gh release upload "${{ github.event.release.tag_name }}" "${files[@]}" --clobber
+          # The feeds last, so an app that reads one finds the files it names already there.
+          gh release upload "${{ github.event.release.tag_name }}" desktop/release/latest*.yml --clobber

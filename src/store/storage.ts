@@ -32,6 +32,11 @@ export interface ProjectStorage {
    * a page reloads into one and an app that keeps a folder is installed again (`storageAdvice`).
    */
   location: "account" | "browser" | "folder"
+  /**
+   * Whether the editor here is an installed app rather than a page: a newer editor is installed, not loaded by a reload,
+   * and it has windows rather than tabs. Unset, a folder's storage is the app's (`inInstalledApp`).
+   */
+  installedApp?: boolean
   /** The user's projects and the ones shared with them, newest first, now and whenever they change; `null` while loading. */
   watchList(listener: (projects: StoredProjectSummary[] | null) => void, onError: (error: Error) => void): () => void
   /** One project's file, or null when there is no such project for this user. */
@@ -180,17 +185,20 @@ export function projectRecord(project: Project): ProjectRecord {
 /** Read a stored project into the editor. Throws `ProjectFileError` for one it can't read. */
 export const openStoredProject = (stored: StoredProject): Project => parseProjectFile(stored.content, stored)
 
+/** Whether the editor with this storage is an installed app (`ProjectStorage.installedApp`). */
+export const inInstalledApp = (storage: Pick<ProjectStorage, "location" | "installedApp">) => storage.installedApp ?? storage.location === "folder"
+
 /**
  * The advice that depends on where projects are kept, as sentences to end a message with: what to check when storage
  * didn't answer (the connection, or the projects folder on this computer), and how to get a newer editor (a page
  * reloads into the latest one; the desktop app, the one that keeps a folder, is installed again).
  */
-export function storageAdvice(location: ProjectStorage["location"]) {
+export function storageAdvice(location: ProjectStorage["location"], installedApp = location === "folder") {
   const folder = location === "folder"
   return {
     check: folder ? "Check that the projects folder is still there" : "Check your connection",
-    newer: folder ? "Install the latest Cherry Blossom" : "Reload the page",
-    tooNew: folder
+    newer: installedApp ? "Install the latest Cherry Blossom" : "Reload the page",
+    tooNew: installedApp
       ? "This project was saved by a newer version of Cherry Blossom. Install the latest version, then open it again."
       : "This project was saved by a newer version of Cherry Blossom. Reload the page to update, then open it again.",
   }

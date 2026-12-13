@@ -44,6 +44,8 @@ export type SignInOutcome = "signed_in" | "cancelled" | "failed"
 const CALLBACK_PATH = "/callback"
 /** Renewed this long before it expires, so a request never leaves with a token about to lapse. */
 const RENEW_MARGIN_MS = 60_000
+/** A token renewed this recently is not renewed again when asked to: every window asks at once after a wake. */
+const FORCE_FLOOR_MS = 10_000
 
 interface Tokens {
   access_token?: unknown
@@ -89,7 +91,7 @@ export class Account {
   private readonly options: AccountOptions
   private readonly now: () => number
   private session: SavedSession | null = null
-  private access: { token: string; expiresAt: number } | null = null
+  private access: { token: string; expiresAt: number; issuedAt: number } | null = null
   private loaded: Promise<void> | null = null
   private renewing: Promise<string | null> | null = null
   private signingIn: Promise<SignInOutcome> | null = null
@@ -246,17 +248,19 @@ export class Account {
     const exp = jwtClaims(token).exp
     // A token without an expiry is used once and renewed next time.
     const expiresAt = typeof exp === "number" ? exp * 1000 : this.now()
-    this.access = { token, expiresAt }
+    this.access = { token, expiresAt, issuedAt: this.now() }
   }
 
   /**
-   * An access token for `/api/v1`, renewed when it is about to expire; null when signed out, or
-   * when the sign-in service can't be reached to renew it (the session is kept for later).
+   * An access token for `/api/v1` and the account's projects, renewed when it is about to expire, or
+   * at once when `force` says the one held was turned away (unless it was just renewed); null when
+   * signed out, or when the sign-in service can't be reached to renew it (the session is kept for later).
    */
-  async accessToken(): Promise<string | null> {
+  async accessToken(force = false): Promise<string | null> {
     await this.load()
     if (!this.session) return null
-    if (this.access && this.access.expiresAt - RENEW_MARGIN_MS > this.now()) return this.access.token
+    const fresh = this.access && this.now() - this.access.issuedAt < FORCE_FLOOR_MS
+    if (this.access && this.access.expiresAt - RENEW_MARGIN_MS > this.now() && (!force || fresh)) return this.access.token
     this.renewing ??= this.renew().finally(() => (this.renewing = null))
     return this.renewing
   }

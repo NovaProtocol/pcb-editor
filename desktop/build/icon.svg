@@ -1,6 +1,7 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024">
-  <!-- The app icon: the logo's blossom on black, on macOS's icon grid (an 824 px square with its corners rounded). -->
-  <rect x="100" y="100" width="824" height="824" rx="185" fill="#000000" stroke="#2a2a2a" stroke-width="4"/>
+  <!-- The app icon: the logo's blossom on white, on macOS's icon grid (an 824 px square with its corners rounded).
+       The README shows it too. After editing, render icon.png (1024 px) from it. -->
+  <rect x="100" y="100" width="824" height="824" rx="185" fill="#ffffff" stroke="#e4e4e7" stroke-width="4"/>
   <g transform="translate(512 512) scale(6.2)" fill="#e0335e" fill-rule="evenodd">
     <path d="M 0 -8 C -10 -14 -16 -26 -10 -36 C -5 -42 5 -42 10 -36 C 16 -26 10 -14 0 -8 Z"/>
     <path transform="rotate(72)" d="M 0 -8 C -10 -14 -16 -26 -10 -36 C -5 -42 5 -42 10 -36 C 16 -26 10 -14 0 -8 Z"/>

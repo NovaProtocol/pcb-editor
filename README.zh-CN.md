@@ -1,6 +1,6 @@
 <p align="center">
   <a href="https://www.trycherryblossom.com">
-    <img src="public/logo.svg" width="88" height="88" alt="Cherry Blossom 标志：一朵五瓣樱花">
+    <img src="desktop/build/icon.svg" width="100" height="100" alt="Cherry Blossom 应用图标：白底上的一朵五瓣樱花">
   </a>
 </p>
 

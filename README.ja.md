@@ -1,6 +1,6 @@
 <p align="center">
   <a href="https://www.trycherryblossom.com">
-    <img src="public/logo.svg" width="88" height="88" alt="Cherry Blossom のロゴ: 五枚の花びらの桜">
+    <img src="desktop/build/icon.svg" width="100" height="100" alt="Cherry Blossom のアプリアイコン: 白地に五枚の花びらの桜">
   </a>
 </p>
 

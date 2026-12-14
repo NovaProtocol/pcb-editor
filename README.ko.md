@@ -1,6 +1,6 @@
 <p align="center">
   <a href="https://www.trycherryblossom.com">
-    <img src="public/logo.svg" width="88" height="88" alt="Cherry Blossom 로고: 꽃잎 다섯 장의 벚꽃">
+    <img src="desktop/build/icon.svg" width="100" height="100" alt="Cherry Blossom 앱 아이콘: 흰 바탕에 꽃잎 다섯 장의 벚꽃">
   </a>
 </p>
 

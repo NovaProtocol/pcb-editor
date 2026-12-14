@@ -1,6 +1,6 @@
 <p align="center">
   <a href="https://www.trycherryblossom.com">
-    <img src="public/logo.svg" width="88" height="88" alt="Cherry Blossom logo: a five-petal cherry blossom">
+    <img src="desktop/build/icon.svg" width="100" height="100" alt="Cherry Blossom app icon: a five-petal cherry blossom on white">
   </a>
 </p>
 

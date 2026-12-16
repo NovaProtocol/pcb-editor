@@ -506,6 +506,13 @@ function normalizeComponent(c: Partial<ComponentInstance> & Pick<ComponentInstan
     sch: normalizePlacement(c.sch),
     pcb: pcbOf(c.pcb),
   }
+  // Teardrops a pad says for itself, by the pad's place in the land: each a boolean, or gone.
+  const td = out.teardrops as unknown
+  if (td !== undefined) {
+    const kept = isObject(td) ? Object.entries(td).filter(([k, v]) => /^\d+$/.test(k) && typeof v === "boolean") : []
+    if (kept.length) out.teardrops = Object.fromEntries(kept) as Record<string, boolean>
+    else delete out.teardrops
+  }
   // What a symbol of a part with several units or body styles adds; each kept only when it says something.
   if (positiveInt(unit) && unit > 1) out.unit = unit
   if (positiveInt(bodyStyle) && bodyStyle > 1) out.bodyStyle = bodyStyle

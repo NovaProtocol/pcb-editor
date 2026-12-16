@@ -12,6 +12,7 @@ import {
 } from "../model/planeOps"
 import { copperLayers, layerLabel } from "../model/stack"
 import { stitchVias } from "../model/stitch"
+import { setTeardropRules, teardropCount } from "../model/teardrops"
 import type { CopperLayer, Project } from "../model/types"
 import { projectApi } from "../store/projectStore"
 import { uiApi } from "../store/uiStore"
@@ -120,4 +121,14 @@ export function applyLayerTemplateAction(templateId: string, nets?: { ground?: s
   if (!made) return ""
   const names = copperLayers(made.board).map((l) => layerLabel(made.board, l))
   return `${t.count} layers: ${names.join(" · ")}${lost ? `. Deleted what was on the layers that went: ${lost}. Undo brings it back` : ""}`
+}
+
+/** The board's teardrops on pads and vias, or off: they are made (or taken away) as the edit is kept (`settleTeardrops`). */
+export function switchTeardrops(on: boolean): string {
+  if (!projectApi().project) return ""
+  projectApi().commit((x) => setTeardropRules(x, { pads: on, vias: on }))
+  const p = projectApi().project
+  if (!p) return ""
+  const n = teardropCount(p).made
+  return on ? (n ? `${plural(n, "teardrop")} added; they follow the tracks as you edit` : "Teardrops on: no track end fits one yet") : "Teardrops removed"
 }

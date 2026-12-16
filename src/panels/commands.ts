@@ -29,7 +29,8 @@ import { withBoard } from "../store/boardLease"
 import { projectApi, projectStorage } from "../store/projectStore"
 import type { OtherLayers, PourLook } from "../store/settings"
 import { selectionIds, uiApi, type LayerVisibility, type PcbTool, type SchTool, type View } from "../store/uiStore"
-import { applyLayerTemplateAction, groundNetName, pourGroundEverywhere, pourNetOnLayer, removeWholeBoardPours, startSplitPlane, stitchNet } from "./copperActions"
+import { boardTeardropsOn } from "../model/teardrops"
+import { applyLayerTemplateAction, groundNetName, pourGroundEverywhere, pourNetOnLayer, removeWholeBoardPours, startSplitPlane, stitchNet, switchTeardrops } from "./copperActions"
 import { PROJECT_SETTINGS } from "./projectSettingsIndex"
 
 // The command palette's commands (`CommandPalette.tsx`): every action of the editor that a key, a toolbar or a menu does, by name, each calling the
@@ -235,6 +236,17 @@ export function buildCommands(ctx: CommandContext): Command[] {
       out.push({ id: `copper-pour-${l}`, label: `Pour ${ground} on ${layerLabel(p.board, l)}`, group: "Copper", keywords: ["pour", "plane", "fill", "ground"], searchOnly: l !== active, when: editingPcb, run: () => say(pourNetOnLayer(ground, l)) })
     }
     out.push({ id: "copper-stitch", label: `Stitch ${ground} vias`, group: "Copper", keywords: ["stitching", "via fence", "ground vias", "tie pours"], when: editingPcb, run: () => say(stitchNet(ground)) })
+  }
+  if (p) {
+    const drops = boardTeardropsOn(p.rules)
+    out.push({
+      id: "copper-teardrops",
+      label: drops ? "Remove teardrops" : "Add teardrops",
+      group: "Copper",
+      keywords: ["teardrop", "fillet", "flare", "pad entry", "via entry"],
+      when: editingPcb,
+      run: () => say(switchTeardrops(!drops)),
+    })
   }
   if (p) {
     // A split is offered on each plane, with the main supply (or ground) when that isn't the plane's own net.

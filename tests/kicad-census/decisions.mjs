@@ -59,7 +59,7 @@ export const RULES = [
   rule("generator|host", "not-needed", "-", { note: "which program and machine wrote the file; the release is kept in the project's 'KiCad file version' property" }),
   rule("general", "native", "BoardDef.thickness", { effort: "S" }),
   rule("general>thickness", "native", "BoardDef.thickness", { effort: "S" }),
-  rule("general>legacy_teardrops", "not-needed", "-", { note: "says whether the board's teardrop zones were made by the generator of KiCad 7 or by an older one, which only decides how KiCad regenerates them on request; the editor has no generator, and the teardrop zones themselves are imported" }),
+  rule("general>legacy_teardrops", "not-needed", "-", { note: "says whether the board's teardrop zones were made by the generator of KiCad 7 or by an older one, which only decides how KiCad regenerates them on request; the teardrop zones themselves are imported, and the editor's own generator (DesignRules.teardrops) starts switched off" }),
   rule("general>(?:area|drawings|links|modules|nets|no_connects|tracks|zones)", "not-needed", "-", { note: "counts and extents KiCad recomputes on save" }),
   rule("page|paper", "not-needed", "-", { note: "sheet size of KiCad's drawing frame, which this editor does not print" }),
   rule("title_block|title_block>(?:title|rev|company|date|comment)", "native", "Project.properties", { effort: "S" }),

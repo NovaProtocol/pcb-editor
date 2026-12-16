@@ -27,8 +27,8 @@ export function OtherZoneFills({ fills, silk, shown, opacityOf }: { fills: Other
 }
 
 /**
- * The outlines of the zones with a polygon (a dashed line on the layer's colour, a rule area tinted and hatched), and the corners and edge
- * middles of the selected ones. The copper of the pours is drawn with the layers, where it belongs.
+ * The outlines of the zones with a polygon (a dashed line on the layer's colour, a rule area tinted and hatched; a teardrop's only when it is
+ * selected), and the corners and edge middles of the selected ones. The copper of the pours is drawn with the layers, where it belongs.
  */
 export function ZoneOutlines({ project, selected, px, active }: { project: Project; selected: Set<string>; px: number; active: CopperLayer }) {
   // The zones inside parts are drawn where their parts are (X30); they are the part's, so they are never selected on their own.
@@ -42,8 +42,10 @@ export function ZoneOutlines({ project, selected, px, active }: { project: Proje
         </pattern>
       </defs>
       {zones.map((z) => {
-        const d = pathsSvgPath(z.outline!)
         const sel = selected.has(`z:${z.id}`)
+        // A teardrop is drawn as the copper it is, with its track: its outline only when it is picked (hundreds of dashed outlines hid the pads they flare from).
+        if (z.teardrop && !sel) return null
+        const d = pathsSvgPath(z.outline!)
         const copper = zoneLayers(z)
         // A zone that is on layers that are not copper is drawn in the colour of the first of them, at full strength (it is not on any copper layer to be dimmed on).
         const here = copper.includes(active) || (copper.length === 0 && (z.other?.length ?? 0) > 0)

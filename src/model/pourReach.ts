@@ -10,8 +10,8 @@ import { zoneLayers, zoneRings, zoneSettings } from "./zones"
 // 7.6 mm ring, wider than the 7 mm strip of copper it sat in, so the spokes reached nothing, the pads were dropped without a word,
 // and route_pcb joined them with thin traces.
 
-/** The pours of `net` that join pads. */
-const joiningZones = (project: Project, net: string) => project.zones.filter((z) => z.net === net && !z.keepout && zoneSettings(project, z).connect !== "none")
+/** The pours of `net` that join pads. A teardrop is its track's copper, not a pour: a track left dangling from a pad would read as a pour that misses it. */
+const joiningZones = (project: Project, net: string) => project.zones.filter((z) => z.net === net && !z.keepout && !z.teardrop && zoneSettings(project, z).connect !== "none")
 
 /** Whether a zone is over a point on one of these layers: the whole board, or inside its polygon and none of its holes. */
 function covers(z: Zone, layers: CopperLayer[], at: Vec2): boolean {

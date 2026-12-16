@@ -28,6 +28,7 @@ export const SECTION_TITLES: Record<string, string> = {
   "clearance-rules": "Clearance rules",
   pours: "Pours and planes",
   "pour-defaults": "Pour defaults",
+  teardrops: "Teardrops",
   nets: "Nets",
 }
 
@@ -119,6 +120,8 @@ export const PROJECT_SETTINGS: SettingEntry[] = [
   entry("copper", "pour-defaults", "Spoke angle", "45, 90, thermal angle"),
   entry("copper", "pour-defaults", "Spoke width", "thermal spoke width"),
   entry("copper", "pour-defaults", "Thermal gap", "relief gap, antipad"),
+  entry("copper", "teardrops", "Teardrops", "teardrop, fillet, flare, pad entry, via entry, annular ring, track to pad"),
+  entry("copper", "teardrops", "Teardrop size", "teardrop length, teardrop width, curved teardrops, straight teardrops"),
 
   entry("nets", "nets", "Nets", "net list, highlight net, signals"),
   entry("nets", "nets", "Net trace width", "width of a net, power trace, current"),

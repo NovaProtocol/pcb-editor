@@ -30,9 +30,9 @@ const ownName = (project: Project, l: CopperLayer) => {
   return name === layerLabel({}, l) ? name.toLowerCase() : name
 }
 
-/** Copper zones on a layer (not keepouts, not zones on other layers only), whole-board pours first. */
+/** Copper zones on a layer (not keepouts, not zones on other layers only, not teardrops), whole-board pours first. */
 const copperZonesOn = (project: Project, layer: CopperLayer): Zone[] =>
-  project.zones.filter((z) => !z.keepout && !isOtherZone(z) && zoneLayers(z).includes(layer)).sort((a, b) => Number(!isWholeBoardPour(a)) - Number(!isWholeBoardPour(b)) || (b.priority ?? 0) - (a.priority ?? 0))
+  project.zones.filter((z) => !z.keepout && !z.teardrop && !isOtherZone(z) && zoneLayers(z).includes(layer)).sort((a, b) => Number(!isWholeBoardPour(a)) - Number(!isWholeBoardPour(b)) || (b.priority ?? 0) - (a.priority ?? 0))
 
 export function PlanesManager({ project }: { project: Project }) {
   useFillTick((s) => s.tick)
@@ -60,7 +60,8 @@ export function PlanesManager({ project }: { project: Project }) {
   const pouredOn = (net: string, l: CopperLayer) => whole.some((z) => z.net === net && z.layer === l)
   // A net is stitched where it is poured on two layers or more; the grid ties the top and bottom pours (and any plane between them).
   const stitchable = [...new Set(whole.map((z) => z.net))].filter((n) => n && new Set(whole.filter((z) => z.net === n).map((z) => z.layer)).size >= 2)
-  const areas = project.zones.filter((z) => !isWholeBoardPour(z))
+  // Teardrops are the tracks' copper, hundreds on a routed board: the Teardrops section counts them.
+  const areas = project.zones.filter((z) => !isWholeBoardPour(z) && !z.teardrop)
 
   /** The net a new pour on a layer starts on (ground, then the main supply), or a split (the main supply of those not poured there: a second supply on a supply plane), else any net not poured there yet. */
   const firstNet = (l: CopperLayer, kind: "pour" | "split") => {
@@ -81,7 +82,7 @@ export function PlanesManager({ project }: { project: Project }) {
 
   return (
     <Section title="Pours and planes" id="pours" action={whole.length > 0 && <span className="text-[12px] text-ink-3">{whole.length}</span>}>
-      {project.zones.length === 0 && <p className="text-[12.5px] text-ink-2">Fill unused copper with a net, usually GND, to shield signals and save routing.</p>}
+      {!project.zones.some((z) => !z.teardrop) && <p className="text-[12.5px] text-ink-2">Fill unused copper with a net, usually GND, to shield signals and save routing.</p>}
       <ul className="-mx-1.5 space-y-0.5" aria-label="Pours by layer">
         {layers.map((l) => {
           const name = layerLabel(project.board, l)

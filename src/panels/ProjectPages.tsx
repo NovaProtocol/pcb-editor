@@ -48,7 +48,8 @@ export function ProjectPages({ project, children }: { project: Project; children
   const hits = query.trim() ? findSettings(query, settingsIn(view)) : null
   const counts: Partial<Record<ProjectPage, number>> = {
     layers: copperLayers(project.board).length,
-    copper: project.zones.length,
+    // Teardrops are the tracks' copper, not zones anyone drew: a routed board with them on has hundreds.
+    copper: project.zones.filter((z) => !z.teardrop).length,
     nets: getConnectivity(project).nets.filter((n) => n.pins.length > 0).length,
   }
   const show = (p: ProjectPage) => {

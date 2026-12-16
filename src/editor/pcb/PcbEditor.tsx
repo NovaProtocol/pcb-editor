@@ -39,7 +39,7 @@ import { dimensionShapes } from "../../model/dimensions"
 import { formatLength, nextPreferredWidth } from "../../model/rules"
 import { designatorStrokes, getDesignators, SILK_WIDTH, type Designator } from "../../model/silk"
 import type { ZoneFill } from "../../model/pour"
-import type { ComponentInstance, CopperLayer, Project, ReferenceImage, Vec2, Via } from "../../model/types"
+import type { ComponentInstance, CopperLayer, Project, ReferenceImage, Vec2, Via, Zone } from "../../model/types"
 import { DRAG_FOLLOW_ITEMS, getConnectivity, getLiveAnalysis, useFillTick } from "../../store/analysis"
 import { reportPointer, reportViewport, stopFollowing } from "../../store/presence"
 import { isCreatedHere, projectApi, useProjectStore } from "../../store/projectStore"
@@ -462,7 +462,7 @@ export function PcbEditor() {
     if (kept.length !== ui.selection.length) ui.select(kept)
     // Only when a switch changes: an edit leaves the selection to the edit.
   }, [layers.vias, layers.stitchingVias])
-  const pours = usePourPaths(pcb.zoneFills)
+  const pours = usePourPaths(pcb.zoneFills, project.zones)
   const pinNames = usePinNames(project.components)
   const designators = getDesignators(project)
   const imagesRead = useImages(project.images)
@@ -1345,6 +1345,7 @@ export function PcbEditor() {
     keepDrawing(drawings.current, dragKept ? "board!" : "board", [project, pcb, keptSelection, heldNet, layer, layers, hiddenCopper, hiddenShapeLayers, otherLayers, pourLook, px, imagesRead], () => {
       const netOf = (it: CopperItem) => (it.kind === "pad" ? it.netId : null)
       const dim = (net: string | null | undefined) => (dimOthers && net !== highlightNet ? 0.3 : 1)
+      const movingTeardrop = teardropsMoving(dragBase, project)
       // A layer's pours: filled, or the edge of their copper alone (`pourLook`), which leaves what lies under them in plain sight.
       const pourDrawing = (l: CopperLayer) => {
         if (pourLook === "hidden") return null
@@ -1352,7 +1353,7 @@ export function PcbEditor() {
         return (
           <g key={`pour-${l}`}>
             {pours
-              .filter((f) => f.layer === l)
+              .filter((f) => f.layer === l && !f.teardrop)
               .map((f) =>
                 pourLook === "outline" ? (
                   <path key={f.zoneId} d={f.d} fill="none" stroke={look.track} strokeWidth={1.2 * px} strokeLinejoin="round" strokeOpacity={dim(f.netId)} />
@@ -1372,6 +1373,11 @@ export function PcbEditor() {
             {(() => {
               const copper: [number, PathPiece][] = []
               const lit: [number, PathPiece][] = []
+              // Teardrops are the tracks' copper, drawn as the tracks are (whatever the pours' look); one whose track a drag is moving waits for the drop.
+              for (const f of pours) {
+                if (!f.teardrop || f.layer !== l || movingTeardrop(f.zoneId)) continue
+                copper.push([dim(f.netId), { style: "teardrop", props: { fill: look.track, fillRule: "nonzero" }, d: f.d }])
+              }
               for (const tr of project.traces) {
                 if (tr.layer !== l) continue
                 const net = pcb.traceNet.get(tr.id) ?? null
@@ -2048,19 +2054,39 @@ const inView = (view: Box | null, p: Vec2, margin: number) =>
   !view || (p.x >= view.minX - margin && p.x <= view.maxX + margin && p.y >= view.minY - margin && p.y <= view.maxY + margin)
 
 /** Fill paths for every pour, built once per analysis. */
-function usePourPaths(fills: ZoneFill[]) {
-  return useMemo(
-    () =>
-      fills.map((f) => ({
-        zoneId: f.zoneId,
-        layer: f.layer,
-        netId: f.netId,
-        d: f.polygons
-          .flatMap((poly) => poly.map((ring) => `M${ring.map((p) => `${p.x},${p.y}`).join("L")}Z`))
-          .join(""),
-      })),
-    [fills],
-  )
+function usePourPaths(fills: ZoneFill[], zones: Zone[]) {
+  return useMemo(() => {
+    const teardrops = new Set(zones.flatMap((z) => (z.teardrop ? [z.id] : [])))
+    return fills.map((f) => ({
+      zoneId: f.zoneId,
+      layer: f.layer,
+      netId: f.netId,
+      teardrop: teardrops.has(f.zoneId),
+      d: f.polygons
+        .flatMap((poly) => poly.map((ring) => `M${ring.map((p) => `${p.x},${p.y}`).join("L")}Z`))
+        .join(""),
+    }))
+  }, [fills, zones])
+}
+
+/**
+ * Which of the editor's own teardrops a drag has moved the track of (`model/teardrops.ts` makes them again when it drops): asked of every teardrop
+ * drawn, it answers no at once when nothing is being dragged.
+ */
+function teardropsMoving(base: Project | null, project: Project): (zoneId: string) => boolean {
+  if (!base || base === project || base.traces === project.traces) return () => false
+  let moved: Set<string> | null = null
+  return (zoneId) => {
+    const m = /^tear[01]_(.+)$/.exec(zoneId)
+    if (!m) return false
+    if (!moved) {
+      const before = new Set(base.traces)
+      moved = new Set(project.traces.filter((t) => !before.has(t)).map((t) => t.id))
+      const now = new Set(project.traces.map((t) => t.id))
+      for (const t of base.traces) if (!now.has(t.id)) moved.add(t.id)
+    }
+    return moved.has(m[1])
+  }
 }
 
 /** Pin names per component, keyed `${componentId}:${pin}`. */

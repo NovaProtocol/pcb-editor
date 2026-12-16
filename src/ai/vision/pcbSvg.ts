@@ -192,11 +192,14 @@ export function pcbSvg(project: Project, box: Box, size: PixelSize, opts: PcbVie
   // Text on the board's edge layer is part of the outline, as KiCad plots it.
   for (const x of texts) if (x.kind === "edge") body += textSvg(x.t, PCB.edge, px)
 
+  // Teardrops are the tracks' copper: drawn with them, in their colour, whether or not the pours are.
+  const teardrops = new Set(project.zones.flatMap((z) => (z.teardrop ? [z.id] : [])))
+  const fillD = (f: (typeof pcb.zoneFills)[number]) => f.polygons.flatMap((poly) => poly.map((ring) => `M${ring.map((p) => `${n(p.x)},${n(p.y)}`).join("L")}Z`)).join("")
   for (const l of shown) {
     if (has("pours")) {
       for (const f of pcb.zoneFills) {
-        if (f.layer !== l) continue
-        const d = f.polygons.flatMap((poly) => poly.map((ring) => `M${ring.map((p) => `${n(p.x)},${n(p.y)}`).join("L")}Z`)).join("")
+        if (f.layer !== l || teardrops.has(f.zoneId)) continue
+        const d = fillD(f)
         if (d) body += `<path d="${d}" fill="${pourColor(l)}" fill-rule="evenodd"/>`
       }
     }
@@ -206,6 +209,10 @@ export function pcbSvg(project: Project, box: Box, size: PixelSize, opts: PcbVie
       // X20: a placement area is blue.
       const color = z.placement ? PLACEMENT_COLOR : "#ff5470"
       body += `<path d="${pathsSvgPath(z.outline)}" fill="${color}" fill-opacity="${z.placement ? "0.1" : "0.15"}" fill-rule="evenodd" stroke="${color}" stroke-width="${n(Math.max(0.1, 1.5 * px))}" stroke-dasharray="${n(5 * px)} ${n(3 * px)}"/>`
+    }
+    if (teardrops.size) {
+      const d = pcb.zoneFills.filter((f) => f.layer === l && teardrops.has(f.zoneId)).map(fillD).join("")
+      if (d) body += `<path d="${d}" fill="${copperColor(l)}"/>`
     }
     for (const t of project.traces) {
       if (t.layer !== l) continue

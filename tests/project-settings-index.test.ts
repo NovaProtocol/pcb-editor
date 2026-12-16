@@ -3,10 +3,13 @@ import { act, createElement } from "react"
 import { createRoot, type Root } from "react-dom/client"
 import { afterEach, beforeEach, describe, expect, it } from "vitest"
 import { createProject } from "../src/model/ops"
+import { settleEdit } from "../src/model/settleEdit"
+import { setTeardropRules } from "../src/model/teardrops"
 import { ProjectInspector } from "../src/panels/ProjectInspector"
 import { findSettings, PROJECT_PAGES, PROJECT_SETTINGS, SECTION_TITLES, settingCrumb, settingsIn } from "../src/panels/projectSettingsIndex"
 import { projectApi } from "../src/store/projectStore"
 import { uiApi, useUi } from "../src/store/uiStore"
+import { built } from "./built"
 
 // "Find a setting" over the project's pages: words of a search find settings by name or keyword, best first, and each leads to a page and a section.
 
@@ -130,7 +133,7 @@ describe("the project's pages in the Inspector", () => {
     expect(titles()).not.toContain("Design rules")
     click(tab("Copper"))
     expect(uiApi().projectPage).toBe("copper")
-    expect(titles()).toEqual(["Pours and planes", "Pour defaults"])
+    expect(titles()).toEqual(["Pours and planes", "Pour defaults", "Teardrops"])
     expect(host.querySelector('[aria-label="Thermal gap"], [aria-label="Pour clearance"]')).not.toBeNull()
     click(tab("Rules"))
     expect(titles()).toEqual(["Design rules", "Net classes", "Clearance rules"])
@@ -139,6 +142,19 @@ describe("the project's pages in the Inspector", () => {
     click(tab("Board"))
     expect(titles()).toEqual(["Manufacturer", "Board"])
     expect(host.textContent).not.toMatch(/Stackup/)
+  })
+
+  it("lists the board's own pours and zones on the Copper page, not its teardrops", () => {
+    const blinker = built("blinker")
+    const drops = settleEdit(blinker, setTeardropRules(blinker, { pads: true, vias: true }))
+    expect(drops.zones.filter((z) => z.teardrop).length).toBeGreaterThan(10)
+    act(() => projectApi().open(drops))
+    uiApi().setView("pcb")
+    uiApi().setProjectPage("copper")
+    draw()
+    const chips = [...host.querySelectorAll('[aria-label="Pours by layer"] [role=button]')].map((c) => c.getAttribute("title"))
+    expect(chips).toEqual(["GND over the whole board: click to inspect", "GND over the whole board: click to inspect"])
+    expect(host.textContent).not.toContain("Zones and keepouts")
   })
 
   it("on the schematic, puts the bar first and the sheet shown under the project, on Overview", () => {
@@ -190,7 +206,7 @@ describe("the project's pages in the Inspector", () => {
     search("mask")
     expect(titles()).toEqual([])
     act(() => uiApi().openProjectPage("copper", "pour-defaults"))
-    expect(titles()).toEqual(["Pours and planes", "Pour defaults"])
+    expect(titles()).toEqual(["Pours and planes", "Pour defaults", "Teardrops"])
     expect(host.querySelector<HTMLInputElement>('input[aria-label="Find a setting"]')!.value).toBe("")
   })
 

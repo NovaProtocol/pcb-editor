@@ -7,7 +7,7 @@
   ],
   "sizes": {
     "systemPrompt": 36290,
-    "toolDefinitions": 74649,
+    "toolDefinitions": 74973,
     "toolCount": 52
   },
   "hashes": {
@@ -334,7 +334,7 @@
     "esp32-robot/unplaced/step.board-solid": "f93bcc2659498dc9169c2319db9fdeab83182876aa2763665c085be15af3633a",
     "global/sakura.request-settings": "5d21f374b5672f6742f84bf1b149210005752ca445644e074a524ac930bc0155",
     "global/sakura.system-prompt": "640d82fbdd937ec6f8cbd035e17278c7f4fb01d045a9b82541c2d5bc12227f2c",
-    "global/sakura.tool-definitions": "81e3626a9bcd6d9edc5ab316048b7b12faffbc569e3e3da3f04acd90055e831a",
+    "global/sakura.tool-definitions": "f43271af2b6e3f02378ca882e2f0d15d6b5fb443df6809aa849491e0763b494a",
     "mcu/flipped/3d.board-texture-drawing": "8f12b32f7a84264c132667b4286f4e3d95604a27cc3b96ceb5af18bd8ebd0e11",
     "mcu/flipped/checks.drc": "2d8849bf67b8dbf8a151eb167e147e2470f6692cf412b5281e529f00d6e44386",
     "mcu/flipped/checks.erc": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945",

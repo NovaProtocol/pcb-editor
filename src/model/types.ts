@@ -1055,6 +1055,8 @@ export interface ComponentInstance {
   fpProps?: { name: string; value: string }[]
   /** The sheet file the KiCad board's footprint said it is from (`sheetfile`): the export writes the word only for a footprint that had it, since KiCad 10 shows one it is given as a text. */
   sheetFile?: string
+  /** Teardrops on a pad where it is not what the board's rule says (`TeardropRules.pads`), by the pad's place in the part's land: `true` makes them, `false` keeps them off. */
+  teardrops?: Record<string, boolean>
 }
 
 /** X23: one unit of a footprint, as KiCad 10 lists it: its name (`A`) and the numbers of its pads. */
@@ -1236,6 +1238,8 @@ export interface Via {
   zoneLayers?: CopperLayer[]
   /** A via that is not on a net KiCad would route (KiCad's `free`): its net is not changed when a track is dragged. */
   free?: true
+  /** Teardrops on the via where it is not what the board's rule says (`TeardropRules.vias`): `true` makes them, `false` keeps them off. */
+  teardrops?: boolean
   /**
    * A via stack (KiCad's `padstack`): the diameter on each layer where it is not the via's `diameter`. `inner` and `back` are KiCad's
    * front, inner and back mode (the front is `diameter`); `layers` is its custom mode, a diameter for every copper layer but the front.
@@ -2029,6 +2033,28 @@ export interface DesignRules {
   blindBuriedViasAllowed?: boolean
   /** X22: what the board does to a via that does not say (KiCad 10's `setup (covering ...) (plugging ...) (capping ...) (filling ...)`). Absent: nothing is on. */
   viaProtect?: ViaProtection
+  /** Teardrops the editor makes where a track meets a pad or a via, and keeps up to date with the copper (`model/teardrops.ts`). Absent: none are made. */
+  teardrops?: TeardropRules
+}
+
+/**
+ * The board's teardrops: a flare of copper where a track ends on a pad or a via, as KiCad's teardrop generator makes them. Each is a teardrop zone of its own
+ * (`Zone.teardrop`), made again whenever the copper it joins moves. Sizes are fractions of the pad's or via's size (the smaller side of a pad), capped in mm.
+ */
+export interface TeardropRules {
+  /** Made on pads of parts. A pad can say otherwise (`ComponentInstance.teardrops`). */
+  pads: boolean
+  /** Made on vias. A via can say otherwise (`Via.teardrops`). */
+  vias: boolean
+  /** How far it runs along the track past the pad's edge, as a fraction of the pad's size (KiCad's best length ratio). */
+  lengthRatio: number
+  /** How wide it is where it leaves the pad, as a fraction of the pad's size (KiCad's best width ratio). */
+  widthRatio: number
+  /** The longest and the widest it may be (mm). */
+  maxLength: number
+  maxWidth: number
+  /** Its sides curve in to meet the track along it; false: they are straight. */
+  curved: boolean
 }
 
 /** A via size: pad diameter and drill, in mm. */

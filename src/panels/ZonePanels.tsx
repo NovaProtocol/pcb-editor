@@ -14,6 +14,7 @@ import { formatLength } from "../model/rules"
 import type { CopperLayer, Project, Zone, ZoneConnection } from "../model/types"
 import { projectApi } from "../store/projectStore"
 import { uiApi } from "../store/uiStore"
+import { isMadeTeardrop } from "../model/teardrops"
 import { Button, Field } from "../ui/controls"
 import { LengthInput, Row, Section, Switch, useLengthUnit } from "../ui/form"
 import { Select } from "../ui/select"
@@ -314,6 +315,15 @@ export function ZoneInspector({ project, zone }: { project: Project; zone: Zone 
             </Field>
           )}
           {zone.teardrop && <Row label="Teardrop" value={zone.teardrop === "padvia" ? "at a pad or via" : "at a track end"} />}
+          {isMadeTeardrop(zone) && (
+            <p className="text-[12px] text-ink-3">
+              Made by the board's teardrops, and made again from its track after every edit: lock it before changing it here, or set the teardrops on the{" "}
+              <button type="button" className="underline decoration-dotted underline-offset-2 hover:text-ink" onClick={() => uiApi().openProjectPage("copper", "teardrops")}>
+                Copper page
+              </button>
+              .
+            </p>
+          )}
         </>
       )}
       <Row label="Layers" value={[...layers.map((l) => layerLabel(project.board, l)), ...others.map((n) => shapeLayerInfo(n)?.label ?? n)].join(", ")} />

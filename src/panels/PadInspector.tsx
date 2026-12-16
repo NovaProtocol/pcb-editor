@@ -4,17 +4,20 @@ import type { SelectedPad } from "../model/padSelection"
 import { formatLength } from "../model/rules"
 import { layerLabel } from "../model/stack"
 import type { PadShape, Project } from "../model/types"
+import { setPadTeardrops } from "../model/teardrops"
 import { getConnectivity } from "../store/analysis"
+import { projectApi } from "../store/projectStore"
 import { uiApi } from "../store/uiStore"
-import { Button } from "../ui/controls"
+import { Button, Field } from "../ui/controls"
 import { Row, Section, useLengthUnit } from "../ui/form"
+import { TeardropChoice } from "./TeardropsSection"
 
 const SHAPES: Record<PadShape, string> = { rect: "Rectangle", circle: "Circle", pill: "Oval", polygon: "Polygon" }
 
 /**
  * One pad of a placed part, picked from the double-click list where it lies under the pointer with its part (`PickMenu`): what it is, where, on
- * which net. It reads only: a pad is its land pattern's, which every part placed from that land shares, so it changes in the part editor, or in
- * the part's Pads section for a land from KiCad.
+ * which net. It reads only, but for its teardrops (this pad's own, `ComponentInstance.teardrops`): a pad is its land pattern's, which every part
+ * placed from that land shares, so it changes in the part editor, or in the part's Pads section for a land from KiCad.
  */
 export function PadInspector({ selected: s, project }: { selected: SelectedPad; project: Project }) {
   const unit = useLengthUnit()
@@ -33,8 +36,18 @@ export function PadInspector({ selected: s, project }: { selected: SelectedPad; 
       {pad.holeDiameter !== undefined && <Row label={pad.slotLength ? "Slot" : "Drill"} value={pad.slotLength ? `${formatLength(pad.holeDiameter, unit)} x ${len(pad.slotLength)}` : len(pad.holeDiameter)} />}
       <Row label="Layers" value={pad.layers.map((l) => layerLabel(project.board, l)).join(", ")} />
       <Row label="Position" value={`${formatLength(pad.x, unit)}, ${len(pad.y)}`} mono />
+      {pad.plated !== false && (
+        <Field label="Teardrops">
+          <TeardropChoice
+            label="Pad teardrops"
+            value={c.teardrops?.[String(s.index)]}
+            board={!!project.rules.teardrops?.pads}
+            onChange={(t) => projectApi().commit((p) => setPadTeardrops(p, c.id, s.index, t))}
+          />
+        </Field>
+      )}
       <p className="text-[12px] text-ink-2">
-        A pad belongs to {land ? `the ${land} land pattern` : "its part's land pattern"}, shared by every part placed from it: change it in the part editor.
+        A pad belongs to {land ? `the ${land} land pattern` : "its part's land pattern"}, shared by every part placed from it: change it in the part editor. Its teardrops are this pad's own.
       </p>
       <div className="flex flex-wrap gap-1.5">
         <Button onClick={() => uiApi().select([`c:${c.id}`])} title={`Select ${c.ref}, the part this pad is on`}>

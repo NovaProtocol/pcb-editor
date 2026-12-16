@@ -148,9 +148,10 @@ const UNUSED = new Set(["remove", "keepEnds", "startEnd"])
 
 /** A via's X5 fields as they read: a kind needs both its ends, and every other field is dropped when it does not read, so a via is never half of a blind one. */
 export function normalizeVia(item: Json): Json {
-  if (!("kind" in item || "from" in item || "to" in item || "tent" in item || "unused" in item || "zoneLayers" in item || "free" in item || "stack" in item || "protect" in item || "backdrill" in item || "tertiary" in item || "post" in item)) return item
-  const { kind, from, to, tent, unused, zoneLayers, free, stack, protect: _protect, backdrill: _backdrill, tertiary: _tertiary, post: _post, ...rest } = item
+  if (!("kind" in item || "from" in item || "to" in item || "tent" in item || "unused" in item || "zoneLayers" in item || "free" in item || "stack" in item || "protect" in item || "backdrill" in item || "tertiary" in item || "post" in item || "teardrops" in item)) return item
+  const { kind, from, to, tent, unused, zoneLayers, free, stack, teardrops, protect: _protect, backdrill: _backdrill, tertiary: _tertiary, post: _post, ...rest } = item
   const out: Json = { ...rest, ...readViaX22(item) }
+  if (typeof teardrops === "boolean") out.teardrops = teardrops
   if (typeof kind === "string" && VIA_KINDS.has(kind) && isCopperLayerId(from) && isCopperLayerId(to) && from !== to) Object.assign(out, { kind, from, to })
   if (isObject(tent)) {
     const t: Json = {}

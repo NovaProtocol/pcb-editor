@@ -71,6 +71,7 @@ import { holesClearOfEdge, MOUNTING_HOLE_PRESETS, mountingHoles, SURFACE_FINISHE
 import { applyCapability, BOARD_THICKNESSES, FAB_CAPABILITIES, matchCapability, THERMAL_RELIEF_OPTIONS } from "../model/rules"
 import { addZone, makeZone, outlinePoints, removeZones, updateZone } from "../model/zoneOps"
 import { withPartZones } from "../model/partZones"
+import { settleTeardrops, teardropCount, teardropSettings } from "../model/teardrops"
 import { hasPartZones, isWholeBoardPour, keepoutFlags, zoneLayers } from "../model/zones"
 import { areaReport, partSheet, placementAreas, placementProblems, placementWords } from "../model/placementAreas"
 import type { ComponentInstance, CopperLayer, DesignRules, FieldPlace, Mirror, PartDef, PinDef, PinRef, Project, Rotation, SchematicBlock, SurfaceFinish, ZonePlacement } from "../model/types"
@@ -2077,10 +2078,21 @@ function ruleSummary(r: DesignRules, project?: Project) {
     pour_clearance: r.pourClearance,
     thermal_relief: r.thermalRelief,
     ...(r.thermalGap !== undefined ? { thermal_gap: r.thermalGap } : {}),
+    ...teardropSummary(r, project),
     net_widths: r.netWidths,
     ...netClassSummary(r),
     ...(project && r.clearanceRules?.length ? { clearance_rules: clearanceRuleRows(project) } : {}),
   }
+}
+
+/** The board's teardrops, where it has any or makes any: where they are made, their size as fractions of the pad's, and how many there are. */
+function teardropSummary(r: DesignRules, project?: Project): { teardrops?: string } {
+  const on = r.teardrops && (r.teardrops.pads || r.teardrops.vias) ? r.teardrops : null
+  const count = project ? teardropCount(project) : { made: 0, other: 0 }
+  if (!on && !count.made && !count.other) return {}
+  const where = on ? `on ${on.pads && on.vias ? "pads and vias" : on.pads ? "pads" : "vias"}, ${on.lengthRatio} long, ${on.widthRatio} wide` : "off"
+  const n = count.made + count.other
+  return { teardrops: project ? `${where}: ${n} on the board${count.other ? ` (${count.other} from the imported board)` : ""}` : where }
 }
 
 /** Most nets a class lists in full for the model; a power class on a big board can have hundreds. */
@@ -2156,6 +2168,9 @@ const setRulesTool: ToolSpec = {
         type: "number",
         description: "The ring round a pad joined to a pour by spokes; the pour clearance by default. Narrow it when pour_clearance is wide, or the ring outgrows the copper round a pad and the spokes reach nothing. 0: back to the default",
       },
+      teardrops: { type: "boolean", description: "Teardrops at pads and vias, kept up to date as tracks move" },
+      teardrop_length: { type: "number", description: "Its length past the pad, a fraction of the pad's size (0.5)" },
+      teardrop_width: { type: "number", description: "Its width at the pad, a fraction of the pad's size (1)" },
     },
   },
   run: (project, input) => {
@@ -2202,15 +2217,28 @@ const setRulesTool: ToolSpec = {
         changed.push(`thermal_gap ${v}`)
       }
     }
+    if (input.teardrops !== undefined || input.teardrop_length !== undefined || input.teardrop_width !== undefined) {
+      const td = { ...teardropSettings(rules), ...(rules.teardrops ? {} : { pads: false, vias: false }) }
+      if (input.teardrops !== undefined) td.pads = td.vias = input.teardrops === true
+      for (const [key, field, min, max] of [["teardrop_length", "lengthRatio", 0.1, 3], ["teardrop_width", "widthRatio", 0.2, 1.5]] as const) {
+        if (input[key] === undefined) continue
+        const v = Number(input[key])
+        if (!(v >= min && v <= max)) return fail(project, `${key} must be between ${min} and ${max} (a fraction of the pad's size)`)
+        td[field] = round(v, 3)
+      }
+      rules.teardrops = td
+      changed.push(td.pads || td.vias ? `teardrops on (${td.lengthRatio} long, ${td.widthRatio} wide)` : "teardrops off")
+    }
     if (!changed.length) return fail(project, "Give at least one rule to change")
     if (rules.traceWidth < rules.minTraceWidth) return fail(project, `trace_width ${rules.traceWidth} is below min_trace_width ${rules.minTraceWidth}`)
     if (rules.viaDrill >= rules.viaDiameter) return fail(project, "via_drill must be smaller than via_diameter")
-    const next = { ...project, updatedAt: Date.now(), rules }
+    const next = settleTeardrops(project, { ...project, updatedAt: Date.now(), rules })
+    const made = rules.teardrops ? ` ${teardropCount(next).made} teardrops on the board.` : ""
     const analysis = getPcbAnalysis(next)
     const errors = analysis.violations.filter((v) => v.severity === "error" && v.kind !== "unrouted").length
     const after = errors ? ` The board now has ${errors} check error(s); run_checks lists them.` : ""
     const missed = [...new Set(next.zones.filter((z) => z.net && !z.keepout).map((z) => z.net))].map((net) => pourMissNote(next, analysis, net)).join("")
-    return ok(next, `Design rules: ${changed.join(", ")}.${after}${missed}`, `Design rules set: ${changed.join(", ")}`)
+    return ok(next, `Design rules: ${changed.join(", ")}.${made}${after}${missed}`, `Design rules set: ${changed.join(", ")}`)
   },
 }
 
@@ -2370,8 +2398,8 @@ const pourTool: ToolSpec = {
     const layers = (input.layer === "both" ? ["top", "bottom"] : [input.layer]) as CopperLayer[]
     if (input.remove === true) {
       const zones = project.zones.filter((z) => !(isWholeBoardPour(z) && z.net === net && (layers as readonly string[]).includes(z.layer)))
-      // Removing by net takes only the whole-board pours; a polygon zone on the net is taken out by its id.
-      const polygons = project.zones.filter((z) => !isWholeBoardPour(z) && !z.keepout && z.net === net && zoneLayers(z).some((l) => (layers as readonly string[]).includes(l)))
+      // Removing by net takes only the whole-board pours; a polygon zone on the net is taken out by its id (a teardrop is its track's copper, not one of them).
+      const polygons = project.zones.filter((z) => !isWholeBoardPour(z) && !z.keepout && !z.teardrop && z.net === net && zoneLayers(z).some((l) => (layers as readonly string[]).includes(l)))
       const named = polygons.length ? ` ${polygons.length === 1 ? "A polygon zone is" : `${polygons.length} polygon zones are`} on ${net} (id ${polygons.map((z) => z.id).join(", ")}) and stay${polygons.length === 1 ? "s" : ""}: remove ${polygons.length === 1 ? "it" : "each"} with set_pour and its id and remove true.` : ""
       if (zones.length === project.zones.length) return fail(project, polygons.length ? `There is no whole-board ${net} pour on ${input.layer}.${named}` : `There is no ${net} pour on ${input.layer}`)
       // Stitching only makes sense while the net is poured on both layers.
@@ -2486,10 +2514,11 @@ function variantsReport(project: Project) {
 
 /** What get_design says of the zones, only for a project that has a polygon or a keepout: nothing for the editor's own pours alone. */
 function zonesReport(project: Project) {
-  if (!project.zones.some((z) => z.outline) && !hasPartZones(project)) return undefined
+  // Teardrops are the tracks' copper, hundreds on a routed board: the rules say they are on and how many there are, and no zone lists them.
+  if (!project.zones.some((z) => z.outline && !z.teardrop) && !hasPartZones(project)) return undefined
   const refOf = new Map(project.components.map((c) => [c.id, c.ref]))
   // The zones inside parts come last, each with the part it belongs to.
-  return withPartZones(project).zones.map((z) => {
+  return withPartZones(project).zones.filter((z) => !z.teardrop).map((z) => {
     const area = z.placement ? areaReport(project, z) : null
     return {
       id: z.id,

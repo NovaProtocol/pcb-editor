@@ -28,6 +28,8 @@ import { copperLayers, layerLabel, viaLayers } from "../model/stack"
 import { getConnectivity, getLiveAnalysis, getPcbAnalysis, useFillTick } from "../store/analysis"
 import { flagOrigins } from "../model/ruleAreas"
 import { projectApi, useProjectStore } from "../store/projectStore"
+import { setViaTeardrops } from "../model/teardrops"
+import { TeardropChoice } from "./TeardropsSection"
 import { commitFor, commitHere, viewFor } from "../store/sheetScope"
 import { selectionIds, uiApi, useUi } from "../store/uiStore"
 import { parseOutlineSelectionId } from "../model/outlineOps"
@@ -441,6 +443,9 @@ function ViaInspector({ via: v, net, project }: { via: Via; net: string; project
           <Select aria-label="Via mask on the back" value={tentOf("back")} options={TENTING} onValueChange={(t) => setTent("back", t)} />
         </Field>
       </div>
+      <Field label="Teardrops">
+        <TeardropChoice label="Via teardrops" value={v.teardrops} board={!!project.rules.teardrops?.vias} onChange={(t) => projectApi().commit((p) => setViaTeardrops(p, [v.id], t))} />
+      </Field>
       {stack.length > 2 && (
         <Field label="Copper on layers nothing joins">
           <Select

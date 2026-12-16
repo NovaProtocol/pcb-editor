@@ -40,6 +40,7 @@ import { ViaProtectRules } from "./MachiningPanels"
 import { NetChainsSection } from "./GeneratorPanels"
 import { PlanesManager } from "./CopperSection"
 import { ProjectPages } from "./ProjectPages"
+import { TeardropsSection } from "./TeardropsSection"
 import { ShownSheetInspector } from "./SheetInspectors"
 
 const commitProject = (fn: (p: Project) => Project) => projectApi().commit((p) => ({ ...fn(p), updatedAt: Date.now() }))
@@ -90,6 +91,7 @@ function ProjectPageBody({ page, project }: { page: ProjectPage; project: Projec
         <>
           <PlanesManager project={project} />
           <PourDefaultsSection project={project} />
+          <TeardropsSection project={project} />
         </>
       )
     case "nets":

@@ -58,7 +58,7 @@ export const PATH_RULES: PathRule[] = [
   {"source":"^(generator|host)$","decision":"not-needed","note":"which program and machine wrote the file; the release is kept in the project's 'KiCad file version' property"},
   {"source":"^(general)$","decision":"native"},
   {"source":"^(general>thickness)$","decision":"native"},
-  {"source":"^(general>legacy_teardrops)$","decision":"not-needed","note":"says whether the board's teardrop zones were made by the generator of KiCad 7 or by an older one, which only decides how KiCad regenerates them on request; the editor has no generator, and the teardrop zones themselves are imported"},
+  {"source":"^(general>legacy_teardrops)$","decision":"not-needed","note":"says whether the board's teardrop zones were made by the generator of KiCad 7 or by an older one, which only decides how KiCad regenerates them on request; the teardrop zones themselves are imported, and the editor's own generator (DesignRules.teardrops) starts switched off"},
   {"source":"^(general>(?:area|drawings|links|modules|nets|no_connects|tracks|zones))$","decision":"not-needed","note":"counts and extents KiCad recomputes on save"},
   {"source":"^(page|paper)$","decision":"not-needed","note":"sheet size of KiCad's drawing frame, which this editor does not print"},
   {"source":"^(title_block|title_block>(?:title|rev|company|date|comment))$","decision":"native"},

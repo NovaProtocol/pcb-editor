@@ -1,7 +1,7 @@
 import { normalizeClearanceRules, normalizeDefaultClass, normalizeNetClasses } from "./netClasses"
 import { defaultStackup } from "./stack"
 import { boardProtection, readProtection } from "./viaCodec"
-import type { BoardDef, DesignRules, DiffPairSize, Project, StackRow, ThermalRelief, ViaSize } from "./types"
+import type { BoardDef, DesignRules, DiffPairSize, Project, StackRow, TeardropRules, ThermalRelief, ViaSize } from "./types"
 
 /** What a typical two-layer fab makes without extra charge, and the sizes new copper gets. */
 export const DEFAULT_RULES: DesignRules = {
@@ -26,6 +26,9 @@ export const DEFAULT_RULES: DesignRules = {
   thermalSpokeWidth: 0.5,
   thermalSpokeAngle: 0,
 }
+
+/** The board's teardrops when they are switched on (`model/teardrops.ts`): KiCad's defaults, half the pad's size long up to 1 mm, as wide as the pad up to 2 mm, curved. */
+export const DEFAULT_TEARDROPS: TeardropRules = { pads: true, vias: true, lengthRatio: 0.5, widthRatio: 1, maxLength: 1, maxWidth: 2, curved: true }
 
 /** The rules a fab's capabilities decide, as opposed to the sizes a designer picks. */
 export type CapabilityRules = Pick<DesignRules, "minTraceWidth" | "clearance" | "minDrill" | "minAnnularRing" | "edgeClearance" | "holeClearance">
@@ -150,6 +153,25 @@ function normalizeNetClassRules(rules: DesignRules) {
   const boardRule = on ? boardProtection(on) : undefined
   if (boardRule) rules.viaProtect = boardRule
   else delete rules.viaProtect
+  const teardrops = readTeardrops(rules.teardrops)
+  if (teardrops) rules.teardrops = teardrops
+  else delete rules.teardrops
+}
+
+/** The board's teardrop rule as stored: each size a positive number (the default where it is not) and each switch a boolean; undefined for none. */
+export function readTeardrops(raw: unknown): TeardropRules | undefined {
+  if (!raw || typeof raw !== "object") return undefined
+  const r = raw as Partial<Record<keyof TeardropRules, unknown>>
+  const size = (k: "lengthRatio" | "widthRatio" | "maxLength" | "maxWidth") => (positive(r[k]) ? r[k] : DEFAULT_TEARDROPS[k])
+  return {
+    pads: r.pads === true,
+    vias: r.vias === true,
+    lengthRatio: size("lengthRatio"),
+    widthRatio: size("widthRatio"),
+    maxLength: size("maxLength"),
+    maxWidth: size("maxWidth"),
+    curved: r.curved === true,
+  }
 }
 
 export const THERMAL_RELIEF_OPTIONS: { value: ThermalRelief; label: string; title: string }[] = [

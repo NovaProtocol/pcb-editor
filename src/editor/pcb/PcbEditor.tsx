@@ -39,7 +39,7 @@ import { dimensionShapes } from "../../model/dimensions"
 import { formatLength, nextPreferredWidth } from "../../model/rules"
 import { designatorStrokes, getDesignators, SILK_WIDTH, type Designator } from "../../model/silk"
 import type { ZoneFill } from "../../model/pour"
-import type { ComponentInstance, CopperLayer, Project, ReferenceImage, Vec2, Via, Zone } from "../../model/types"
+import type { ComponentInstance, CopperLayer, Project, ReferenceImage, Trace, Vec2, Via, Zone } from "../../model/types"
 import { DRAG_FOLLOW_ITEMS, getConnectivity, getLiveAnalysis, useFillTick } from "../../store/analysis"
 import { reportPointer, reportViewport, stopFollowing } from "../../store/presence"
 import { isCreatedHere, projectApi, useProjectStore } from "../../store/projectStore"
@@ -50,6 +50,9 @@ import { arcOf, closestPointOnArc, isArcTrace, pointArcDistance } from "../../mo
 import { makeArcTrace, makeVia, moveArcPoint, moveVias, nextCopperLayer } from "../../model/layerOps"
 import { litTrack, selectedTrack, traceD } from "./traceGraphics"
 import { dragSegment, dragVertex, planSegmentDrag, planVertexDrag, snapSegmentMove, type SegmentDrag, type VertexDrag } from "../../model/traceDrag"
+import { applyShove, nextRouteMode, placeVia, ROUTE_MODE_LABEL, samePush, type Head, type RouteSpec, type ShoveState, type ShoveWorld } from "../../model/shove"
+import { withPartZones } from "../../model/partZones"
+import { dropCorners, fixHead, headTo, newRun, openRoute, piecesOn, pushedDrag, stageOf, worldOf, type RouteRun, type RouteSession } from "./interactiveRoute"
 import { hitIndex, netCopper } from "./hitIndex"
 import { stitchingVias, viaShown } from "./viaRoles"
 import { byOpacity, fadedPaths, mergedPaths, padPaths, viaPaths, type PathPiece } from "./boardPaths"
@@ -366,6 +369,14 @@ const reportPcbViewport = (b: Box) => reportViewport("pcb", b)
 /** The active layer as the board has it: the stored one can name a layer the board no longer has. */
 const activeLayerNow = () => clampLayer(projectApi().project!.board, uiApi().activeLayer)
 
+type Routing = Extract<Mode, { kind: "route" }>
+
+/** A drag of vias alone (the ends of their tracks coming along): it pushes what it comes near, as a dragged track does. */
+const viasAlone = (m: Mode): boolean => m.kind === "drag" && m.vias.length > 0 && !m.ids.length && !m.gids.length && !m.texts.length && !m.more.length
+
+/** Nothing selected (a drawing that shows no selection). Never added to. */
+const NONE = new Set<string>()
+
 /** Elements kept with the values they were made from (`keepDrawing`). */
 interface KeptDrawing {
   key: unknown[]
@@ -430,6 +441,20 @@ export function PcbEditor() {
   const [hover, setHover] = useState<Hit | null>(null)
   const [fitBox] = useState(() => boardBox(project))
   const [note, setNote] = useState<string | null>(null)
+  const routeMode = useUi((s) => s.settings.routeMode)
+  /** The route being drawn with push and shove (`interactiveRoute.ts`): what it has put down, and the session of the piece being drawn. */
+  const routeRef = useRef<RouteRun<Routing> | null>(null)
+  /**
+   * Which way the next piece bends, from the way the pointer left the last corner (KiCad's posture from the mouse trail): `dir` once it is far
+   * enough away, forgotten when it comes back; `manual` once / has picked it, until the next corner.
+   */
+  const posture = useRef<{ from: Vec2; dir: Vec2 | null; manual: boolean } | null>(null)
+  /** The piece from the last corner to the pointer, as push and shove made it (null while there is none to draw). */
+  const [head, setHead] = useState<Head | null>(null)
+  /** A drag of a track's copper with push and shove: the board it began on, and how far the last move that could be made went. */
+  const dragShove = useRef<{ world: ShoveWorld; ok: number } | null>(null)
+  /** Where that drag last could go (a segment's move, a corner's place). */
+  const dragOk = useRef<Vec2 | null>(null)
   /** What the last outline edit did, when that is worth saying (a drawn shape replaced the rectangle). */
   const [info, setInfo] = useState<string | null>(null)
 
@@ -533,12 +558,137 @@ export function PcbEditor() {
     return chamferedElbow(last, to, m.diagonalFirst)
   }
 
-  const commitRoute = useCallback((m: Extract<Mode, { kind: "route" }>, extra: Vec2[] = []) => {
-    const points = [...m.points, ...extra]
-    if (points.length >= 2) {
-      // Copper drawn by hand is not locked: only Sakura locks, and an edit never does.
-      projectApi().commit((p) => addTrace(p, { layer: m.layer, width: m.width ?? netTraceWidth(p.rules, netNameOf(p, m.netId)), points }).project)
+  /** The route as push and shove takes it: its net the one of the copper it ends on, while it started on none. */
+  const routeSpec = (m: Extract<Mode, { kind: "route" }>, endNet: string | null = null): RouteSpec => {
+    const p = projectApi().transientBase ?? projectApi().project!
+    return { layer: m.layer, width: m.width ?? netTraceWidth(p.rules, netNameOf(p, m.netId)), net: m.netId ?? endNet, points: m.points }
+  }
+
+  /** The route's run: one transient edit from its first piece to its last (one undo step). */
+  const routeRun = (): RouteRun<Routing> => {
+    const api = projectApi()
+    // A change that landed mid-route (Sakura's, or another tab's) ended the transient edit with what was shown: the route goes on from that board.
+    if (routeRef.current && !api.transientBase) routeRef.current = null
+    if (!routeRef.current) {
+      // The views follow the route on the board's analysis as it began (`transientFollows`): analysing the board whole took most of each move.
+      if (!api.transientBase) api.beginTransient(true)
+      routeRef.current = newRun()
     }
+    return routeRef.current
+  }
+
+  /** The board the piece being drawn starts from: the route's pieces so far on the board as the route began. */
+  const routeBoard = (run: RouteRun<Routing>): Project => {
+    const api = projectApi()
+    return piecesOn(run, api.transientBase ?? api.project!)
+  }
+
+  /** The session of the piece being drawn, opened on the board as the piece began. */
+  const routeSession = (m: Routing): RouteSession => {
+    const run = routeRun()
+    const api = projectApi()
+    run.session ??= openRoute(api.transientBase ?? api.project!, run, m.points[0], m.netId, m.layer)
+    return run.session
+  }
+
+  /** The route with the bend of its next piece (toward `to`) the way the pointer (at `pointer`) first left the last corner, unless / has picked it. */
+  const postured = (m: Routing, pointer: Vec2, to: Vec2): Routing => {
+    const last = m.points[m.points.length - 1]
+    let pr = posture.current
+    if (!pr || !samePoint(pr.from, last)) pr = posture.current = { from: last, dir: null, manual: false }
+    if (pr.manual || m.arc) return m
+    const away = { x: pointer.x - last.x, y: pointer.y - last.y }
+    const d = Math.hypot(away.x, away.y)
+    if (d < tol() * 2) {
+      pr.dir = null
+      return m
+    }
+    const dir = (pr.dir ??= { x: away.x / d, y: away.y / d })
+    // Of the two bends, the one whose first leg leaves the way the pointer did.
+    const lean = (diagonal: boolean) => {
+      const e = chamferedElbow(last, to, diagonal)
+      const l = Math.hypot(e[1].x - e[0].x, e[1].y - e[0].y)
+      return l > 1e-9 ? ((e[1].x - e[0].x) * dir.x + (e[1].y - e[0].y) * dir.y) / l : -2
+    }
+    const diag = lean(true)
+    const straight = lean(false)
+    const diagonalFirst = Math.abs(diag - straight) < 1e-9 ? m.diagonalFirst : diag > straight
+    return diagonalFirst === m.diagonalFirst ? m : { ...m, diagonalFirst }
+  }
+
+  /** The net of the copper a hit is on (a pad's, a via's, a track's). */
+  const hitNet = (h: Hit | null): string | null =>
+    h?.type === "pad" ? h.netId : h?.type === "via" ? (pcb.viaNet.get(h.id) ?? null) : h?.type === "trace" ? (pcb.traceNet.get(h.id) ?? null) : null
+
+  /** Where the route's next corner goes: on copper of its own net (or any, ignoring what is in the way), else on the grid. */
+  const routeSnap = (m: Extract<Mode, { kind: "route" }>, world: Vec2, free: boolean): { at: Vec2; hit: Hit | null } => {
+    const snapped = snapTarget(world, free)
+    const net = hitNet(snapped.hit)
+    if (!m.netId || !net || net === m.netId || uiApi().settings.routeMode === "ignore") return snapped
+    return { at: free ? { x: round(world.x, 3), y: round(world.y, 3) } : snapPoint(world, pcbGrid()), hit: null }
+  }
+
+  /** The piece from the route's last corner to `to`, pushing (or going round) what is in its way, and the board shown with what it pushed. */
+  const updateHead = (m: Routing, to: Vec2, endNet: string | null = null): Head | null => {
+    if (m.arc) return null
+    const run = routeRun()
+    const s = routeSession(m)
+    const h = headTo(s, routeSpec(m, endNet), to, uiApi().settings.routeMode, m.diagonalFirst)
+    s.head = h
+    s.to = to
+    setHead(h)
+    if (s.shown === null || !samePush(s.shown, h.state)) {
+      s.shown = h.state
+      projectApi().setTransient((base) => applyShove(piecesOn(run, base), h.state))
+    }
+    return h
+  }
+
+  /**
+   * Put the route's corners so far on the board (and `extra` after them), with what they pushed (`push`, else what the corners clicked pushed) and
+   * whatever `then` adds: one undo step. The piece's session ends; a route that goes on opens another on the board as it then is.
+   */
+  const commitRoute = useCallback((m: Routing, extra: Vec2[] = [], push?: ShoveState | null) => {
+    const points = [...m.points, ...extra]
+    const api = projectApi()
+    const run = api.transientBase ? routeRef.current : null
+    const pushes = push !== undefined ? push : run?.session ? stageOf(run.session) : null
+    routeRef.current = null
+    setHead(null)
+    const finish = (p: Project) => {
+      // Copper drawn by hand is not locked: only Sakura locks, and an edit never does.
+      let q = run ? piecesOn(run, p) : p
+      if (pushes) q = applyShove(q, pushes)
+      if (points.length >= 2) q = addTrace(q, { layer: m.layer, width: m.width ?? netTraceWidth(q.rules, netNameOf(q, m.netId)), points }).project
+      return q
+    }
+    const base = api.transientBase
+    if (base) api.endTransient(() => finish(base))
+    else api.commit(finish)
+  }, [])
+
+  /**
+   * The route's corners (and `path` from the last on) put down with what they pushed (`push`), the via they end on and `more` (an arc), the route
+   * going on from there in the same transient edit: a route with vias, arcs and changes of width is one undo step. Backspace takes it back up.
+   */
+  const putDown = (m: Routing, path: Vec2[], push: ShoveState | null, via: Via | null, more: Trace[] = []) => {
+    const run = routeRun()
+    const board = routeBoard(run)
+    const points = [...m.points, ...path.slice(1)]
+    const width = m.width ?? netTraceWidth(board.rules, netNameOf(board, m.netId))
+    const trace = points.length >= 2 ? addTrace(board, { layer: m.layer, width, points }).trace : null
+    run.pieces.push({ push, traces: [...(trace ? [trace] : []), ...more], via, before: m, session: run.session })
+    run.session = null
+    run.made = null
+    setHead(null)
+    projectApi().setTransient((base) => piecesOn(run, base))
+  }
+
+  /** A route that is dropped: what it pushed goes back. */
+  const dropRoute = useCallback(() => {
+    routeRef.current = null
+    setHead(null)
+    projectApi().cancelTransient()
   }, [])
 
   /** Make the drawing the clicks so far describe, or say why it is not one. */
@@ -592,23 +742,46 @@ export function PcbEditor() {
   }, [])
 
   /**
-   * A via where the route has got to, and the route goes on from it on the layer the via leads to (X5): the next layer in the stack for a through via, and for a
-   * blind, buried or micro one the layer the via's settings name, or the layer next to this one. The via joins this layer and that one (a through via, every layer).
+   * A via at the end of the piece to the pointer (KiCad's V), the piece put down with it, and the route going on from the via on the layer it leads
+   * to (X5): the next layer in the stack for a through via, and for a blind, buried or micro one the layer the via's settings name, or the layer next
+   * to this one. The via joins this layer and that one (a through via, every layer). It pushes what is round it as the route does (or, walking round,
+   * goes only where nothing is in the way), and where there is no room at the end of the piece, as far along it as there is.
    */
   const placeViaAndSwitch = useCallback(() => {
     const m = modeRef.current
     if (m.kind !== "route") return
-    const at = m.points[m.points.length - 1]
-    commitRoute(m)
     const ui = uiApi()
-    const p0 = projectApi().project!
+    const run = routeRun()
+    const p0 = routeBoard(run)
     const adjacent = nextCopperLayer(p0, m.layer, m.layer === "bottom" ? -1 : 1)
     const target = ui.viaTo && ui.viaTo !== m.layer && copperLayers(p0.board).includes(ui.viaTo) ? ui.viaTo : adjacent
     const kind = ui.viaKind
-    projectApi().commit((p) => (p.vias.some((v) => samePoint(v, at)) ? p : makeVia(p, at, { net: netNameOf(p, m.netId), kind: kind === "blind" ? "blind" : kind === "micro" ? "micro" : "through", between: [m.layer, target] }).project))
+    const opts = { net: netNameOf(p0, m.netId), kind: kind === "blind" ? ("blind" as const) : kind === "micro" ? ("micro" as const) : ("through" as const), between: [m.layer, target] as [CopperLayer, CopperLayer] }
+    const mode = ui.settings.routeMode
+    let path = [m.points[m.points.length - 1]]
+    let push: ShoveState | null = run.session ? stageOf(run.session) : null
+    if (!m.arc) {
+      const s = routeSession(m)
+      const h = cursorRef.current ? updateHead(m, cursorRef.current) : null
+      path = h?.path ?? path
+      const end = path[path.length - 1]
+      if (p0.vias.some((v) => samePoint(v, end))) push = h?.state ?? stageOf(s)
+      else {
+        const made = makeVia(p0, end, opts).via
+        const got = placeVia(stageOf(s), routeSpec(m), path, { diameter: made.diameter, drill: made.kind === "micro" ? 0 : made.drill, layers: viaLayers(p0.board, made) }, mode)
+        if (!got) {
+          setNote(mode === "push" ? "No room for a via here: what is round it cannot be pushed far enough" : "No room for a via here (⇧R pushes what is in the way)")
+          return
+        }
+        path = got.path
+        push = got.state
+      }
+    }
+    const at = path[path.length - 1]
+    putDown(m, path, push, p0.vias.some((v) => samePoint(v, at)) ? null : makeVia(p0, at, opts).via)
     uiApi().setActiveLayer(target)
     setMode({ ...m, layer: target, points: [at], arc: m.arc ? { mid: null } : undefined })
-  }, [commitRoute])
+  }, [])
 
   // ---------- pointer ----------
   const onPointerDown = (e: ViewportPointerEvent) => {
@@ -628,31 +801,40 @@ export function PcbEditor() {
       const start = m.points[m.points.length - 1]
       const mid = m.arc.mid
       const width = m.width ?? netTraceWidth(p.rules, netNameOf(p, m.netId))
-      let made = false
-      if (m.points.length > 1) commitRoute(m)
-      projectApi().commit((x) => {
-        const res = makeArcTrace(x, { layer: m.layer, start, mid, end: at, width, net: undefined })
-        made = res.trace !== null
-        return res.project
-      })
-      if (!made) {
+      const run = routeRun()
+      const arc = makeArcTrace(routeBoard(run), { layer: m.layer, start, mid, end: at, width, net: undefined }).trace
+      if (!arc) {
         setNote("The three points of an arc track must not lie on a line")
-        setMode({ ...m, points: [start], arc: { mid: null } })
+        setMode({ ...m, arc: { mid: null } })
         return
       }
-      if (isEnd) setMode({ kind: "idle" })
-      else setMode({ ...m, points: [at], arc: { mid: null } })
+      // The corners so far go down with what they pushed, and the arc after them (it pushes nothing): the route's one edit still.
+      putDown(m, [start], run.session ? stageOf(run.session) : null, null, [arc])
+      const next: Routing = { ...m, points: [at], arc: { mid: null } }
+      if (isEnd) {
+        commitRoute(next)
+        setMode({ kind: "idle" })
+      } else setMode(next)
       return
     }
 
     if (m.kind === "route") {
-      const seg = routePreview(m, at)
-      const isEnd = hit && (hit.type === "pad" || hit.type === "via" || hit.type === "trace") && !samePoint(at, m.points[0])
-      if (isEnd || (m.points.length > 1 && samePoint(at, m.points[m.points.length - 1]))) {
-        commitRoute(m, seg.slice(1))
+      // The piece to the click as push and shove makes it: round what is in the way, or pushing it, or stopped short of it.
+      const { at: to, hit: on } = routeSnap(m, e.world, native.altKey)
+      const endNet = hitNet(on)
+      const h = updateHead(postured(m, e.world, to), to, endNet)
+      const path = h?.path ?? routePreview(m, to)
+      const joins = !m.netId || !endNet || endNet === m.netId || uiApi().settings.routeMode === "ignore"
+      const isEnd = on && (on.type === "pad" || on.type === "via" || on.type === "trace") && !samePoint(to, m.points[0]) && (h?.reached ?? true) && joins
+      if (isEnd || (m.points.length > 1 && samePoint(to, m.points[m.points.length - 1]))) {
+        commitRoute(m, path.slice(1), h?.state)
         setMode({ kind: "idle" })
+      } else if (path.length < 2) {
+        setNote(uiApi().settings.routeMode === "push" ? "Nothing in the way can be pushed far enough to go there" : "No way there: other copper is in the way (⇧R pushes it)")
       } else {
-        setMode({ ...m, points: [...m.points, ...seg.slice(1)] })
+        const points = [...m.points, ...path.slice(1)]
+        if (h) fixHead(routeSession(m), h, points.length)
+        setMode({ ...m, points })
       }
       return
     }
@@ -744,6 +926,9 @@ export function PcbEditor() {
         netId = pcb.viaNet.get(hit.id) ?? null
       }
       uiApi().setActiveLayer(startLayer)
+      routeRef.current = null
+      posture.current = null
+      setHead(null)
       setMode({ kind: "route", layer: startLayer, points: [at], netId, diagonalFirst: false })
       return
     }
@@ -778,6 +963,8 @@ export function PcbEditor() {
       const plan = k >= 0 ? planVertexDrag(p, line0.id, k) : null
       if (plan) {
         projectApi().beginTransient()
+        dragShove.current = null
+        dragOk.current = null
         setMode({ kind: "vertexDrag", plan, moved: false })
         return
       }
@@ -846,6 +1033,8 @@ export function PcbEditor() {
       if (plan) {
         if (!uiApi().selection.includes(id)) uiApi().select([id])
         projectApi().beginTransient()
+        dragShove.current = null
+        dragOk.current = null
         setMode({ kind: "segmentDrag", plan, start: e.world, moved: false })
         return
       }
@@ -886,8 +1075,48 @@ export function PcbEditor() {
     const vias = selectionIds(sel, "v")
     if (free.length || freeDrawings.length || freeTexts.length || more.length || vias.length) {
       projectApi().beginTransient()
+      dragShove.current = null
+      dragOk.current = null
       setMode({ kind: "drag", start: e.world, ids: free, gids: freeDrawings, texts: freeTexts, more, vias, moved: false })
     }
+  }
+
+  /**
+   * A drag of a track's copper to `target` (a move of a segment, a corner's new place), pushing what it comes too near the way the routing mode says.
+   * Where it cannot go (nothing more can be pushed, or walking round, something is in the way), it goes as far toward `target` as it can from the
+   * last place it could.
+   */
+  const shoveDragTo = (target: Vec2, make: (base: Project, at: Vec2) => Project, start: Vec2) => {
+    const api = projectApi()
+    const base = api.transientBase
+    if (!base) return
+    const mode = uiApi().settings.routeMode
+    if (mode === "ignore") {
+      api.setTransient((b) => make(b, target))
+      return
+    }
+    const ds = (dragShove.current ??= { world: worldOf(base), ok: 0 })
+    const last = ds.ok === 0 ? start : (dragOk.current ?? start)
+    const at = (f: number): Vec2 => ({ x: round(last.x + (target.x - last.x) * f), y: round(last.y + (target.y - last.y) * f) })
+    let made = pushedDrag(ds.world, base, make(base, target), mode)
+    let got = target
+    if (!made) {
+      let lo = 0
+      let hi = 1
+      for (let i = 0; i < 7; i++) {
+        const mid = (lo + hi) / 2
+        const tried = pushedDrag(ds.world, base, make(base, at(mid)), mode)
+        if (tried) {
+          lo = mid
+          made = tried
+          got = at(mid)
+        } else hi = mid
+      }
+    }
+    if (!made) return
+    ds.ok++
+    dragOk.current = got
+    api.setTransient(() => made)
   }
 
   const onPointerMove = (e: ViewportPointerEvent) => {
@@ -896,10 +1125,19 @@ export function PcbEditor() {
     // Snapping to the copper under the pointer is for where a click lands. A drag (of a part, a corner, a marquee) snaps its own way, and picking
     // there would index the board again on every frame of it, the project being a new one each frame.
     const drawing = drawsAtCursor(uiApi().pcbTool, m)
-    const { at } = m.kind === "idle" || drawing ? snapTarget(e.world, native.altKey) : { at: native.altKey ? { x: round(e.world.x, 3), y: round(e.world.y, 3) } : snapPoint(e.world, pcbGrid()) }
+    const { at, hit } =
+      m.kind === "route" ? routeSnap(m, e.world, native.altKey) : m.kind === "idle" || drawing ? snapTarget(e.world, native.altKey) : { at: native.altKey ? { x: round(e.world.x, 3), y: round(e.world.y, 3) } : snapPoint(e.world, pcbGrid()), hit: null }
     cursorRef.current = at
     if (drawing) setCursor(at)
     uiApi().setCursor(at)
+    if (m.kind === "route" && !m.arc) {
+      const next = postured(m, e.world, at)
+      if (next !== m) {
+        modeRef.current = next
+        setMode(next)
+      }
+      if (next !== m || !samePoint(at, routeRef.current?.session?.to ?? { x: NaN, y: NaN }, 1e-9)) updateHead(next, at, hitNet(hit))
+    }
     if (m.kind === "marquee") {
       setMode({ ...m, current: e.world })
       return
@@ -908,6 +1146,11 @@ export function PcbEditor() {
       const raw = { x: e.world.x - m.start.x, y: e.world.y - m.start.y }
       const delta = native.altKey ? { x: round(raw.x, 3), y: round(raw.y, 3) } : snapPoint(raw, pcbGrid())
       if (!m.moved && delta.x === 0 && delta.y === 0) return
+      if (viasAlone(m)) {
+        shoveDragTo(delta, (base, d) => moveVias(base, m.vias, d.x, d.y), { x: 0, y: 0 })
+        if (!m.moved) setMode({ ...m, moved: true })
+        return
+      }
       const ids = new Set(m.ids)
       projectApi().setTransient((base) => {
         const moved = ids.size
@@ -941,13 +1184,14 @@ export function PcbEditor() {
       // A press that wanders a pixel or two is a click: snapping puts the segment's line on the grid, which would move one that is off it.
       if (!m.moved && Math.hypot(raw.x, raw.y) < tol() * 0.5) return
       const delta = native.altKey ? { x: round(raw.x, 3), y: round(raw.y, 3) } : snapSegmentMove(m.plan, raw, pcbGrid())
-      projectApi().setTransient((base) => dragSegment(base, m.plan, delta))
+      shoveDragTo(delta, (base, d) => dragSegment(base, m.plan, d), { x: 0, y: 0 })
       if (!m.moved) setMode({ ...m, moved: true })
       return
     }
     if (m.kind === "vertexDrag") {
       const to = native.altKey ? { x: round(e.world.x, 3), y: round(e.world.y, 3) } : snapPoint(e.world, pcbGrid())
-      projectApi().setTransient((base) => dragVertex(base, m.plan, to))
+      const t0 = projectApi().transientBase?.traces.find((t) => t.id === m.plan.trace)?.points[m.plan.index]
+      if (t0) shoveDragTo(to, (base, q) => dragVertex(base, m.plan, q), t0)
       if (!m.moved) setMode({ ...m, moved: true })
       return
     }
@@ -1028,6 +1272,8 @@ export function PcbEditor() {
     } else if (m.kind === "drag" || m.kind === "resize" || m.kind === "outline" || m.kind === "zoneEdit" || m.kind === "arcEdit" || m.kind === "segmentDrag" || m.kind === "vertexDrag") {
       if (m.kind !== "resize" && !m.moved) projectApi().cancelTransient()
       else projectApi().endTransient()
+      dragShove.current = null
+      dragOk.current = null
       setMode({ kind: "idle" })
     }
   }
@@ -1157,20 +1403,75 @@ export function PcbEditor() {
         return
       }
       if (m.kind === "route") {
-        if (key === "v") placeViaAndSwitch()
-        else if (key === "a") setMode({ ...m, arc: m.arc ? undefined : { mid: null } })
-        else if (key === "/") setMode({ ...m, diagonalFirst: !m.diagonalFirst })
-        else if (key === "w") {
-          // The corners so far keep their width; the trace carries on from the last one at the next.
+        // The piece to the pointer is worked out again after a change to how it is drawn.
+        const redraw = (next: Routing) => {
+          modeRef.current = next
+          setMode(next)
+          const at = cursorRef.current
+          if (at && !next.arc) updateHead(next, at)
+          else if (next.arc) {
+            // An arc piece pushes nothing: the board shows only what the route has put down and what its corners so far pushed.
+            const run = projectApi().transientBase ? routeRef.current : null
+            const s = run?.session
+            setHead(null)
+            if (run && s) {
+              s.head = null
+              s.to = null
+              if (!s.shown || !samePush(s.shown, stageOf(s))) {
+                const st = (s.shown = stageOf(s))
+                projectApi().setTransient((base) => applyShove(piecesOn(run, base), st))
+              }
+            }
+          }
+        }
+        const session = projectApi().transientBase ? (routeRef.current?.session ?? null) : null
+        if (key === "r" && e.shiftKey) {
+          // The piece to the pointer is worked out again the new way (the effect on `routeMode`).
+          const next = nextRouteMode(uiApi().settings.routeMode)
+          uiApi().updateSettings({ routeMode: next })
+          setNote(`Routing: ${ROUTE_MODE_LABEL[next]}`)
+        } else if (key === "v") placeViaAndSwitch()
+        else if (key === "a") redraw({ ...m, arc: m.arc ? undefined : { mid: null } })
+        else if (key === "/") {
+          // The bend picked by hand: it stays until the next corner, whichever way the pointer goes.
+          const last = m.points[m.points.length - 1]
+          posture.current = { from: last, dir: null, manual: true }
+          redraw({ ...m, diagonalFirst: !m.diagonalFirst })
+        } else if (key === "w") {
+          // The corners so far keep their width, put down with what they pushed; the route carries on from the last one at the next width.
           const p = projectApi().project!
           const width = nextPreferredWidth(p.rules, m.width ?? netTraceWidth(p.rules, netNameOf(p, m.netId)))
-          if (m.points.length > 1) commitRoute(m)
-          setMode({ ...m, points: m.points.slice(-1), width })
-        }
-        else if (key === "backspace") {
+          if (m.points.length > 1) putDown(m, [m.points[m.points.length - 1]], session ? stageOf(session) : null, null)
+          redraw({ ...m, points: m.points.slice(-1), width })
+        } else if (key === "backspace") {
           e.preventDefault()
-          if (m.points.length > 1) setMode({ ...m, points: m.points.slice(0, -1) })
-          else setMode({ kind: "idle" })
+          const run = projectApi().transientBase ? routeRef.current : null
+          // A click's whole piece goes (it may have several corners, round what was in the way), with what it pushed.
+          const back = session && session.stages.length > 1 ? session.stages[session.stages.length - 2].count : m.points.length - 1
+          if (back >= 1 && m.points.length > 1) {
+            if (session) {
+              dropCorners(session, back)
+              session.to = null
+            }
+            redraw({ ...m, points: m.points.slice(0, back), arc: m.arc ? { mid: null } : undefined })
+          } else if (run?.pieces.length) {
+            // Back past a via (a change of width, an arc): it goes with what it pushed, and the route is as it was before it.
+            const piece = run.pieces.pop()!
+            run.made = null
+            run.session = piece.session
+            if (piece.session) {
+              piece.session.head = null
+              piece.session.to = null
+              piece.session.shown = null
+            }
+            projectApi().setTransient((base) => piecesOn(run, base))
+            uiApi().setActiveLayer(piece.before.layer)
+            posture.current = null
+            redraw(piece.before)
+          } else {
+            dropRoute()
+            setMode({ kind: "idle" })
+          }
         }
         return
       }
@@ -1228,6 +1529,11 @@ export function PcbEditor() {
         stepActiveLayer(key === "pagedown" ? 1 : -1)
       } else if (key === "f" && !e.shiftKey) {
         if (!flipSelected()) vpRef.current?.fit(boardBox(projectApi().project!))
+      } else if (key === "r" && e.shiftKey && (tool === "route" || m.kind === "segmentDrag" || m.kind === "vertexDrag" || viasAlone(m))) {
+        // How the route (or a dragged track) meets other copper: push it, walk round it, or ignore it.
+        const next = nextRouteMode(uiApi().settings.routeMode)
+        uiApi().updateSettings({ routeMode: next })
+        setNote(`Routing: ${ROUTE_MODE_LABEL[next]}`)
       } else if (key === "r") {
         const said = rotateSelected()
         if (said) setNote(said)
@@ -1240,6 +1546,29 @@ export function PcbEditor() {
     window.addEventListener("keydown", onKey)
     return () => window.removeEventListener("keydown", onKey)
   }, [commitRoute, commitDraw, commitZone, placeViaAndSwitch, tool])
+
+  // A routing mode picked while routing (⇧R, the toolbar, the palette) applies to the piece to the pointer at once.
+  useEffect(() => {
+    const m = modeRef.current
+    const at = cursorRef.current
+    if (m.kind !== "route" || m.arc || !at) return
+    const s = projectApi().transientBase ? routeRef.current?.session : null
+    if (s) {
+      s.to = null
+      s.head = null
+    }
+    updateHead(m, at)
+  }, [routeMode])
+
+  // Leaving the board view mid-route (for the schematic, say) finishes the route where it got to, as Esc does: what it pushed never stays on the
+  // board without it.
+  useEffect(
+    () => () => {
+      const m = modeRef.current
+      if (m.kind === "route" && projectApi().transientBase && routeRef.current) commitRoute(m)
+    },
+    [commitRoute],
+  )
 
   // Group and ungroup, as KiCad has them (Ctrl or Cmd G, with Shift to take a group apart).
   useEffect(() => {
@@ -1648,20 +1977,32 @@ export function PcbEditor() {
   // A drag of parts on a big board keeps the drawing it began with (the parts it moves are seen where they were too) and draws them over it where they
   // are: drawing the whole board again took seconds a frame on one of 1,566 parts. A drag that moves drawings, texts, vias or a group's other things draws
   // the board again, so they are seen where they are. A drag that reshapes tracks keeps it too, and draws the tracks it changed over it.
-  const reshaping = mode.kind === "segmentDrag" || mode.kind === "vertexDrag"
+  // A route that pushes copper aside (push and shove) is a drag of the tracks and vias it pushes.
+  const reshaping = mode.kind === "segmentDrag" || mode.kind === "vertexDrag" || (mode.kind === "route" && dragBase !== null)
   const dragKept = pcb.items.length > DRAG_FOLLOW_ITEMS && ((mode.kind === "drag" && !mode.gids.length && !mode.texts.length && !mode.more.length && !mode.vias.length) || reshaping)
   const movedParts = dragKept && mode.kind === "drag" ? new Set(mode.ids) : null
   const reshapedTraces = dragKept && reshaping && dragBase ? (() => {
     const before = new Set(dragBase.traces)
     return project.traces.filter((t) => !before.has(t) && drawn(t.layer))
   })() : []
+  const pushedVias = dragKept && reshaping && dragBase && dragBase.vias !== project.vias ? (() => {
+    const before = new Set(dragBase.vias)
+    return project.vias.filter((v) => !before.has(v))
+  })() : []
   const movingDrawing = (px: number): ReactNode => {
-    if (reshapedTraces.length)
+    if (reshapedTraces.length || pushedVias.length)
       return (
         <g>
           {reshapedTraces.map((tr) => (
             <path key={tr.id} d={traceD(tr)} fill="none" stroke={lookOf(tr.layer).track} strokeWidth={tr.width} strokeLinecap="round" strokeLinejoin="round" />
           ))}
+          {viaPaths(
+            pushedVias.flatMap((v) => {
+              const look = viaLook(v)
+              return look ? [{ opacity: 1, via: v, ...look, lit: false }] : []
+            }),
+            px,
+          )}
         </g>
       )
     if (!movedParts?.size) return null
@@ -1853,6 +2194,9 @@ export function PcbEditor() {
 
               {/* The outlines of the zones, and the corners of the selected ones */}
               {tool !== "route" && keepDrawing(drawings.current, "zones", [project, selected, step, layer], () => <ZoneOutlines project={project} selected={selected} px={step} active={layer} />)}
+              {/* While routing, the keepouts: drawn again only when the zones or the parts change, not as the route pushes copper */}
+              {tool === "route" &&
+                keepDrawing(drawings.current, "keepouts", [project.zones, project.components, step, layer], () => <ZoneOutlines project={project} selected={NONE} px={step} active={layer} keepoutsOnly />)}
               {(tool === "zone" || tool === "keepout" || tool === "placement") && (
                 <ZonePreview
                   points={mode.kind === "zone" ? mode.points : []}
@@ -1924,15 +2268,53 @@ export function PcbEditor() {
                       {mode.arc.mid && <circle cx={mode.arc.mid.x} cy={mode.arc.mid.y} r={2.5 * px} fill="#fff" />}
                     </>
                   ) : (
-                    <polyline
-                      points={[...mode.points, ...routePreview(mode, cursor).slice(1)].map((p) => `${p.x},${p.y}`).join(" ")}
-                      fill="none"
-                      stroke={copperColor(mode.layer)}
-                      strokeOpacity={0.85}
-                      strokeWidth={routeWidth}
-                      strokeLinecap="round"
-                      strokeLinejoin="round"
-                    />
+                    <>
+                      <polyline
+                        points={[...mode.points, ...(head ? head.path : routePreview(mode, cursor)).slice(1)].map((p) => `${p.x},${p.y}`).join(" ")}
+                        fill="none"
+                        stroke={copperColor(mode.layer)}
+                        strokeOpacity={0.85}
+                        strokeWidth={routeWidth}
+                        strokeLinecap="round"
+                        strokeLinejoin="round"
+                      />
+                      {/* Where the piece stopped short of the pointer: what is in the way could not be pushed (or gone round) further. */}
+                      {head && !head.reached && (
+                        <line
+                          x1={head.path[head.path.length - 1].x}
+                          y1={head.path[head.path.length - 1].y}
+                          x2={cursor.x}
+                          y2={cursor.y}
+                          stroke={PCB.danger}
+                          strokeOpacity={0.8}
+                          strokeWidth={px}
+                          strokeDasharray={`${4 * px} ${3 * px}`}
+                        />
+                      )}
+                      {/* Ignoring what is in the way, what the piece comes too near. */}
+                      {head?.clashes.map((c) =>
+                        c.core.length === 1 ? (
+                          <circle key={c.key} cx={c.core[0].x} cy={c.core[0].y} r={c.r} fill={PCB.warn} fillOpacity={0.55} stroke={PCB.warn} strokeWidth={px} />
+                        ) : (
+                          <polygon
+                            key={c.key}
+                            points={c.core.map((p) => `${p.x},${p.y}`).join(" ")}
+                            fill={c.core.length > 2 ? PCB.warn : "none"}
+                            fillOpacity={0.55}
+                            stroke={PCB.warn}
+                            strokeOpacity={0.55}
+                            strokeWidth={2 * c.r + px}
+                            strokeLinejoin="round"
+                            strokeLinecap="round"
+                          />
+                        ),
+                      )}
+                      {/* ...and the keepouts it goes into (a part's own among them, X30). */}
+                      {head?.keepouts?.map((id) => {
+                        const z = withPartZones(project).zones.find((x) => x.id === id)
+                        return z?.outline ? <path key={`ko${id}`} d={pathsSvgPath(z.outline)} fill={PCB.warn} fillOpacity={0.3} fillRule="evenodd" stroke={PCB.warn} strokeWidth={2 * px} /> : null
+                      })}
+                    </>
                   )}
                   <circle cx={cursor.x} cy={cursor.y} r={routeWidth / 2 + 1.5 * px} fill="none" stroke="#fff" strokeWidth={px} />
                 </>
@@ -1994,13 +2376,15 @@ export function PcbEditor() {
             ["A", mode.arc ? "straight track" : "arc track"],
             ["W", `width ${formatLength(routeWidth, unit, true)}`],
             ["/", "flip bend"],
+            ["⇧R", ROUTE_MODE_LABEL[routeMode].toLowerCase()],
             ["Esc", "finish"],
+            ...(note ? [["Note", note] as [string, string]] : []),
           ]}
         />
       ) : tool === "route" ? (
-        <CanvasHint dark items={[["Click", "a pad to start routing"], ["L", "next layer (Shift: previous)"]]} />
-      ) : (mode.kind === "segmentDrag" || mode.kind === "vertexDrag") && mode.moved ? (
-        <CanvasHint dark items={[["Alt", "off the grid"], ["Esc", "cancel"]]} />
+        <CanvasHint dark items={[["Click", "a pad to start routing"], ["L", "next layer (Shift: previous)"], ["⇧R", ROUTE_MODE_LABEL[routeMode].toLowerCase()]]} />
+      ) : (mode.kind === "segmentDrag" || mode.kind === "vertexDrag" || mode.kind === "drag") && mode.moved && (mode.kind !== "drag" || viasAlone(mode)) ? (
+        <CanvasHint dark items={[["Alt", "off the grid"], ["⇧R", ROUTE_MODE_LABEL[routeMode].toLowerCase()], ["Esc", "cancel"]]} />
       ) : note ? (
         <CanvasHint dark items={[[isDrawTool(tool) ? "Not drawn" : "Note", note]]} />
       ) : info ? (

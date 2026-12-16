@@ -30,9 +30,10 @@ export function OtherZoneFills({ fills, silk, shown, opacityOf }: { fills: Other
  * The outlines of the zones with a polygon (a dashed line on the layer's colour, a rule area tinted and hatched; a teardrop's only when it is
  * selected), and the corners and edge middles of the selected ones. The copper of the pours is drawn with the layers, where it belongs.
  */
-export function ZoneOutlines({ project, selected, px, active }: { project: Project; selected: Set<string>; px: number; active: CopperLayer }) {
-  // The zones inside parts are drawn where their parts are (X30); they are the part's, so they are never selected on their own.
-  const zones = withPartZones(project).zones.filter((z) => z.outline)
+export function ZoneOutlines({ project, selected, px, active, keepoutsOnly = false }: { project: Project; selected: Set<string>; px: number; active: CopperLayer; keepoutsOnly?: boolean }) {
+  // The zones inside parts are drawn where their parts are (X30); they are the part's, so they are never selected on their own. While routing,
+  // only the keepouts that keep tracks or vias out: what the route has to go round.
+  const zones = withPartZones(project).zones.filter((z) => z.outline && (!keepoutsOnly || (z.keepout && !z.placement && (z.keepout.tracks || z.keepout.vias))))
   if (!zones.length) return null
   return (
     <g>

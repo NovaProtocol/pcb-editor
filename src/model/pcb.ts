@@ -1894,7 +1894,7 @@ export function edgeDistance(b: BoardDef, p: Vec2): number {
  * How close an item's copper comes to the board edge. The inner distance to a convex
  * outline is concave, so over a segment or a rectangle it is smallest at a vertex.
  */
-function itemEdgeDistance(b: BoardDef, it: CopperItem, limit = Infinity): number {
+export function itemEdgeDistance(b: BoardDef, it: CopperItem, limit = Infinity): number {
   const g = outlineGeometry(b)
   if (g) {
     // A board with an outline of its own: the copper's centre lines against every edge, so concave corners, arcs and cutouts count.

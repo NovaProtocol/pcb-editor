@@ -35,6 +35,7 @@ import { CleanupButton } from "./CleanupButton"
 import { groundNetName, pourGroundEverywhere, removeWholeBoardPours, startSplitPlane, stitchNet } from "./copperActions"
 import { CopperLayerList } from "./CopperLayerList"
 import { AT_LEFT, AT_RIGHT } from "../ui/canvasInset"
+import { ROUTE_MODE_HINT, ROUTE_MODE_LABEL, ROUTE_MODES, type RouteMode } from "../model/shove/modes"
 
 const shell = "pointer-events-auto flex items-center gap-0.5 rounded-[10px] border border-line bg-surface/95 p-1 shadow-float backdrop-blur"
 
@@ -593,6 +594,7 @@ export function PcbToolbar() {
   const toggleShapeLayer = useUi((s) => s.toggleShapeLayer)
   const otherLayers = useUi((s) => s.settings.otherLayers)
   const pourLook = useUi((s) => s.settings.pours)
+  const routeMode = useUi((s) => s.settings.routeMode)
   const updateSettings = useUi((s) => s.updateSettings)
   const project = useProjectStore((s) => s.project)
   const drawingLayers = useMemo(() => (project ? usedShapeLayers(worldShapes(project), worldTexts(project).map((t) => t.layer)) : []), [project])
@@ -753,6 +755,19 @@ export function PcbToolbar() {
                   className={`${BAR_SELECT} text-[12.5px]`}
                 />
               )}
+            </label>
+          )}
+          {tool === "route" && !viewer && (
+            <label className="flex items-center gap-1 text-[12px] text-ink-2" title={`What a track drawn or dragged does to other copper in its way (⇧R cycles). ${ROUTE_MODE_HINT[routeMode]}`}>
+              Routing
+              <Select
+                fit
+                aria-label="Routing mode"
+                value={routeMode}
+                options={ROUTE_MODES.map((m) => ({ value: m, label: ROUTE_MODE_LABEL[m] }))}
+                onValueChange={(v) => updateSettings({ routeMode: v as RouteMode })}
+                className={`${BAR_SELECT} text-[12.5px]`}
+              />
             </label>
           )}
           <div ref={layersMenu} className="relative">

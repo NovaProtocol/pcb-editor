@@ -87,6 +87,7 @@ const SECTIONS: Section[] = [
       { does: "Next preferred width", keys: ["W"] },
       { does: "Arc", keys: ["A"] },
       { does: "Flip the bend", keys: ["/"] },
+      { does: "Push, walk around or ignore what is in the way", keys: ["⇧R"] },
       { does: "Undo the last corner", keys: ["⌫"] },
       { does: "Done", keys: ["Esc"] },
     ],

@@ -336,10 +336,10 @@ export function getLiveAnalysis(p: Project): PcbAnalysis {
   // While something is dragged on a big board the views are given the analysis the drag began with, its moved copper where it is now
   // (`followEdit`): analysing the whole board for every frame of the drag took 18 s a frame on a board of 1,566 parts. A small board is analysed
   // whole, so its checks follow the drag.
-  const base = useProjectStore.getState().transientBase
+  const { transientBase: base, transientFollows } = useProjectStore.getState()
   if (base !== null && base !== p) {
     const start = getLiveAnalysis(base)
-    if (start.items.length > DRAG_FOLLOW_ITEMS) return draggedAnalysis(p, base, start)
+    if (transientFollows || start.items.length > DRAG_FOLLOW_ITEMS) return draggedAnalysis(p, base, start)
   }
   // A big board's analysis is made off the page's thread whether or not it has pours to fill (below).
   const big = bigBoard(p) && fillWorker() !== null

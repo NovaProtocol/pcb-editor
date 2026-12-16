@@ -65,6 +65,11 @@ interface ProjectState {
   future: HistoryStep[]
   /** Snapshot taken when a drag/transient edit began. */
   transientBase: Project | null
+  /**
+   * The views take the analysis the transient edit began with, its changed copper where it is now (`followEdit`), however small the board: a
+   * route being drawn, whose checks are of the board as it began until it is finished (its pours are not filled again until then either).
+   */
+  transientFollows: boolean
   save: SaveStatus
   /** Whether storage can be reached (`ProjectStorage.watchConnection`): editing waits while it can't (`editingPaused`). */
   online: boolean
@@ -100,7 +105,8 @@ interface ProjectState {
   patch: (fn: (p: Project) => Project) => void
   /** Take down the strip saying the last edits were refused. */
   dismissSaveNotice: () => void
-  beginTransient: () => void
+  /** `follows`: see `transientFollows`. */
+  beginTransient: (follows?: boolean) => void
   /** Replace the document during a drag without creating history entries. */
   setTransient: (fn: (base: Project) => Project) => void
   endTransient: (finalize?: (p: Project) => Project) => void
@@ -347,6 +353,7 @@ export const useProjectStore = create<ProjectState>((set, get) => {
     past: [],
     future: [],
     transientBase: null,
+    transientFollows: false,
     save: { state: "saved" },
     online: true,
     role: "owner",
@@ -444,11 +451,11 @@ export const useProjectStore = create<ProjectState>((set, get) => {
 
     dismissSaveNotice: () => sync?.dismiss(),
 
-    beginTransient: () => {
+    beginTransient: (follows = false) => {
       const { project, role } = get()
       if (!project) return
       viewerPress = role === "viewer" || editingPaused(get())
-      if (!viewerPress) set({ transientBase: project })
+      if (!viewerPress) set({ transientBase: project, transientFollows: follows })
     },
     setTransient: (fn) => {
       const base = get().transientBase

@@ -1,5 +1,6 @@
 import { REASONING_EFFORTS, REPLACED_MODELS, type ReasoningEffort } from "@cherryblossom/ai-models"
 import type { LengthUnit } from "../model/rules"
+import { ROUTE_MODES, type RouteMode } from "../model/shove/modes"
 
 function read<T>(key: string): T | null {
   try {
@@ -72,6 +73,8 @@ export interface Settings {
   pours: PourLook
   /** The PCB view's snap grid in millimetres (0.25; 0.127 is 5 mil). */
   pcbGrid: number
+  /** What a track drawn or dragged by hand does to other nets' copper in its way: pushes it aside, walks round it, or ignores it (⇧R). */
+  routeMode: RouteMode
   /** The format the Export dialog opens on: the last one exported. */
   exportFormat: ExportFormat
   exportModels: ExportModelSettings
@@ -105,6 +108,7 @@ export const DEFAULT_SETTINGS: Settings = {
   otherLayers: "show",
   pours: "filled",
   pcbGrid: 0.25,
+  routeMode: "push",
   exportFormat: "fabrication",
   exportModels: { kicad: true, kicadLibrary: false, altium: true },
 }
@@ -129,6 +133,7 @@ export function loadSettings(): Settings {
     otherLayers: oneOf(stored?.otherLayers, OTHER_LAYERS, DEFAULT_SETTINGS.otherLayers),
     pours: oneOf(stored?.pours, POUR_LOOKS, DEFAULT_SETTINGS.pours),
     pcbGrid: typeof stored?.pcbGrid === "number" && stored.pcbGrid >= 0.01 && stored.pcbGrid <= 10 ? stored.pcbGrid : DEFAULT_SETTINGS.pcbGrid,
+    routeMode: oneOf(stored?.routeMode, ROUTE_MODES, DEFAULT_SETTINGS.routeMode),
     exportFormat: oneOf(stored?.exportFormat, EXPORT_FORMATS, DEFAULT_SETTINGS.exportFormat),
     exportModels: exportModelsOf(stored?.exportModels),
   }

@@ -32,6 +32,7 @@ import { selectionIds, uiApi, type LayerVisibility, type PcbTool, type SchTool, 
 import { boardTeardropsOn } from "../model/teardrops"
 import { applyLayerTemplateAction, groundNetName, pourGroundEverywhere, pourNetOnLayer, removeWholeBoardPours, startSplitPlane, stitchNet, switchTeardrops } from "./copperActions"
 import { PROJECT_SETTINGS } from "./projectSettingsIndex"
+import { ROUTE_MODE_LABEL, ROUTE_MODES } from "../model/shove/modes"
 
 // The command palette's commands (`CommandPalette.tsx`): every action of the editor that a key, a toolbar or a menu does, by name, each calling the
 // code its key or button calls. Made from the state when the palette opens: the board's layers, what is selected, the view shown.
@@ -213,6 +214,11 @@ export function buildCommands(ctx: CommandContext): Command[] {
   // ---------- the snap grid ----------
   for (const g of gridChoices(ui.settings.units)) {
     out.push({ id: `pcb-grid-${g}`, label: `Snap grid ${gridLabel(g)}`, group: "Grid", keywords: ["grid", "snap", "spacing", "pitch"], checked: sameGrid(g, ui.settings.pcbGrid), when: onPcb, run: () => setPcbGrid(g) })
+  }
+
+  // ---------- how a track drawn or dragged meets other copper ----------
+  for (const m of ROUTE_MODES) {
+    out.push({ id: `pcb-route-${m}`, label: `Routing: ${ROUTE_MODE_LABEL[m]}`, group: "Routing", shortcut: "⇧R", keywords: ["push and shove", "shove", "walkaround", "walk around", "hug", "interactive router", "conflict", "drc"], checked: ui.settings.routeMode === m, when: editingPcb, run: () => uiApi().updateSettings({ routeMode: m }) })
   }
 
   // ---------- the whole board ----------

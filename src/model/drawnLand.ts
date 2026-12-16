@@ -196,7 +196,7 @@ export function drawnLand(input: DrawnLandInput, partName: string): { land: Foot
     else pads.push(pad)
   })
   if (problems.length) return { problem: `${problems.slice(0, 6).join("; ")}${problems.length > 6 ? `; and ${problems.length - 6} more` : ""}` }
-  if (!pads.some((p) => p.pin)) return { problem: "land has no numbered pad, so no pin could sit on it" }
+  if (!pads.some((p) => p.pin) && !pads.every((p) => p.plated === false)) return { problem: "land has no numbered pad, so no pin could sit on it" }
   const short = shorted(pads)
   if (short) {
     const [a, b] = short

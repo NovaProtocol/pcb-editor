@@ -1,7 +1,9 @@
 import { withoutCopperOf } from "./boardCopper"
+import { getFootprint, isValidFootprint } from "./footprints"
 import { isPhysical, unitGroup } from "./instances"
+import { lcscNumberOf } from "./lcscMatch"
 import { findPart } from "./library"
-import type { ComponentInstance, PartFlags, Project } from "./types"
+import type { ComponentInstance, PartDef, PartFlags, Project } from "./types"
 
 // What a footprint's KiCad attributes do in the editor (`ComponentInstance.flags`). A part with no
 // flags, which is every part drawn here, is in the BOM and the position file and has no net ties.
@@ -12,6 +14,36 @@ import type { ComponentInstance, PartFlags, Project } from "./types"
  */
 export function onBoard(c: Pick<ComponentInstance, "partId" | "flags">): boolean {
   return !c.flags?.notOnBoard && isPhysical(findPart(c.partId))
+}
+
+/**
+ * A part that is bare holes alone: no pins, and every pad of its land unplated (a mounting hole at a place and size of the
+ * user's own). Nobody buys or places one, so it starts out of the BOM and the position file (`startFlags`).
+ */
+export function isHolesOnly(part: Pick<PartDef, "pins" | "footprints"> | undefined): boolean {
+  const name = part?.footprints[0]
+  if (!part || part.pins.length || !name || !isValidFootprint(name)) return false
+  const pads = getFootprint(name).pads
+  return pads.length > 0 && pads.every((p) => p.plated === false)
+}
+
+/** A test point: a pad to probe a net, numbered TP or named so. */
+export function isTestPoint(part: Pick<PartDef, "refPrefix" | "name"> | undefined): boolean {
+  return !!part && (part.refPrefix === "TP" || /test.?point/i.test(part.name))
+}
+
+/** Whether a part with these properties is ordered by a part number: an MPN or an LCSC number. */
+const hasPartNumber = (part: Pick<PartDef, "mpn">, props: Record<string, string>) => !!(props.mpn ?? part.mpn)?.trim() || lcscNumberOf({ props }) !== null
+
+/**
+ * The flags a new part starts with, from its part and the properties it is placed with. A bare test point pad or bare
+ * holes is copper and drilling on the board, nothing to buy or place, so it starts out of the BOM and the position file,
+ * as KiCad's own test point and mounting hole footprints do. A test point with a part number (a test loop, a clip) is
+ * bought and placed like any part, and stays in. The user can change either.
+ */
+export function startFlags(part: PartDef, props: Record<string, string> = part.defaultProps): PartFlags | undefined {
+  const notBought = isHolesOnly(part) || (isTestPoint(part) && !hasPartNumber(part, props))
+  return notBought ? { excludeFromBom: true, excludeFromPos: true } : undefined
 }
 
 /**

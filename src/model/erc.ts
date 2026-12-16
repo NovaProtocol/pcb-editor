@@ -4,6 +4,7 @@ import { parseValue } from "../lib/values"
 import { pinKey, type SchematicConnectivity } from "./connectivity"
 import { findPart } from "./library"
 import { AUTO_NET_NAME } from "./merges"
+import { isTestPoint } from "./partFlags"
 import { isSchematicPart, powerNetName, schematicPins, unitOwners, type WorldPin } from "./instances"
 import { ROOT_SHEET, refusedSheetSymbols, sheetSymbolName, sheetUses, useAt } from "./sheets"
 import { unitCount, unitLetters } from "./symbolDrawing"
@@ -185,7 +186,6 @@ function ledElements(c: ComponentInstance, part: PartDef, spec: CustomPartSpec |
  */
 type Role = "resistor" | "capacitor" | "through" | "transistor" | "nothing" | "public"
 
-const TEST_POINT = /test.?point/i
 const JUMPER = /jumper|solder.?bridge|solder.?jumper/i
 const COMMON_PIN = /^(C|COM|COMMON)$/
 
@@ -208,7 +208,7 @@ function farPins(part: PartDef, pin: string, role: Role): PartDef["pins"] | null
 
 function roleOf(c: ComponentInstance, part: PartDef, spec: CustomPartSpec | undefined): Role {
   const symbol = spec?.symbol
-  if (part.refPrefix === "TP" || TEST_POINT.test(part.name)) return "nothing"
+  if (isTestPoint(part)) return "nothing"
   if (
     part.pins.length === 2 &&
     (part.category === "Connectors" || part.category === "Passives") &&
@@ -430,7 +430,7 @@ export function runErc(project: Project, conn: SchematicConnectivity): ErcFindin
     // A connector or test point exposes nets, so two of its contacts on one net is ordinary;
     // so is a part whose two pins are both declared supply or ground pads (a shield, say), and
     // one with a pin declared unused, which is a one-pin part.
-    if (part.category === "Connectors" || part.refPrefix === "TP" || /test.?point/i.test(part.name)) continue
+    if (part.category === "Connectors" || isTestPoint(part)) continue
     const [a, b] = part.pins
     if (a.kind === b.kind && (a.kind === "power" || a.kind === "ground")) continue
     if (a.kind === "nc" || b.kind === "nc") continue

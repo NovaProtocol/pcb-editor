@@ -1,6 +1,7 @@
 import { fromKicad } from "./checkRules"
 import { buildCustomPart, customPartProblems, registerProjectParts } from "./customParts"
 import { findPart } from "./library"
+import { isHolesOnly } from "./partFlags"
 import type { ComponentInstance, CustomPartSpec, Project } from "./types"
 
 // What the Checks panel and run_checks say about a project's own parts: which ones were built from
@@ -33,8 +34,12 @@ export interface PartFinding {
  * when it was built or placed).
  */
 export const needsCheck = (spec: CustomPartSpec) =>
+  !isBareHoles(spec) &&
   (!spec.source || spec.source.pins === "memory" || (spec.source.pins === "database" && spec.source.check?.verdict === "pending")) &&
   (!spec.source?.check || spec.source.check.verdict === "pending")
+
+/** Bare holes alone (mounting holes at the user's own places and sizes): no pins and no copper, so nothing a supplier could confirm. */
+const isBareHoles = (spec: CustomPartSpec) => isHolesOnly({ pins: spec.pins, footprints: [spec.footprint] })
 
 const isPolarized = (spec: CustomPartSpec) => spec.pins.length === 2 && spec.pins.some((p) => /^(A|K|C|\+|-|ANODE|CATHODE)$/i.test(p.name.trim()))
 
@@ -100,7 +105,7 @@ export function partFindings(project: Project): PartFinding[] {
       add("error", `${label} doesn't match LCSC ${check.lcsc ?? "the supplier"}. ${check.findings.slice(0, 2).join(" ")}`)
     } else if (!src || src.pins === "memory") {
       const verified = check?.verdict === "agrees" || check?.verdict === "renamed"
-      if (!verified) {
+      if (!verified && !isBareHoles(spec)) {
         const why =
           check?.verdict === "no_record"
             ? // "No supplier record for X." is the plain case; a sentence saying records exist (none names pins) is kept.

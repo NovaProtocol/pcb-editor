@@ -24,6 +24,7 @@ import { labelBox } from "./labels"
 import { rekeyAutoNets } from "./rekeyNets"
 import { cutAtTs, kicadRulesShown, settleKicadSheet } from "./kicadJoin"
 import { findPart, getPart } from "./library"
+import { startFlags } from "./partFlags"
 import { dirVector, pinStubPoint, schematicBounds, schematicPins, type WorldPin } from "./instances"
 import { SCH_GRID } from "./symbols"
 import { symbolOf } from "./symbolDrawing"
@@ -97,16 +98,20 @@ export interface AddComponentOptions {
   id?: string
 }
 
+/** A new part. A bare test point or a mounting hole starts out of the BOM and the position file (`startFlags`), however it is added. */
 export function makeComponent(project: Project, partId: string, opts: AddComponentOptions = {}): ComponentInstance {
   const part = getPart(partId)
+  const props = { ...part.defaultProps, ...opts.props }
+  const flags = startFlags(part, props)
   return {
     id: opts.id ?? uid("c"),
     partId,
     ref: opts.ref ?? nextRef(project, part.refPrefix),
-    props: { ...part.defaultProps, ...opts.props },
+    props,
     footprint: opts.footprint ?? part.footprints[0] ?? "",
     sch: { x: 0, y: 0, rot: 0, ...opts.sch },
     pcb: { x: 0, y: 0, rot: 0, side: "top", placed: false, ...opts.pcb },
+    ...(flags && { flags }),
   }
 }
 

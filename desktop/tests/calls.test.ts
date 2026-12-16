@@ -63,6 +63,12 @@ describe("the tools an assistant gets", () => {
     expect(tools.get("move_via")!.inputSchema.required).toEqual(["project_id", "id"])
   })
 
+  test("lists pcb_draw as one that can delete, and look with a sheet", () => {
+    const tools = new Map(MCP_TOOLS.map((t) => [t.name, t]))
+    expect(tools.get("pcb_draw")!.annotations).toMatchObject({ readOnlyHint: false, destructiveHint: true })
+    expect(tools.get("look")!.inputSchema.properties!.sheet).toBeDefined()
+  })
+
   test("builds a board on a project in the folder, saving each edit to its file", async () => {
     expect(textOf(await call("list_projects"))).toMatch(/no projects yet/)
     const created = textOf(await call("create_project", { name: "LED board", description: "A resistor and an LED" }))

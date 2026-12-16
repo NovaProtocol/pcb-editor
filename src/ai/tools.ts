@@ -28,7 +28,7 @@ import { padDieTimes, tuningPatterns } from "../model/netLengths"
 import { stageGaps } from "../model/powerStage"
 import { projectPartDefs } from "../model/customParts"
 import { findPart } from "../model/library"
-import { flagWords, onBoard, setFlags } from "../model/partFlags"
+import { flagWords, isHolesOnly, isTestPoint, onBoard, setFlags } from "../model/partFlags"
 import { activeVariant, variantNames, variantWords } from "../model/variants"
 import { unconnectedPinSeverity } from "../model/checkRules"
 import { partFindings } from "../model/partChecks"
@@ -82,6 +82,7 @@ import { splitIgnored } from "../model/erc"
 import { looseIslands, takenCount, withoutTaken, wiringAt, type Taken } from "../model/unwire"
 import { lookTool } from "./lookTool"
 import { readDatasheetTool } from "./datasheetTool"
+import { pcbDrawTool } from "./boardDrawTool"
 import { WEB_TOOLS, webToolLabel } from "./webTools"
 import { createPartTool, findPartTool, getPartDataTool, verifyPartsTool } from "./partTools"
 import { designDrawings, drawingsMore, drawingToolLabel, drawingToolSpecs } from "./drawingTools"
@@ -911,7 +912,9 @@ const addComponentTool: ToolSpec = {
     if (units < 2 && style < 2 && !mirror) {
       return ok(
         next,
-        `Added ${component.ref} (${part.name}) at (${x}, ${y}). Pins: ${pinList(part.pins)}${note}`,
+        isHolesOnly(part)
+          ? `Added ${component.ref} (${part.name}) at (${x}, ${y}): bare holes with no pins, out of the BOM and the position file. Put it on the board with place_parts (x, y its centre) and lock: true.${note}`
+          : `Added ${component.ref} (${part.name}) at (${x}, ${y}). Pins: ${pinList(part.pins)}${isTestPoint(part) && component.flags?.excludeFromBom ? ". A test point: out of the BOM and the position file (in_bom and in_pos_files put it back)" : ""}${note}`,
         `Added ${component.ref} (${describePart(component)})`,
       )
     }
@@ -2648,6 +2651,7 @@ const SPECS: ToolSpec[] = [
   setBoardTool,
   setRulesTool,
   ...pcbToolSpecs,
+  pcbDrawTool,
   ...VERSION_TOOLS,
 ]
 
@@ -3107,6 +3111,8 @@ export function toolActivityLabel(name: string, input: unknown): string {
       return "Reading the version history"
     case "restore_version":
       return "Restoring a version"
+    case "pcb_draw":
+      return i.list === true ? "Reading the board's drawings" : i.remove === true ? "Removing board drawings" : i.ids ? "Changing board drawings" : "Drawing on the board"
     case "undo":
       return typeof i.steps === "number" && i.steps > 1 ? `Undoing ${i.steps} changes` : "Undoing the last change"
     default:

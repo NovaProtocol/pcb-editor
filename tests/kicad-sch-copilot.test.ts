@@ -228,6 +228,13 @@ const EDIT_NET_LIST_GROWTH = 340
 const HAND_COPPER_GROWTH = 70132 - 68277
 /** read_guide, Sakura's topic guides (`topicGuides.ts`), each named with what it covers: the prompt lost more than this when they left it. */
 const TOPIC_GUIDES_GROWTH = 71960 - 70539
+/**
+ * What assistants over MCP reported missing with send_feedback (to December 2026), in bytes: `pcb_draw` (lines, arcs, circles,
+ * rectangles and polygons on the board's silkscreen, fab and user layers: polarity marks a land lost), look's `sheet` (any sheet of a
+ * design with sheets, where over MCP it drew only the root) and create_part's land of bare holes (mounting holes at the user's own
+ * places and sizes). The budget below was raised by exactly this.
+ */
+const MCP_GAPS_GROWTH = 74649 - 71960
 
 const text = (blocks: ReturnType<typeof systemMessageFor>["content"]) => (typeof blocks === "string" ? [blocks] : blocks.map((b) => b.text))
 
@@ -270,6 +277,6 @@ describe("Sakura's system prompt", () => {
 
   it("keeps the growth of the tool descriptions and schemas small", () => {
     const size = Buffer.byteLength(JSON.stringify(TOOL_DEFINITIONS))
-    expect(size - TOOLS_ON_MAIN - BOARD_LANES_GROWTH - SHEET_TOOLS_GROWTH - PLACEMENT_GROWTH - DRAWN_LAND_GROWTH - HAND_TOOLS_GROWTH - SCHEMATIC_DRAWING_GROWTH - DESIGN_PARTS_GROWTH - CLEARANCE_RULES_GROWTH - VERSION_TOOLS_GROWTH - POWER_ROUTING_GROWTH - PAGE_GROWTH - ROUTING_SEARCH_GROWTH - AGENT_FRICTION_GROWTH - DESIGNATOR_GROWTH - MCP_FEEDBACK_GROWTH - LOCK_GROWTH - USAGE_DATA_GROWTH - FAB_PROFILE_GROWTH - AGENT_LISTS_GROWTH - FIT_PAGE_GROWTH - EDIT_NET_LIST_GROWTH - HAND_COPPER_GROWTH - TOPIC_GUIDES_GROWTH).toBeLessThan(2100)
+    expect(size - TOOLS_ON_MAIN - BOARD_LANES_GROWTH - SHEET_TOOLS_GROWTH - PLACEMENT_GROWTH - DRAWN_LAND_GROWTH - HAND_TOOLS_GROWTH - SCHEMATIC_DRAWING_GROWTH - DESIGN_PARTS_GROWTH - CLEARANCE_RULES_GROWTH - VERSION_TOOLS_GROWTH - POWER_ROUTING_GROWTH - PAGE_GROWTH - ROUTING_SEARCH_GROWTH - AGENT_FRICTION_GROWTH - DESIGNATOR_GROWTH - MCP_FEEDBACK_GROWTH - LOCK_GROWTH - USAGE_DATA_GROWTH - FAB_PROFILE_GROWTH - AGENT_LISTS_GROWTH - FIT_PAGE_GROWTH - EDIT_NET_LIST_GROWTH - HAND_COPPER_GROWTH - TOPIC_GUIDES_GROWTH - MCP_GAPS_GROWTH).toBeLessThan(2100)
   })
 })

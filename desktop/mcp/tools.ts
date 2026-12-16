@@ -43,7 +43,7 @@ export const READ_ONLY_TOOLS = new Set(["get_design", "get_wiring", "search_part
 export const PROJECTLESS_TOOLS = new Set(["search_parts"])
 
 /** Tools that can delete what someone drew. */
-const DESTRUCTIVE_TOOLS = new Set(["remove_component", "remove_wiring", "clear_routing", "edit_sheet", "edit_block", "edit_drawings", "pcb_text"])
+const DESTRUCTIVE_TOOLS = new Set(["remove_component", "remove_wiring", "clear_routing", "edit_sheet", "edit_block", "edit_drawings", "pcb_text", "pcb_draw"])
 
 /** A sentence added to a Sakura tool's description where a call here works differently. */
 const NOTES: Record<string, string> = {

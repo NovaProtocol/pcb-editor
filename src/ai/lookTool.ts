@@ -1,6 +1,5 @@
-import { isHierarchical, sheetUses, useAt } from "../model/sheets"
+import { hasUse, isHierarchical, sheetUses, sheetView, useAt, useOf } from "../model/sheets"
 import { resolvedComponents } from "../model/ruleAreas"
-import { shownProject } from "../store/sheetScope"
 import { pictureFiles, preloadImages } from "../store/imageFiles"
 import type { Project } from "../model/types"
 import { lookRenderer, type Board3dView, type LookImage, type LookRenderer } from "./vision/encode"
@@ -10,6 +9,7 @@ import { describePcb, describeSchematic, measurePcb, measureSchematic, pcbProble
 import { DEFAULT_PCB_EXTRAS, PCB_EXTRAS, pcbSvg, type PcbExtra, type PcbSide } from "./vision/pcbSvg"
 import { schematicSvg } from "./vision/schematicSvg"
 import { fail, ok, type ToolContext, type ToolInput, type ToolSpec } from "./toolKit"
+import { resolveSheet, sheetList } from "./sheetTools"
 import { onBoard } from "../model/partFlags"
 import { isPhysical } from "../model/instances"
 import { findPart } from "../model/library"
@@ -134,9 +134,33 @@ function modelLines(project: Project, refs: string[] | undefined, numbersOnly: b
   return lines
 }
 
+/**
+ * The use of a sheet a look at the schematic draws: the one asked for, else the one every part named in refs is on, else the one the
+ * editor shows (the root where none does, as over MCP). Assistants over MCP could see only the root sheet of a design with sheets:
+ * three asked for a way to look at the others, and one measured its sub-sheets out of a KiCad export instead (December 2026).
+ */
+function lookedSheet(whole: Project, input: ToolInput, ctx: ToolContext): string | { error: string } {
+  const asked = typeof input.sheet === "string" ? input.sheet.trim() : ""
+  if (asked) {
+    const found = resolveSheet(whole, asked)
+    if ("error" in found) return isHierarchical(whole) ? found : { error: `This project has one sheet, so there is no sheet called ${asked}.` }
+    return found.use.path
+  }
+  const refs = refList(input.refs)
+  const on = new Set(refs?.length ? whole.components.filter((c) => refs.includes(c.ref)).map(useOf) : [])
+  if (on.size === 1) {
+    const [path] = on
+    if (hasUse(whole, path)) return path
+  }
+  const shown = ctx.sheet?.shown() ?? ""
+  return hasUse(whole, shown) ? shown : ""
+}
+
 async function lookFlat(whole: Project, target: "schematic" | "pcb", input: ToolInput, ctx: ToolContext): Promise<Looked> {
-  // A design with sheets: the schematic is the sheet the editor shows (the picture says which); the PCB is the whole board.
-  const project = target === "schematic" && isHierarchical(whole) ? shownProject(whole) : whole
+  // A design with sheets: the schematic is one sheet (the picture says which); the PCB is the whole board.
+  const path = target === "schematic" ? lookedSheet(whole, input, ctx) : ""
+  if (typeof path !== "string") throw new Error(path.error)
+  const project = target === "schematic" && isHierarchical(whole) ? sheetView(whole, path) : whole
   const framed = frame(project, target, frameRequest(input), ctx.selection?.() ?? [])
   const size = fitSize((framed.box.maxX - framed.box.minX) / (framed.box.maxY - framed.box.minY), input.detail === "high" ? "high" : "normal")
   const box = matchAspect(framed.box, size.width / size.height)
@@ -165,7 +189,7 @@ async function lookFlat(whole: Project, target: "schematic" | "pcb", input: Tool
     problems = pcbProblems(m)
   }
   const { image, note } = await makeImage((r) => r.svg(svg, size, MAX_IMAGE_BYTES), ctx)
-  const lines = [header(framed.what, target === "schematic" ? "The schematic" : "The PCB", image, ctx), ...(target === "schematic" && project !== whole ? [`This is the sheet ${useAt(whole, project.scope ?? "").human} of ${sheetUses(whole).length}; the editor shows it, and get_design lists the others.`] : []), ...numbers, key]
+  const lines = [header(framed.what, target === "schematic" ? "The schematic" : "The PCB", image, ctx), ...(target === "schematic" && project !== whole ? [`This is the sheet ${useAt(whole, path).human} of ${sheetUses(whole).length} (${sheetList(whole)}); pass sheet to look at another.`] : []), ...numbers, key]
   if (framed.problem) lines.push(framed.problem)
   if (note) lines.push(note)
   return { text: lines.join("\n"), image, problems, target, what: framed.what }
@@ -200,6 +224,7 @@ export const lookTool: ToolSpec<Prepared> = {
         description: "Zoom to a rectangle by its lower-left corner and size: schematic units (y up) or PCB millimetres",
       },
       detail: { type: "string", enum: ["normal", "high"], description: "high is a larger picture (about 1.6 times the tokens) for a crowded view; default normal" },
+      sheet: { type: "string", description: "Schematic of a design with sheets: which sheet, e.g. Power or /Power/ (default: the one refs are on, else the sheet shown)" },
     },
     required: ["target"],
   },
@@ -207,6 +232,9 @@ export const lookTool: ToolSpec<Prepared> = {
     const budget = ctx.looks
     if (!budget) return { error: "Pictures are not available here." }
     if (budget.used >= budget.max) return { error: limitMessage(budget.max) }
+    // A sheet that isn't there costs no picture.
+    const sheet = input.target === "schematic" ? lookedSheet(project, input, ctx) : ""
+    if (typeof sheet !== "string") return sheet
     budget.used++
     try {
       const target = input.target as Target

@@ -358,7 +358,7 @@ const LAND_SCHEMA: JsonSchema = {
           d: mmField("A circle's diameter"),
           drill: mmField("Hole diameter (a slot's width): through-hole"),
           slot_length: mmField("Slot length, along the pad's longer side"),
-          plated: { type: "boolean", description: "false: a bare mounting hole, no number" },
+          plated: { type: "boolean", description: "false: a bare (NPTH) hole, no number. A land of these alone, with no pins, is a mounting-hole part to place where each hole goes" },
           rotation: mmField("Degrees counter-clockwise"),
           corner_ratio: mmField("roundrect, to 0.5; default 0.25"),
           paste: { type: "boolean", description: "false: no paste" },
@@ -620,6 +620,11 @@ From memory (no supplier record):
       if (!got.part) return { kind: "refused", text: `No supplier record for ${lcsc}. Find the LCSC number with find_part.` }
       return { kind: "supplier", part: got.part, via: "lcsc" }
     }
+    // Mounting holes drawn hole by hole are no supplier's part: a lookup by their name could only find another part.
+    const landPadsIn = (input.land as { pads?: unknown } | undefined)?.pads
+    if (!drawnPinsOf(input) && Array.isArray(landPadsIn) && landPadsIn.length && landPadsIn.every((p) => (p as { plated?: unknown })?.plated === false)) {
+      return { kind: "memory", note: "bare holes, with nothing to look up" }
+    }
     const props = stringProps(input.props) ?? {}
     const name = (props.mpn || String(input.name ?? "")).trim()
     if (!name) return { kind: "memory", note: "no part number to look up" }
@@ -834,12 +839,15 @@ From memory (no supplier record):
       const note = prepared?.kind === "memory" ? prepared.note : "no supplier lookup was made"
       name ||= props.mpn?.trim() ?? ""
       if (!name) return fail(project, "name is required when lcsc isn't given: the part number, e.g. \"TPS63020\"")
-      if (!drawn || !footprintIn) {
+      // A land of bare holes alone (mounting holes at the user's own places and sizes) is a part with no pins: an assistant
+      // asked for four NPTH holes at given points was refused for want of a pin (December 2026).
+      const holesOnly = !drawn && !!given?.land.pads.length && given.land.pads.every((p) => p.plated === false)
+      if ((!drawn && !holesOnly) || !footprintIn) {
         return fail(project, `No supplier record to build ${name} from (${note}). Pass pins and footprint (or land, pad by pad) from the datasheet; the part will be marked unverified, so tell the user.`)
       }
       const named = footprintNameProblem(footprintIn)
       if (named) return fail(project, `Can't make ${name}: ${named}`)
-      pins = drawn.map((p) => ({ number: p.number, name: p.name, ...(p.kind && { kind: p.kind as CustomPartSpec["pins"][number]["kind"] }), ...(p.side && { side: p.side }) }))
+      pins = (drawn ?? []).map((p) => ({ number: p.number, name: p.name, ...(p.kind && { kind: p.kind as CustomPartSpec["pins"][number]["kind"] }), ...(p.side && { side: p.side }) }))
       footprint = footprintIn
       land = given?.land ?? null
       const pending = prepared?.kind === "memory" ? prepared.pending : undefined
@@ -852,13 +860,16 @@ From memory (no supplier record):
     }
     // A part made from the datasheet with no description is described by its name: 52 calls in a week were refused for want of one.
     description ||= name
-    if (given && land === given.land) notes.push(`Land from ${given.from}: ${describeLand(summarizeLand(landPads(land.pads)))}.`)
+    // Bare holes alone (mounting holes): no pinout to doubt, and pad counts that would say "0 pads".
+    const bareHoles = !pins.length && !!given && land === given.land && land.pads.every((p) => p.plated === false)
+    if (bareHoles) notes.push(`Land from ${given!.from}: ${land!.pads.length} bare hole(s), ${[...new Set(land!.pads.map((p) => `${p.holeDiameter} mm`))].join(", ")} across, no copper.`)
+    else if (given && land === given.land) notes.push(`Land from ${given.from}: ${describeLand(summarizeLand(landPads(land.pads)))}.`)
     if (!props.mpn && ["ICs", "Power", "Modules", "Transistors", "Diodes"].includes(category)) props.mpn = name
 
     const refPrefix =
       (typeof input.ref_prefix === "string" && input.ref_prefix.trim().toUpperCase()) ||
       (symbol && CUSTOM_SYMBOLS[symbol]?.ref) ||
-      DEFAULT_REF_PREFIX[category]
+      (bareHoles ? "H" : DEFAULT_REF_PREFIX[category])
     const draft: Omit<CustomPartSpec, "id"> = {
       name,
       description,
@@ -894,7 +905,7 @@ From memory (no supplier record):
     const withModel = (p: Project) => (model3d && !modelAssignment(p, spec.id, spec.footprint) ? setModel(p, spec.id, spec.footprint, model3d) : p)
     const footprints = land && !project.footprints?.some((f) => f.name === land!.name) ? [...(project.footprints ?? []), land] : project.footprints
     const origin = describeSource(spec)
-    const usage = `Pins: ${pinList(part.pins)}`
+    const usage = bareHoles ? "No pins: it is out of the BOM and the position file once added" : `Pins: ${pinList(part.pins)}`
     const tail = notes.length ? ` ${notes.join(" ")}` : ""
     const existing = project.parts?.find((s) => s.id === spec.id)
     // The same definition again, with another part to replace, is the switch to it: the part is kept and that one's components move over.
@@ -916,8 +927,9 @@ From memory (no supplier record):
       return ok(project, `${name} already exists in this project as part_id "${spec.id}" (${origin}). ${usage}.${tail}`, `${name} already exists`)
     }
     const recheck = source.check?.verdict === "pending" ? " A re-check is pending: call verify_parts when the supplier lookup is back, and tell the user it is unverified until then." : ""
-    const memory =
-      source.pins === "memory"
+    const memory = bareHoles
+      ? ""
+      : source.pins === "memory"
         ? ` Its pinout and footprint are UNVERIFIED (${source.note ?? "made from memory"}): tell the user to check them against the datasheet.${recheck}`
         : source.pins === "database" && recheck
           ? " Its comparison with the supplier is pending: call verify_parts when the supplier lookup is back."
@@ -958,7 +970,9 @@ From memory (no supplier record):
     }
     const after = replaces
       ? ` It replaces ${replaces}: ${olds.length} component(s) switched over, their wiring kept on each pin by number.${rewired}`
-      : ` Add it with add_component part_id "${spec.id}".`
+      : bareHoles
+        ? ` Add one per hole with add_component part_id "${spec.id}", then place_parts with x, y each hole's centre and lock: true.`
+        : ` Add it with add_component part_id "${spec.id}".`
     const topics = topicsOfDef({ name: spec.name, description: spec.description, pins: spec.pins as PartDef["pins"] }, `${spec.name} ${spec.description ?? ""} ${spec.props?.mpn ?? ""}`)
     const guides = topicHint(topics.map((topic) => ({ topic, refs: [spec.name] })), "for its support circuit and layout")
     return ok(

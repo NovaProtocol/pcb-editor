@@ -576,6 +576,28 @@ function copperMeetsFill(c: ShapeCopper, box: Box, polygon: FillPolygon, contain
   return grid.some(box, (id) => meets(edges[id]))
 }
 
+/**
+ * Whether a track's copper meets a fill its ends are outside of: an edge of the fill within its half width of its centre line. Each chord is asked a
+ * cell's length at a time, so a long diagonal track asks the cells it runs through, not every cell of its box: asked by its box, the 1,500 tracks of
+ * every length and angle under one pour of a 200 mm board took 62 ms of its 330 ms of checks, and take 18 ms this way.
+ */
+function trackMeetsFill(s: Extract<CopperItem, { kind: "segment" }>, polygon: FillPolygon): boolean {
+  const half = s.width / 2
+  const { grid, edges } = fillEdgeGrid(polygon)
+  for (const [a, b] of segmentChords(s)) {
+    const steps = Math.max(1, Math.ceil(dist(a, b) / NEAR_CELL))
+    for (let k = 0; k < steps; k++) {
+      const p = { x: a.x + ((b.x - a.x) * k) / steps, y: a.y + ((b.y - a.y) * k) / steps }
+      const q = { x: a.x + ((b.x - a.x) * (k + 1)) / steps, y: a.y + ((b.y - a.y) * (k + 1)) / steps }
+      const box = { minX: Math.min(p.x, q.x) - half, minY: Math.min(p.y, q.y) - half, maxX: Math.max(p.x, q.x) + half, maxY: Math.max(p.y, q.y) + half }
+      const meets = ([e, f]: FillEdge) =>
+        !(Math.max(e.x, f.x) < box.minX || Math.min(e.x, f.x) > box.maxX || Math.max(e.y, f.y) < box.minY || Math.min(e.y, f.y) > box.maxY) && segmentSegmentDistance(e, f, p, q) <= half + 1e-9
+      if (grid.some(box, (id) => meets(edges[id]))) return true
+    }
+  }
+  return false
+}
+
 type FillEdge = readonly [Vec2, Vec2]
 
 /** The cells of the grids the checks find nearby copper and a fill's edges by (mm). */
@@ -650,6 +672,8 @@ function connectItems(
     }
   })
 
+  // A track and a fill its ends are outside of, which may still cross (decided below, once the rest of the copper is joined).
+  const crossings: [track: number, fill: number][] = []
   forOverlappingPairs(items, 0, (i, j) => {
     const x = items[i]
     const y = items[j]
@@ -670,6 +694,7 @@ function connectItems(
       if (anchorPoints(o).some((p) => z.contains(p)) || (o.kind === "pad" && !!o.pad.holeDiameter && padJoinsFillBySamples(o.pad, z.contains))) union(i, j)
       // A pad or via of the fill's own net that the fill reaches only by a spoke or an edge: KiCad joins only items of one net this way, so it never makes a short.
       else if ((o.kind === "pad" || o.kind === "via") && net && o.netId === net && copperMeetsFill(itemCopper(o), o.box, z.polygon, z.contains)) union(i, j)
+      else if (o.kind === "segment" && net) crossings.push(x.kind === "zone" ? [j, i] : [i, j])
       return
     }
     // Pads of one part are joined by their pin (below). On a project from KiCad, where they are not, pads of one part that touch on one net are one piece
@@ -701,14 +726,36 @@ function connectItems(
   })
 
   // A pad's net, and the net a trace or via of an imported board says it is on.
-  const islandNets = new Map<number, Set<string>>()
-  items.forEach((it, i) => {
-    if (it.kind === "zone" || !it.netId) return
-    const r = find(i)
-    const s = islandNets.get(r) ?? new Set<string>()
-    s.add(it.netId)
-    islandNets.set(r, s)
-  })
+  const statedNets = () => {
+    const m = new Map<number, Set<string>>()
+    items.forEach((it, i) => {
+      if (it.kind === "zone" || !it.netId) return
+      const r = find(i)
+      const s = m.get(r) ?? new Set<string>()
+      s.add(it.netId)
+      m.set(r, s)
+    })
+    return m
+  }
+
+  // A track of another net that crosses a fill with both of its ends outside it is one piece of copper with it all the same, so the short is reported:
+  // a fill older than the copper (a KiCad board's stored fill, the fill kept during a drag) does not step back from it, and Checks said nothing of a
+  // track drawn across one (December 2026). Another net is one of the track's copper other than the fill's, judged before any of these joins; a track
+  // of the fill's own net still joins it only by its ends, as KiCad's does.
+  if (crossings.length) {
+    const before = statedNets()
+    const joins = crossings.filter(([t, z]) => {
+      const nets = before.get(find(t))
+      const net = fillNet?.get(items[z].id)
+      if (!nets || find(t) === find(z) || ![...nets].some((n) => n !== net)) return false
+      const track = items[t]
+      const fill = items[z]
+      return track.kind === "segment" && fill.kind === "zone" && trackMeetsFill(track, fill.polygon)
+    })
+    for (const [t, z] of joins) union(t, z)
+  }
+
+  const islandNets = statedNets()
   const islandNet = new Map<number, string | null>()
   for (let i = 0; i < n; i++) {
     const r = find(i)

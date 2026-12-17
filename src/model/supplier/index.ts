@@ -9,3 +9,4 @@ export { comparePins, numberRange, pinMapText, type DrawnPin, type PinComparison
 export { compareLands, describeLand, exposedPads, summarizeLand, type LandComparison, type LandPad, type LandSummary } from "./land"
 export { isUserUploadId, mpnWord, partNumberKey, relateName, type NameMatch } from "./partNumber"
 export { KICAD_MODEL_ID, KICAD_MODEL_PATH } from "./kicadModel"
+export { PART_QUERY, cleanPartQuery } from "./query"

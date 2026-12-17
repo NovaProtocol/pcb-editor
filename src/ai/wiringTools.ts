@@ -4,6 +4,7 @@ import { bareName, pinKey, type SchematicConnectivity } from "../model/connectiv
 import { powerNetName, schematicBounds, schematicPins } from "../model/instances"
 import { findPart } from "../model/library"
 import { pinText, schematicEditProblems } from "../model/merges"
+import { NET_COLORS, netColorName, netColorSource, parseNetColor, ratsnestHiddenBy, setNetColor, setNetRatsnest } from "../model/netColors"
 import { designatorLikeName, findNet, isMadeUpName, renameNet, renameTargetProblem, setNetStyle } from "../model/netEdit"
 import { addLabel, addWire } from "../model/ops"
 import type { NetStyle, Project, Rotation, Vec2 } from "../model/types"
@@ -285,13 +286,15 @@ export function editNetTool(connect: ConnectRunner): ToolSpec {
   return {
     name: "edit_net",
     description:
-      'Rename a net keeping its wires: every label and power port giving its name takes the new one, and pours, widths and net classes follow (an unnamed net gets a label on one pin). Or set how it is drawn: draw_as "label" (net labels even for a supply, e.g. VBUS through a fuse), "port" (power or ground ports), "auto" (Tidy decides). connect draws its next pins so; tidy its blocks to redraw the rest.',
+      'Rename a net keeping its wires: every label and power port giving its name takes the new one, and pours, widths, colours and net classes follow (an unnamed net gets a label on one pin). Or set how it is drawn: draw_as "label" (net labels even for a supply, e.g. VBUS through a fuse), "port" (power or ground ports), "auto" (Tidy decides). connect draws its next pins so; tidy its blocks to redraw the rest. On the board, only when the user asks: color draws its copper and ratsnest in a colour ("none" removes it), ratsnest hides or shows its unrouted lines.',
     input_schema: {
       type: "object",
       properties: {
         net: { type: "string", description: "Its name now" },
         rename_to: { type: "string" },
         draw_as: { type: "string", enum: ["label", "port", "auto"] },
+        color: { type: "string", description: `#rrggbb, or ${NET_COLORS.map((c) => c.name.toLowerCase()).join(", ")}; "none" takes it away` },
+        ratsnest: { type: "string", enum: ["show", "hide"] },
       },
       required: ["net"],
     },
@@ -299,7 +302,13 @@ export function editNetTool(connect: ConnectRunner): ToolSpec {
       const asked = String(input.net).trim()
       const renameTo = typeof input.rename_to === "string" ? input.rename_to.trim() : undefined
       const drawAs = input.draw_as as NetStyle | "auto" | undefined
-      if (renameTo === undefined && drawAs === undefined) return fail(project, "Give rename_to, draw_as or both.")
+      // On the board (#434): the net's colour, and whether its ratsnest is drawn (`model/netColors.ts`).
+      const colorAsked = typeof input.color === "string" ? input.color.trim() : undefined
+      const clearing = colorAsked !== undefined && (colorAsked === "" || colorAsked.toLowerCase() === "none")
+      const color = colorAsked === undefined || clearing ? null : parseNetColor(colorAsked)
+      const ratsnest = input.ratsnest === "show" || input.ratsnest === "hide" ? input.ratsnest : undefined
+      if (renameTo === undefined && drawAs === undefined && colorAsked === undefined && ratsnest === undefined) return fail(project, "Give rename_to, draw_as, color, ratsnest or several.")
+      if (colorAsked !== undefined && !clearing && !color) return fail(project, `${colorAsked} is not a colour: give #rrggbb, one of ${NET_COLORS.map((c) => c.name.toLowerCase()).join(", ")}, or "none".`)
       const like = renameTo ? designatorLikeName(project, renameTo) : null
       if (like) return fail(project, `Not renamed: ${like}`)
       const conn = getConnectivity(project)
@@ -310,15 +319,39 @@ export function editNetTool(connect: ConnectRunner): ToolSpec {
       }
       let next = project
       const said: string[] = []
+      // The board's looks first, by the name the net has now: a rename after takes them to the new one.
+      if (colorAsked !== undefined) {
+        next = { ...next, rules: setNetColor(next.rules, net.name, color) }
+        // Without a colour of its own, a net takes its class's: said so, not the layers'.
+        const from = color ? null : netColorSource(next.rules, net.name)
+        said.push(
+          color
+            ? `${net.name} is drawn in ${netColorName(color).toLowerCase()} on the board.`
+            : from?.from === "class"
+              ? `${net.name} has no colour of its own: the board draws it in its class ${from.className}'s ${netColorName(from.color).toLowerCase()}.`
+              : `${net.name} is drawn in its layers' colours on the board.`,
+        )
+      }
+      if (ratsnest !== undefined) {
+        next = { ...next, rules: setNetRatsnest(next.rules, net.name, ratsnest === "show") }
+        // A class that hides its nets' ratsnest still hides this one's: said so, not that it shows.
+        const by = ratsnest === "show" ? ratsnestHiddenBy(next.rules, net.name) : null
+        said.push(
+          by?.by === "class"
+            ? `The board still hides the ratsnest of ${net.name}: its class ${by.className} hides it for all its nets (Rules, Net classes).`
+            : `The board ${ratsnest === "show" ? "draws" : "hides"} the ratsnest of ${net.name}.`,
+        )
+      }
+      const looked = next
       let name = net.named ? bareName(net) : null
       if (renameTo !== undefined) {
         if (net.named) {
-          const r = renameNet(project, net.name, renameTo)
+          const r = renameNet(looked, net.name, renameTo)
           if ("error" in r) return fail(project, r.error)
           next = r.project
           name = renameTo
           const what = [r.labels && plural(r.labels, "label"), r.ports && plural(r.ports, "power port")].filter(Boolean).join(" and ")
-          said.push(r.project === project ? `${net.name} is already called that.` : `Renamed ${net.name} to ${r.net}: ${what}.`)
+          said.push(r.project === looked ? `${net.name} is already called that.` : `Renamed ${net.name} to ${r.net}: ${what}.`)
         } else {
           // A net nobody named gets its name from a label, which connect puts on one of its pins; checked first,
           // since connect with another net's name would join the two.
@@ -327,7 +360,7 @@ export function editNetTool(connect: ConnectRunner): ToolSpec {
           const pin = net.pins.find((p) => !findPart(project.components.find((c) => c.id === p.componentId)?.partId ?? "")?.powerNet)
           const c = pin && project.components.find((x) => x.id === pin.componentId)
           if (!pin || !c) return fail(project, `${net.name} has no pin to put a label on.`)
-          const out = connect(project, { pins: [`${c.ref}.${pin.pin}`], net_name: renameTo })
+          const out = connect(looked, { pins: [`${c.ref}.${pin.pin}`], net_name: renameTo })
           if (out.isError) return fail(project, `${net.name} had no name, and a label of ${renameTo} could not be put on ${c.ref}.${pin.pin}: ${out.result.replace(/^Error: /, "")}`)
           next = out.project
           name = renameTo
@@ -346,7 +379,14 @@ export function editNetTool(connect: ConnectRunner): ToolSpec {
         const redraw = blocks.length ? ` Tidy the blocks it is in to redraw it: ${blocks.join(", ")}.` : ""
         said.push(drawAs === "auto" ? `Tidy and connect decide how to draw ${name} again.${redraw}` : `Tidy and connect draw ${name} with ${STYLE_WORDS[drawAs]} from now on.${redraw}`)
       }
-      const summary = [renameTo !== undefined && `Renamed ${net.name} to ${renameTo}`, drawAs !== undefined && (drawAs === "auto" ? `Left ${name} to Tidy` : `${name} drawn with ${STYLE_WORDS[drawAs]}`)].filter(Boolean).join("; ")
+      const summary = [
+        renameTo !== undefined && `Renamed ${net.name} to ${renameTo}`,
+        drawAs !== undefined && (drawAs === "auto" ? `Left ${name} to Tidy` : `${name} drawn with ${STYLE_WORDS[drawAs]}`),
+        colorAsked !== undefined && (color ? `Coloured ${net.name} ${netColorName(color).toLowerCase()}` : `Took the colour off ${net.name}`),
+        ratsnest !== undefined && `${ratsnest === "show" ? "Showed" : "Hid"} the ratsnest of ${net.name}`,
+      ]
+        .filter(Boolean)
+        .join("; ")
       return ok(next, said.join(" "), summary)
     },
   }

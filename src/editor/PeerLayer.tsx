@@ -120,7 +120,7 @@ export function PeerSelections({ view, project, px }: { view: View; project: Pro
   )
 }
 
-const keyOf = (t: ViewTransform) => `${t.scale}:${t.tx}:${t.ty}`
+const keyOf = (t: ViewTransform) => `${t.scale}:${t.tx}:${t.ty}:${t.flip ? 1 : 0}`
 
 /**
  * Each person's cursor with their name, and their name over what they have selected, in screen
@@ -137,7 +137,8 @@ export function PeerCursors({ view, project, t }: { view: View; project: Project
     <div className="pointer-events-none absolute inset-0 overflow-hidden">
       {peers.map((p) => {
         const sel = union(selectionBoxes(view, project, p.state.selection ?? []))
-        const tag = sel && toScreen(t, { x: sel.minX, y: sel.maxY })
+        // Over the top left corner as seen (the box's right one, seen from below).
+        const tag = sel && toScreen(t, { x: t.flip ? sel.maxX : sel.minX, y: sel.maxY })
         return (
           <div key={p.sessionId}>
             {tag && (

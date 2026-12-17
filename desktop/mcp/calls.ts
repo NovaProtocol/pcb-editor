@@ -11,6 +11,7 @@ import { resolvedComponents } from "../../src/model/ruleAreas"
 import { inScope } from "../../src/model/scope"
 import { settleEdit } from "../../src/model/settleEdit"
 import type { Project } from "../../src/model/types"
+import type { PdfFace } from "../../src/export/pdfFaces"
 import { projectChanges } from "../../src/store/changes"
 import {
   openStoredProject,
@@ -222,6 +223,8 @@ const FORMAT_WORDS: Record<string, ExportFormat> = {
   gerbers: "fabrication",
   fab: "fabrication",
   manufacturing: "fabrication",
+  assembly_drawing: "assembly",
+  assembly_pdf: "assembly",
   pick_and_place: "pnp",
   cpl: "pnp",
   bill_of_materials: "bom",
@@ -249,7 +252,7 @@ async function exportFiles(host: CallHost, input: Record<string, unknown>, signa
   const project = placed ? autoPlacePcb(source) : source
   let made: { name: string; bytes: Uint8Array; text?: string; notes: string[] }
   try {
-    made = await exportProject(project, format as ExportFormat, signal)
+    made = await exportProject(project, format as ExportFormat, { bomNumbers: input.bom_numbers === true }, signal)
   } catch (e) {
     if (signal?.aborted || e instanceof TypeError || e instanceof ReferenceError || e instanceof RangeError) throw e
     return failure(`The ${EXPORT_FORMATS[format as ExportFormat]} couldn't be made: ${e instanceof Error ? e.message : String(e)}`)
@@ -265,15 +268,31 @@ async function exportFiles(host: CallHost, input: Record<string, unknown>, signa
 const encode = (s: string) => new TextEncoder().encode(s)
 const blobBytes = async (b: Blob) => new Uint8Array(await b.arrayBuffer())
 
+/** The PDF faces, fetched with the font module when a PDF is first made (this runs in the app's tool window, as the Export dialog does). */
+const pdfFace = async (face: PdfFace) => (await import("../../src/export/pdfFonts")).fetchPdfFace(face)
+
 /** One export of a project, as the Export dialog makes it; the writers load only when asked for. */
-async function exportProject(project: Project, format: ExportFormat, signal?: AbortSignal): Promise<{ name: string; bytes: Uint8Array; text?: string; notes: string[] }> {
+async function exportProject(
+  project: Project,
+  format: ExportFormat,
+  o: { bomNumbers: boolean },
+  signal?: AbortSignal,
+): Promise<{ name: string; bytes: Uint8Array; text?: string; notes: string[] }> {
   const { projectFileName } = await import("../../src/export/bundle")
   switch (format) {
     case "fabrication": {
-      const { buildFabricationZip } = await import("../../src/export/bundle")
+      const { buildFabricationZip, fabricationAssembly } = await import("../../src/export/bundle")
       const { outlineWarning } = await import("../../src/export/outlineGuard")
       const { getPcbAnalysis } = await import("../../src/store/analysis")
-      const bytes = await blobBytes(await buildFabricationZip(project))
+      // The assembly drawing goes in with the files; a font that doesn't load leaves it out rather than the whole export.
+      let assembly: Awaited<ReturnType<typeof fabricationAssembly>> | null = null
+      let missed: string | null = null
+      try {
+        assembly = await fabricationAssembly(project, pdfFace)
+      } catch (e) {
+        missed = e instanceof Error ? e.message : String(e)
+      }
+      const bytes = await blobBytes(await buildFabricationZip(project, { assembly }))
       const analysis = getPcbAnalysis(project)
       const errors = analysis.violations.filter((v) => v.severity === "error" && v.kind !== "unrouted").length
       const unrouted = analysis.ratsnest.length
@@ -282,8 +301,15 @@ async function exportProject(project: Project, format: ExportFormat, signal?: Ab
         ...(warning ? [warning] : []),
         ...(errors ? [`${errors} DRC error${errors === 1 ? "" : "s"}: fix before ordering (run_checks).`] : []),
         ...(unrouted ? [`${unrouted} unrouted connection${unrouted === 1 ? "" : "s"}: route before ordering.`] : []),
+        ...(missed ? [`The assembly drawing isn't in it: ${missed}.`] : []),
       ]
       return { name: projectFileName(project, "zip"), bytes, notes }
+    }
+    case "assembly": {
+      const { assemblyPdf } = await import("../../src/export/assemblyPdf")
+      const out = await assemblyPdf(project, { face: pdfFace, labels: o.bomNumbers ? "bom" : "reference" })
+      const sides = out.sides.length === 2 ? "the top and the bottom" : `the ${out.sides[0] ?? "top"} only (the other side has no parts)`
+      return { name: projectFileName(project, "assembly.pdf"), bytes: out.bytes, notes: [`${out.pages} page${out.pages === 1 ? "" : "s"}: ${sides}.`] }
     }
     case "bom": {
       const { bomCsv } = await import("../../src/export/bom")

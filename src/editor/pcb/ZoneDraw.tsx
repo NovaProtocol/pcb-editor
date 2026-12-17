@@ -2,12 +2,13 @@ import type { OtherFill } from "../../model/nonCopperFill"
 import { withPartZones } from "../../model/partZones"
 import { pathsSvgPath } from "../../model/shapes"
 import { otherLayerKind } from "../../model/zoneLayers"
-import { zoneCorners } from "../../model/zoneOps"
+import { zoneCorners, zoneRingPaths } from "../../model/zoneOps"
 import { PLACEMENT_COLOR, placementLabel } from "../../model/placementAreas"
 import { zoneBox, zoneLayers } from "../../model/zones"
 import type { CopperLayer, Project, Vec2 } from "../../model/types"
 import { copperColor, PCB } from "../theme"
 import { shapeLayerColor } from "./ShapeGraphics"
+import { selectedZoneHoles, zoneMidpoints } from "./zoneEditing"
 
 /**
  * The fills of the zones that are on layers that are not copper (X29), in their layer's colour: the silkscreen ones solid, the others as light as the drawings on those layers. `silk` picks which of the two
@@ -28,13 +29,15 @@ export function OtherZoneFills({ fills, silk, shown, opacityOf }: { fills: Other
 
 /**
  * The outlines of the zones with a polygon (a dashed line on the layer's colour, a rule area tinted and hatched; a teardrop's only when it is
- * selected), and the corners and edge middles of the selected ones. The copper of the pours is drawn with the layers, where it belongs.
+ * selected) and the holes cut in whole-board pours, and the corners and edge middles of the selected ones and of a selected hole. The copper
+ * of the pours is drawn with the layers, where it belongs.
  */
-export function ZoneOutlines({ project, selected, px, active, keepoutsOnly = false }: { project: Project; selected: Set<string>; px: number; active: CopperLayer; keepoutsOnly?: boolean }) {
+export function ZoneOutlines({ project, selected, px, active, keepoutsOnly = false, flipped = false }: { project: Project; selected: Set<string>; px: number; active: CopperLayer; keepoutsOnly?: boolean; flipped?: boolean }) {
   // The zones inside parts are drawn where their parts are (X30); they are the part's, so they are never selected on their own. While routing,
   // only the keepouts that keep tracks or vias out: what the route has to go round.
-  const zones = withPartZones(project).zones.filter((z) => z.outline && (!keepoutsOnly || (z.keepout && !z.placement && (z.keepout.tracks || z.keepout.vias))))
+  const zones = withPartZones(project).zones.filter((z) => (z.outline || z.cutouts?.length) && (!keepoutsOnly || (z.keepout && !z.placement && (z.keepout.tracks || z.keepout.vias))))
   if (!zones.length) return null
+  const holes = keepoutsOnly ? [] : selectedZoneHoles([...selected])
   return (
     <g>
       <defs>
@@ -46,7 +49,8 @@ export function ZoneOutlines({ project, selected, px, active, keepoutsOnly = fal
         const sel = selected.has(`z:${z.id}`)
         // A teardrop is drawn as the copper it is, with its track: its outline only when it is picked (hundreds of dashed outlines hid the pads they flare from).
         if (z.teardrop && !sel) return null
-        const d = pathsSvgPath(z.outline!)
+        // A whole-board pour has no outline to draw, only the holes cut in it (#428).
+        const d = pathsSvgPath(z.outline ?? z.cutouts!)
         const copper = zoneLayers(z)
         // A zone that is on layers that are not copper is drawn in the colour of the first of them, at full strength (it is not on any copper layer to be dimmed on).
         const here = copper.includes(active) || (copper.length === 0 && (z.other?.length ?? 0) > 0)
@@ -61,7 +65,8 @@ export function ZoneOutlines({ project, selected, px, active, keepoutsOnly = fal
             {z.keepout && <path d={d} fill={color} fillOpacity={places ? 0.07 : 0.08} fillRule="evenodd" />}
             <path d={d} fill="none" stroke={sel ? PCB.select : color} strokeWidth={(sel ? 2 : 1.2) * px} strokeDasharray={z.keepout && !places ? undefined : `${6 * px} ${4 * px}`} />
             {box && z.placement && (
-              <g transform={`translate(${box.minX + 4 * px} ${box.maxY - 4 * px}) scale(1 -1)`} opacity={z.placement.off ? 0.55 : 1} pointerEvents="none">
+              // In the top left corner as seen: from below (`flipped`) that is the box's right, and the label is turned back to read normally.
+              <g transform={flipped ? `translate(${box.maxX - 4 * px} ${box.maxY - 4 * px}) scale(-1 -1)` : `translate(${box.minX + 4 * px} ${box.maxY - 4 * px}) scale(1 -1)`} opacity={z.placement.off ? 0.55 : 1} pointerEvents="none">
                 <text x={0} y={0} fontSize={Math.max(0.8, 11 * px)} fill={color} fontFamily="ui-monospace, monospace">
                   {`${placementLabel(z.placement)}${z.placement.off ? " (off)" : ""}`}
                 </text>
@@ -82,6 +87,16 @@ export function ZoneOutlines({ project, selected, px, active, keepoutsOnly = fal
             ),
           ),
         ])}
+      {holes.flatMap(({ zone, ring }) => {
+        const z = zones.find((x) => x.id === zone)
+        const path = z && !selected.has(`z:${z.id}`) ? zoneRingPaths(z)[ring] : null
+        if (!z || !path) return []
+        return [
+          <path key={`${zone}:h:${ring}`} d={pathsSvgPath([path])} fill={PCB.select} fillOpacity={0.1} stroke={PCB.select} strokeWidth={2 * px} />,
+          ...zoneCorners(z, ring).map((c) => <rect key={`${zone}:${ring}:${c.index}`} x={c.at.x - 3.5 * px} y={c.at.y - 3.5 * px} width={7 * px} height={7 * px} fill="#fff" stroke={PCB.select} strokeWidth={px} />),
+          ...zoneMidpoints(z, ring).map((m) => <circle key={`${zone}:m:${ring}:${m.index}`} cx={m.at.x} cy={m.at.y} r={2.5 * px} fill={PCB.select} opacity={0.7} />),
+        ]
+      })}
     </g>
   )
 }

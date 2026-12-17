@@ -1,5 +1,6 @@
 import type { ApiErrorResponse, DatasheetResponse, PartIndexPart, PartIndexSearchResponse, PartSearchResponse, SupplierPart, WebPageResponse, WebSearchResponse } from "@cherryblossom/api-contract"
 import type { ManagedAiHost, SupplierPartsSource, WebModelFile, WebSource } from "../../src"
+import { cleanPartQuery } from "../../src/model/supplier/query"
 import type { DesktopAccount } from "../shared/api"
 
 // Sakura on Cherry Blossom's managed AI, in the desktop app: the account the user signed in to in
@@ -62,7 +63,7 @@ export function desktopSupplierParts(account: DesktopAccount): SupplierPartsSour
   const json = async <T>(res: Response | null) => (res ? ((await res.json()) as T) : null)
   return {
     async search(query, signal) {
-      return (await json<PartSearchResponse>(await get(`/api/v1/parts/search?q=${encodeURIComponent(query)}`, signal)))!
+      return (await json<PartSearchResponse>(await get(`/api/v1/parts/search?q=${encodeURIComponent(cleanPartQuery(query))}`, signal)))!
     },
     async part(lcsc, signal) {
       return json<SupplierPart>(await get(`/api/v1/parts/${encodeURIComponent(lcsc)}`, signal, true))
@@ -76,7 +77,7 @@ export function desktopSupplierParts(account: DesktopAccount): SupplierPartsSour
     },
     index: {
       async search(q, { limit, full }, signal) {
-        const query = new URLSearchParams({ q })
+        const query = new URLSearchParams({ q: cleanPartQuery(q) })
         if (limit !== undefined) query.set("limit", String(limit))
         if (full) query.set("full", "1")
         return (await json<PartIndexSearchResponse>(await get(`/api/v1/parts/index/search?${query}`, signal)))!

@@ -188,8 +188,32 @@ export function pinsUnderOtherNets(project: Project, conn: SchematicConnectivity
 }
 
 /**
+ * The connectivity with pins known by other keys ("componentId:pin" to "componentId:pin"): a pin the edit renumbered where it stands
+ * is the same pin, on the same wiring. A key another pin is renamed to stands for that pin alone.
+ */
+function renamedConnectivity(conn: SchematicConnectivity, renamed: ReadonlyMap<string, string>): SchematicConnectivity {
+  const taken = new Set(renamed.values())
+  const pinNet = new Map<string, string>()
+  for (const [key, net] of conn.pinNet) {
+    const to = renamed.get(key)
+    if (to) pinNet.set(to, net)
+    else if (!taken.has(key)) pinNet.set(key, net)
+  }
+  const nets = conn.nets.map((n) => ({
+    ...n,
+    pins: n.pins.flatMap((p) => {
+      const key = `${p.componentId}:${p.pin}`
+      const to = renamed.get(key)
+      return to ? [{ ...p, pin: to.slice(to.lastIndexOf(":") + 1) }] : taken.has(key) ? [] : [p]
+    }),
+  }))
+  return { ...conn, pinNet, nets }
+}
+
+/**
  * What an edit to the schematic did that nobody asked for: nets it joined, names it put on a net,
- * and pins it left under another net's wire (pins that already were are not its doing).
+ * and pins it left under another net's wire (pins that already were are not its doing). `renamed`
+ * names pins the edit renumbered where they stand, by their keys before and after.
  */
 export function schematicEditProblems(
   project: Project,
@@ -197,10 +221,11 @@ export function schematicEditProblems(
   before: SchematicConnectivity,
   after: SchematicConnectivity,
   allowed: ReadonlySet<string>,
-  opts: { lenient?: boolean; fresh?: ReadonlySet<string> } = {},
+  opts: { lenient?: boolean; fresh?: ReadonlySet<string>; renamed?: ReadonlyMap<string, string> } = {},
 ): string[] {
-  const problems = unrequestedMerges(next, before, after, allowed, opts).map((m) => `it would join ${m}`)
-  const had = new Set(pinsUnderOtherNets(project, before).map((h) => `${h.pin}|${h.net}`))
+  const renamed = opts.renamed?.size ? opts.renamed : null
+  const problems = unrequestedMerges(next, renamed ? renamedConnectivity(before, renamed) : before, after, allowed, opts).map((m) => `it would join ${m}`)
+  const had = new Set(pinsUnderOtherNets(project, before).map((h) => `${renamed?.get(h.pin) ?? h.pin}|${h.net}`))
   // One sentence a pin, naming every net whose wire it would sit under: a pin is named once.
   const under = new Map<string, string[]>()
   for (const hit of pinsUnderOtherNets(next, after)) {

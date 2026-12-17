@@ -132,9 +132,9 @@ const netsOfWires = (before: SchematicConnectivity, wires: string[]) => new Set(
  * the check's clauses, each starting "it would ..." or "<pin> would ...", so each follows "at 90
  * degrees" as it is; the first is the reason, and a list cut short ("...") is worded out.
  */
-export function turnNote(ref: string, by: number, problems: string[]): string {
+export function turnNote(ref: string, by: number, problems: string[], wanted = 90): string {
   const reason = (problems[0] ?? "it would change a net").replace(/,? \.\.\.\)/g, ", and others)").replace(/[.;,\s]+$/, "")
-  return `Turned ${ref} ${by} degrees instead of 90, because at 90 degrees ${reason}.`
+  return `Turned ${ref} ${by} degrees instead of ${wanted}, because at ${wanted} degrees ${reason}.`
 }
 
 /** Turn each of `ids` by `by` degrees, in place; labels of the selection a quarter turn. */
@@ -149,7 +149,7 @@ function turnBy(project: Project, ids: { components: string[]; labels: string[] 
     next = rotateComponent(next, id, ((((c.sch.mirror ? c.sch.rot - by : c.sch.rot + by) % 360) + 360) % 360) as Rotation, next === project ? o.conn?.(project) : undefined)
   }
   const turned = new Set(ids.labels.filter((l) => !carried.has(l)))
-  if (turned.size) next = { ...next, labels: next.labels.map((l) => (turned.has(l.id) ? { ...l, rot: ((l.rot + 90) % 360) as Rotation } : l)) }
+  if (turned.size) next = { ...next, labels: next.labels.map((l) => (turned.has(l.id) ? { ...l, rot: ((l.rot + by) % 360) as Rotation } : l)) }
   if (next === project) return { ok: true, project }
   return check(project, settleKicadSheet(project, cleanupWires(next)), `turn ${refsOf(project, ids.components)}`, o)
 }
@@ -160,14 +160,16 @@ function turnBy(project: Project, ids: { components: string[]; labels: string[] 
  * (`rotateComponent`). When that can't be done without changing what is connected, nothing is
  * turned and the result says why. A single part whose next position is blocked goes to the next
  * one that is not (a half turn, then three quarters) and says so in `note`, so R is never stuck.
+ * `back` turns the other way (Shift+R): three quarters first, then a half, then one.
  */
-export function rotateSelection(project: Project, ids: { components: string[]; labels: string[] }, o: Guard = {}): EditResult {
-  const first = turnBy(project, ids, 90, o)
+export function rotateSelection(project: Project, ids: { components: string[]; labels: string[] }, o: Guard = {}, back = false): EditResult {
+  const [want, ...rest] = back ? ([270, 180, 90] as const) : ([90, 180, 270] as const)
+  const first = turnBy(project, ids, want, o)
   if (first.ok || ids.components.length !== 1) return first
-  for (const by of [180, 270] as const) {
+  for (const by of rest) {
     const other = turnBy(project, ids, by, o)
     if (!other.ok) continue
-    return { ok: true, project: other.project, note: turnNote(refsOf(project, ids.components), by, first.reasons ?? []) }
+    return { ok: true, project: other.project, note: turnNote(refsOf(project, ids.components), by, first.reasons ?? [], want) }
   }
   return first
 }
@@ -313,7 +315,8 @@ export interface Clipboard {
   blocks: string[]
 }
 
-export type PasteResult = { ok: true; project: Project; selection: string[]; inline?: boolean } | { ok: false; message: string }
+/** `copies` maps each copied part's id to its copy's (the board's paste places the copies where the originals are). */
+export type PasteResult = { ok: true; project: Project; selection: string[]; inline?: boolean; copies: Map<string, string> } | { ok: false; message: string }
 
 /** What an edit that only adds parts comes to: their in-line splices, then the check. */
 function checkAdded(before: Project, added: Project, newParts: string[], what: string, o: Guard): EditResult {
@@ -401,7 +404,7 @@ export function pasteItems(project: Project, clip: Clipboard, offset: Vec2, what
   // A unit copied without its part is a part of its own.
   next = { ...next, components: repairUnits(next.components) }
   const res = checkAdded(project, { ...next, updatedAt: Date.now() }, added, what, o)
-  return res.ok ? { ok: true, project: res.project, selection, inline: res.inline } : res
+  return res.ok ? { ok: true, project: res.project, selection, inline: res.inline, copies } : res
 }
 
 /** Put a new part on the sheet. Dropped across a wire it goes in line; where it would join nets it is refused. */

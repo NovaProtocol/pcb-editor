@@ -868,6 +868,12 @@ export interface PartSource {
     /** What disagrees, each with its pin numbers or millimetres. */
     findings: string[]
   }
+  /**
+   * The user checked the part's pins and land against its datasheet and said so ("I checked this", issue #230): their word
+   * for the part, so Checks and Sakura report nothing more about where its pinout came from. `by` is the host's name for
+   * them (absent where the editor has no account) and `userId` its id; cleared when its pins or land change.
+   */
+  verified?: { at: string; by?: string; userId?: string }
 }
 
 // ---------- 3D models ----------
@@ -1252,6 +1258,11 @@ export interface Via {
   tertiary?: Backdrill
   /** X22: a counterbore or countersink at the via's front and back (KiCad's `front_post_machining` and `back_post_machining`). */
   post?: { front?: PostMachining; back?: PostMachining }
+  /**
+   * The via fence it belongs to (`model/viaFence.ts`): the vias laid along a trace or an edge at once share this id, are removed together, and stay where they are when
+   * the board is routed again. Absent for any other via.
+   */
+  fence?: string
 }
 
 /**
@@ -1465,7 +1476,7 @@ export interface ZoneHatch {
  *
  * A zone with none of the fields below `clearance` is the editor's own whole-board pour, as it always was: its fill, its thermal
  * reliefs and everything else about it come from the board's design rules and are unchanged. Each optional field's absence is that
- * default.
+ * default. `cutouts` is the one such field a whole-board pour may have: it stays the board's pour, with holes in it.
  */
 export interface Zone {
   id: string
@@ -1482,6 +1493,11 @@ export interface Zone {
    * stores a zone. Absent is the whole board (inset by the edge clearance), which is what a pour drawn by the editor is.
    */
   outline?: ShapePath[]
+  /**
+   * The holes cut into a zone with no polygon (a whole-board pour), each a closed path: no copper is poured inside them. A zone with a polygon keeps its holes in
+   * `outline`, after its first path. Absent is none.
+   */
+  cutouts?: ShapePath[]
   /** Every layer it is on, `layer` first: a zone on both copper layers. Absent is the one layer. `[]` with `other` is a zone on no copper layer (see `other`). */
   layers?: CopperLayer[]
   /**
@@ -1996,6 +2012,13 @@ export interface DesignRules {
   /** Trace width (mm) by net name, for nets that carry current such as supplies and motor outputs. */
   netWidths?: Record<string, number>
   /**
+   * The colour (`#rrggbb`) a net's copper and ratsnest are drawn in on the board, by net name, in place of the layer's; it wins over its class's
+   * (`NetClass.color`). KiCad's `net_colors`. Absent: none (`model/netColors.ts`).
+   */
+  netColors?: Record<string, string>
+  /** Nets whose ratsnest the board does not draw, by name, sorted. Absent: every net's is drawn, unless its class hides it (`NetClass.hideRatsnest`). */
+  hiddenRatsnest?: string[]
+  /**
    * Net classes other than Default, in order (`model/netClasses.ts` says how a net finds its class and what a class sets).
    * Absent or empty is a board with no classes: every net is in Default, which is the rules above (X10).
    */
@@ -2098,6 +2121,16 @@ export interface NetClass {
   microViaDrill?: number
   diffPairWidth?: number
   diffPairGap?: number
+  /** #436: the most of a differential pair's track that may run apart from the other (its uncoupled length, mm); absent: no limit. Checked by DRC. */
+  diffPairMaxUncoupled?: number
+  /**
+   * #433: the shortest and longest a net of the class may be, in mm of routed length (tracks, vias through the stackup and the length inside the pads'
+   * packages, `model/netLengths.ts`), and how far apart its nets may be (`matchTolerance`: every routed net within that of the class's longest, KiCad's
+   * skew). Checked by Checks (`model/lengthTargets.ts`) and what the tune tool aims for. Absent: no target.
+   */
+  minLength?: number
+  maxLength?: number
+  matchTolerance?: number
   /** Nets in the class, by name, as the schematic names them. */
   nets: string[]
   /** Wildcard patterns (`*` and `?`, or a regular expression) that also put a net in the class, as KiCad's net class patterns do. */
@@ -2109,6 +2142,10 @@ export interface NetClass {
   labelNets?: string[]
   /** S8: the class exists only because a directive label names it and the project does not define it (KiCad's implicit class: it sets no size). It goes when no label names it. */
   implicit?: true
+  /** The colour (`#rrggbb`) its nets' copper and ratsnest are drawn in on the board, unless a net has its own (`DesignRules.netColors`). KiCad's `pcb_color`. */
+  color?: string
+  /** The board draws no ratsnest for its nets. */
+  hideRatsnest?: true
 }
 
 /** What the Default class has that the design rules do not hold: a name and description of its own and sizes that only a class has. */
@@ -2119,6 +2156,7 @@ export interface DefaultNetClass {
   microViaDrill?: number
   diffPairWidth?: number
   diffPairGap?: number
+  diffPairMaxUncoupled?: number
 }
 
 /** A page size: KiCad's named sizes (ISO A5 to A0, ANSI A to E, the US paper sizes), or `User`, a width and height of its own. */
@@ -2328,6 +2366,11 @@ export interface Project {
   kicad?: KicadCarry
   /** X21: KiCad's net chains (a run of nets through series parts, tuned as one): by name, in file order. */
   netChains?: NetChain[]
+  /**
+   * #436: differential pairs set by hand, and pairs found by name that were taken apart (`off`), by their positive net (`model/diffPairs.ts`).
+   * Absent: every pair is the one the nets' names give (`USB_DP` and `USB_DN`).
+   */
+  diffPairs?: DiffPair[]
   /** X19: the fonts a KiCad board embeds, whose bytes the host's model file store keeps (the project names them by hash). Absent: none. */
   fonts?: ProjectFonts
   board: BoardDef
@@ -2378,6 +2421,17 @@ export interface Project {
    * connect (`ComponentInstance.nc`) by component id.
    */
   importMarks?: { checks?: string[]; noConnect?: Record<string, string[]> }
+}
+
+/**
+ * #436: two nets routed as a differential pair, by name: `p` the positive one, `n` the negative. `off` says the two nets are no pair though their
+ * names read as one (a pair found by name that the user took apart). A net is in one entry at most.
+ */
+export interface DiffPair {
+  name: string
+  p: string
+  n: string
+  off?: true
 }
 
 /** X21: a net chain (KiCad 11): the nets it runs through, in order, and the pads it ends on, as a part's id and the pad's place in its land. */

@@ -122,10 +122,31 @@ export interface ZoneCorner {
   at: Vec2
 }
 
-/** Every corner of a zone's polygon: where each piece of each ring starts. */
-export function zoneCorners(z: Zone): ZoneCorner[] {
+/**
+ * The paths of a zone by ring: its outline first, then its holes. A whole-board pour has no outline (ring 0 is null) and its holes are its
+ * `cutouts`, so a hole is ring 1 and up either way.
+ */
+export function zoneRingPaths(z: Zone): (ShapePath | null)[] {
+  if (z.outline) return z.outline
+  return z.cutouts?.length ? [null, ...z.cutouts] : []
+}
+
+/** The path of one ring of a zone (see `zoneRingPaths`), or null when it has none. */
+export const zoneRingPath = (z: Zone, ring: number): ShapePath | null => zoneRingPaths(z)[ring] ?? null
+
+/** The zone with one ring's path replaced: a ring of its polygon, or a cutout of a whole-board pour. A ring that is not there leaves it as it is. */
+export function withZoneRing(z: Zone, ring: number, path: ShapePath): Zone {
+  if (z.outline) return z.outline[ring] ? { ...z, outline: z.outline.map((p, i) => (i === ring ? path : p)) } : z
+  if (ring < 1 || !z.cutouts?.[ring - 1]) return z
+  return { ...z, cutouts: z.cutouts.map((p, i) => (i === ring - 1 ? path : p)) }
+}
+
+/** Every corner of a zone's polygon: where each piece of each ring starts, a whole-board pour's cutouts too. `only` keeps one ring's. */
+export function zoneCorners(z: Zone, only?: number): ZoneCorner[] {
   const out: ZoneCorner[] = []
-  z.outline?.forEach((p, ring) => p.segs.forEach((s, index) => out.push({ ring, index, at: segStart(s) })))
+  zoneRingPaths(z).forEach((p, ring) => {
+    if (p && (only === undefined || only === ring)) p.segs.forEach((s, index) => out.push({ ring, index, at: segStart(s) }))
+  })
   return out
 }
 
@@ -168,14 +189,14 @@ export function moveCorner(path: ShapePath, index: number, to: Vec2): ShapePath 
 
 /** The zone with a corner of one of its rings moved. A corner that is not there leaves the zone as it is. */
 export function setZoneCorner(z: Zone, ring: number, index: number, to: Vec2): Zone {
-  if (!z.outline?.[ring] || index < 0 || index >= z.outline[ring].segs.length) return z
-  return { ...z, outline: z.outline.map((p, i) => (i === ring ? moveCorner(p, index, to) : p)) }
+  const path = zoneRingPath(z, ring)
+  if (!path || index < 0 || index >= path.segs.length) return z
+  return withZoneRing(z, ring, moveCorner(path, index, to))
 }
 
-/** The zone moved by a distance, everything in it. */
-export function moveZone(z: Zone, dx: number, dy: number): Zone {
-  if (!z.outline) return z
-  const m = (p: Vec2): Vec2 => ({ x: p.x + dx, y: p.y + dy })
+/** A path moved by a distance. */
+function movePath(p: ShapePath, dx: number, dy: number): ShapePath {
+  const m = (q: Vec2): Vec2 => ({ x: q.x + dx, y: q.y + dy })
   const seg = (s: PathSeg): PathSeg => {
     switch (s.kind) {
       case "line":
@@ -188,16 +209,28 @@ export function moveZone(z: Zone, dx: number, dy: number): Zone {
         return { ...s, c: m(s.c) }
     }
   }
-  return { ...z, outline: z.outline.map((p) => ({ ...p, segs: p.segs.map(seg) })) }
+  return { ...p, segs: p.segs.map(seg) }
+}
+
+/** The zone moved by a distance, everything in it. A whole-board pour stays where the board is. */
+export function moveZone(z: Zone, dx: number, dy: number): Zone {
+  if (!z.outline) return z
+  return { ...z, outline: z.outline.map((p) => movePath(p, dx, dy)) }
+}
+
+/** One hole of a zone moved by a distance (ring 1 and up: see `zoneRingPaths`); the rest of the zone stays. */
+export function moveZoneHole(z: Zone, ring: number, dx: number, dy: number): Zone {
+  const path = ring >= 1 ? zoneRingPath(z, ring) : null
+  return path ? withZoneRing(z, ring, movePath(path, dx, dy)) : z
 }
 
 /** A corner added on a straight piece, where the piece is cut in two. A piece that is not straight cannot be cut here: the zone is returned as it is. */
 export function insertZoneCorner(z: Zone, ring: number, index: number, at: Vec2): Zone {
-  const path = z.outline?.[ring]
+  const path = zoneRingPath(z, ring)
   const s = path?.segs[index]
   if (!path || !s || s.kind !== "line") return z
   const segs: PathSeg[] = [...path.segs.slice(0, index), { kind: "line", a: s.a, b: at }, { kind: "line", a: at, b: s.b }, ...path.segs.slice(index + 1)]
-  return { ...z, outline: z.outline!.map((p, i) => (i === ring ? { ...p, segs } : p)) }
+  return withZoneRing(z, ring, { ...path, segs })
 }
 
 /**
@@ -205,7 +238,7 @@ export function insertZoneCorner(z: Zone, ring: number, index: number, at: Vec2)
  * leave fewer is returned as it is. Deleting a corner between a line and an arc keeps the arc whole and joins to its end.
  */
 export function deleteZoneCorner(z: Zone, ring: number, index: number): Zone {
-  const path = z.outline?.[ring]
+  const path = zoneRingPath(z, ring)
   if (!path || path.segs.length <= MIN_CORNERS || index < 0 || index >= path.segs.length) return z
   const n = path.segs.length
   const prev = (index + n - 1) % n
@@ -213,7 +246,7 @@ export function deleteZoneCorner(z: Zone, ring: number, index: number): Zone {
   // The piece before the corner is replaced by a line from where it started to the end of the piece at the corner.
   const start = segStart(path.segs[prev])
   const segs = path.segs.flatMap((s, i) => (i === prev ? [{ ...joined, a: start }] : i === index ? [] : [s]))
-  return { ...z, outline: z.outline!.map((p, i) => (i === ring ? { ...p, segs } : p)) }
+  return withZoneRing(z, ring, { ...path, segs })
 }
 
 /** The outline as a list of points (its corners), for a tool or a message; arcs are held by their ends. */

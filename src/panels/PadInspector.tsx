@@ -10,6 +10,7 @@ import { projectApi } from "../store/projectStore"
 import { uiApi } from "../store/uiStore"
 import { Button, Field } from "../ui/controls"
 import { Row, Section, useLengthUnit } from "../ui/form"
+import { NetLookFields } from "./NetLookFields"
 import { TeardropChoice } from "./TeardropsSection"
 
 const SHAPES: Record<PadShape, string> = { rect: "Rectangle", circle: "Circle", pill: "Oval", polygon: "Polygon" }
@@ -31,6 +32,7 @@ export function PadInspector({ selected: s, project }: { selected: SelectedPad; 
       <Row label="Part" value={c.ref} mono />
       {s.pinName && <Row label="Pin" value={s.pinName} mono />}
       <Row label="Net" value={pad.plated === false ? "None (a hole)" : net} mono />
+      {pad.plated !== false && s.netId && s.netId !== "short" && net !== "Not connected" && <NetLookFields project={project} net={net} />}
       <Row label="Shape" value={pad.plated === false ? "Non-plated hole" : SHAPES[pad.shape]} />
       <Row label="Size" value={`${formatLength(pad.width, unit)} x ${len(pad.height)}`} />
       {pad.holeDiameter !== undefined && <Row label={pad.slotLength ? "Slot" : "Drill"} value={pad.slotLength ? `${formatLength(pad.holeDiameter, unit)} x ${len(pad.slotLength)}` : len(pad.holeDiameter)} />}

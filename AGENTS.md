@@ -146,7 +146,8 @@ npm run dist      # installers into desktop/release/ (electron-builder.js)
 
 ## Dependencies
 
-- Declare every package `src/` imports, including other packages' peers. That's why `format-si-unit`, `kicadts` and `schematic-symbols` are listed directly.
+- Declare every package `src/` imports, including other packages' peers. That's why `format-si-unit`, `kicadts`, `schematic-symbols` and `jspdf` (for `svg2pdf.js`) are listed directly.
+- `vitest.config.ts` aliases `svg2pdf.js` to its ES build: its `main` is a UMD build that finds no jsPDF under Node. The app's bundler takes the ES build itself.
 - React is a direct dependency at a pinned version, so only one copy resolves.
 - `occt-import-js` (LGPL-2.1, WASM) must stay a separate, replaceable file loaded lazily in a worker. Never inline it into a bundle.
 - `clipper2-wasm`'s loader imports Node's `module` on its Node path. Bundlers must replace it with an empty module in the browser (Vite already does).

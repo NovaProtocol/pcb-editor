@@ -10,6 +10,7 @@ import { LibraryPanel } from "../src/panels/LibraryPanel"
 import { PartEditor } from "../src/panels/PartEditor"
 import { projectApi } from "../src/store/projectStore"
 import { uiApi } from "../src/store/uiStore"
+import { choose, dropdown, shownIn, valueOf } from "./dropdown"
 
 // The library panel's project parts and the part editor, rendered for real: removing a part nothing
 // uses at once, asking before removing one that is placed, and editing one, saved as one undo step.
@@ -218,10 +219,49 @@ describe("the part editor", () => {
     expect(live().models).toEqual([{ part: part.id, footprint: "sot23_5_p0.95mm", model: step }])
   })
 
+  it("opens on its Pins tab from Fix pinout, and takes the user's word that they checked it, until Undo", () => {
+    render()
+    act(() => uiApi().openPartEditor(ldo.id, { tab: "pins" }))
+    expect(byLabel<HTMLInputElement>("Pin 3 name")).toBeTruthy()
+    // A part no supplier or database vouches for is unverified: Checks reports it, and the header says so.
+    expect(text()).toMatch(/Pinout from Sakura's memory/)
+    expect(text()).toContain("Unverified")
+    click(button("I checked this"))
+    expect(live().parts![0].source?.verified?.at).toBeTruthy()
+    expect(live().parts![0].id).toBe(ldo.id)
+    expect(text()).toMatch(/Checked against its datasheet by you/)
+    expect(button("I checked this")).toBeUndefined()
+    click(button("Undo"))
+    expect(live().parts![0].source?.verified).toBeUndefined()
+    expect(text()).toContain("Unverified")
+  })
+
+  it("puts a pin on a pad from the footprint's pad table, swapping it with the pin that was there", () => {
+    render()
+    click(byLabel("Edit TPS7A0233"))
+    click(button("Footprint"))
+    expect(valueOf("Pin on pad 1")).toBe("move:1")
+    choose("Pin on pad 1", "move:5")
+    expect(shownIn("Pin on pad 1")).toMatch(/OUT/)
+    expect(shownIn("Pin on pad 5")).toMatch(/IN/)
+    // Its unsaved pins aren't the ones the user would vouch for.
+    expect(button("I checked this")!.disabled).toBe(true)
+    click(button("Save"))
+    const pins = live().parts![0].pins
+    expect(pins.find((p) => p.name === "OUT")!.number).toBe("1")
+    expect(pins.find((p) => p.name === "IN")!.number).toBe("5")
+  })
+
   it("is read only for a viewer", () => {
     projectApi().open(live(), { revision: 0, role: "viewer" })
     render()
     click(byLabel("View TPS7A0233"))
+    click(button("Footprint"))
+    expect(dropdown("Pin on pad 1")).toBeNull()
+    expect(text()).toMatch(/1\s*IN/)
+    expect(button("I checked this")).toBeUndefined()
+    expect(button("Fix pinout")).toBeUndefined()
+    click(button("General"))
     expect(byLabel<HTMLInputElement>("Part name")!.closest("fieldset")!.disabled).toBe(true)
     expect(button("Save")).toBeUndefined()
     expect(button(/Remove from project/)).toBeUndefined()

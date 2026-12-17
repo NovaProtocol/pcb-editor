@@ -28,8 +28,8 @@ export type PourLook = "filled" | "outline" | "hidden"
 export const POUR_LOOKS: PourLook[] = ["filled", "outline", "hidden"]
 
 /** What the Export dialog makes (`panels/ExportDialog.tsx`). */
-export type ExportFormat = "fabrication" | "bom" | "pnp" | "kicad" | "altium" | "circuit-json" | "step" | "project"
-export const EXPORT_FORMATS: ExportFormat[] = ["fabrication", "bom", "pnp", "kicad", "altium", "circuit-json", "step", "project"]
+export type ExportFormat = "fabrication" | "bom" | "pnp" | "assembly" | "schematic-pdf" | "kicad" | "altium" | "circuit-json" | "step" | "project"
+export const EXPORT_FORMATS: ExportFormat[] = ["fabrication", "bom", "pnp", "assembly", "schematic-pdf", "kicad", "altium", "circuit-json", "step", "project"]
 
 /** Whether the KiCad and Altium exports carry the parts' 3D models, and whether the KiCad one copies KiCad's own library models too. */
 export interface ExportModelSettings {
@@ -73,11 +73,13 @@ export interface Settings {
   pours: PourLook
   /** The PCB view's snap grid in millimetres (0.25; 0.127 is 5 mil). */
   pcbGrid: number
-  /** What a track drawn or dragged by hand does to other nets' copper in its way: pushes it aside, walks round it, or ignores it (⇧R). */
+  /** What a track drawn or dragged by hand does to other nets' copper in its way: pushes it aside, walks round it, or ignores it. */
   routeMode: RouteMode
   /** The format the Export dialog opens on: the last one exported. */
   exportFormat: ExportFormat
   exportModels: ExportModelSettings
+  /** The assembly drawing labels parts by their line in the bill of materials, with the lines on the page, rather than by reference. */
+  assemblyBomNumbers: boolean
 }
 
 /** How wide Sakura's panel can be dragged, and how wide it starts. */
@@ -111,6 +113,7 @@ export const DEFAULT_SETTINGS: Settings = {
   routeMode: "push",
   exportFormat: "fabrication",
   exportModels: { kicad: true, kicadLibrary: false, altium: true },
+  assemblyBomNumbers: false,
 }
 
 const oneOf = <T extends string>(v: unknown, of: T[], fallback: T): T => (of.includes(v as T) ? (v as T) : fallback)
@@ -136,6 +139,7 @@ export function loadSettings(): Settings {
     routeMode: oneOf(stored?.routeMode, ROUTE_MODES, DEFAULT_SETTINGS.routeMode),
     exportFormat: oneOf(stored?.exportFormat, EXPORT_FORMATS, DEFAULT_SETTINGS.exportFormat),
     exportModels: exportModelsOf(stored?.exportModels),
+    assemblyBomNumbers: stored?.assemblyBomNumbers === true,
   }
   // The copilot used to take an Anthropic key pasted in here; don't leave one sitting in storage.
   if (stored && "anthropicApiKey" in stored) saveSettings(settings)

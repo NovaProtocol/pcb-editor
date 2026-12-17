@@ -3,6 +3,7 @@ import { isObject } from "../lib/guards"
 import { cleanBlockName } from "./blocks"
 import { clean, DEFAULT_TEXT_SIZE, isDrawingColor, isLineDash, isLineWeight } from "./drawings"
 import { normalizeNetChains } from "./netChains"
+import { normalizeDiffPairs } from "./diffPairs"
 import { normalizePoints, normalizeUnits } from "./pcbPoints"
 import { normalizeVia, unpackVias } from "./viaCodec"
 import { packDimensions, packGroups, packImages, defaultPartGroupId, unpackDimensions, unpackGroups, unpackImages, type DimensionStyleDef } from "./dimCodec"
@@ -330,7 +331,7 @@ function storedValue(key: string, value: unknown): unknown {
   }
   if (key === "zones") {
     const zones = value as Project["zones"]
-    return zones.some((z) => z.outline || z.kept) ? packZones(zones) : zones
+    return zones.some((z) => z.outline || z.kept || z.cutouts) ? packZones(zones) : zones
   }
   if (key === "footprints") {
     const footprints = value as Project["footprints"]
@@ -626,6 +627,14 @@ function normalizeSource(raw: unknown): PartSource | null {
       ...(typeof check.lcsc === "string" && { lcsc: check.lcsc }),
       verdict: check.verdict as NonNullable<PartSource["check"]>["verdict"],
       findings: strings(check.findings),
+    }
+  }
+  const verified = raw.verified
+  if (isObject(verified) && typeof verified.at === "string") {
+    out.verified = {
+      at: verified.at,
+      ...(typeof verified.by === "string" && verified.by && { by: verified.by }),
+      ...(typeof verified.userId === "string" && verified.userId && { userId: verified.userId }),
     }
   }
   return out
@@ -1161,6 +1170,7 @@ export function normalizeProject(raw: Partial<Project> & { id: string }): Projec
     images: images.length ? images : undefined,
     fonts: normalizeFonts((raw as { fonts?: unknown }).fonts, components),
     netChains: normalizeNetChains((raw as { netChains?: unknown }).netChains),
+    diffPairs: normalizeDiffPairs((raw as { diffPairs?: unknown }).diffPairs),
     points: normalizePoints((raw as { points?: unknown }).points),
     board,
     rules: normalizeRules(raw.rules),

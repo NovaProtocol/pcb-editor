@@ -9,12 +9,14 @@ import { isValidFootprint } from "../model/footprints"
 import { findPart } from "../model/library"
 import { componentFootprint, isPhysical, pcbCourtyard, pcbPads, schematicBounds, schematicPins } from "../model/instances"
 import { forgetStoredNets, sameStoredNet } from "../model/copperNets"
+import { NetLookFields } from "./NetLookFields"
 import { clearImportedNoConnect, importedNoConnectCount } from "../model/importMarks"
 import { cleanFlags, setFlags } from "../model/partFlags"
 import { areaNames, areasOfPart, partInAreas, partSheet } from "../model/placementAreas"
 import { isExact } from "../model/sheetItems"
 import { removeItems, updateComponent } from "../model/ops"
 import { partSourceLine } from "../model/partSource"
+import { PinoutTrust } from "./PinoutTrust"
 import { removeDimensions, removeImages } from "../model/boardObjects"
 import { selectedMountingHoles } from "../model/board"
 import { removeGraphics } from "../model/shapeOps"
@@ -36,8 +38,11 @@ import { parseOutlineSelectionId } from "../model/outlineOps"
 import { OutlineInspector } from "./OutlineInspector"
 import { PadInspector } from "./PadInspector"
 import { parsePadSelectionId, selectedPad } from "../model/padSelection"
-import { ZoneInspector } from "./ZonePanels"
-import { removeZones } from "../model/zoneOps"
+import { ZoneHoleInspector, ZoneInspector } from "./ZonePanels"
+import { removeFence, selectFence } from "./fenceActions"
+import { parseZoneHoleSelectionId, selectedZoneHoles } from "../editor/pcb/zoneEditing"
+import { removeZoneHoles } from "../model/zoneCutouts"
+import { removeZones, zoneRingPath } from "../model/zoneOps"
 import { Button, Field } from "../ui/controls"
 import { Tooltip } from "../ui/Tooltip"
 import { CommitInput, LengthInput, Row, Section, Switch, useLengthUnit } from "../ui/form"
@@ -51,6 +56,7 @@ import { MountingHolesInspector, ProjectInspector } from "./ProjectInspector"
 import { ComponentVariantsSection } from "./VariantPanels"
 import { DrawingInspector as BoardDrawingInspector, PartDrawingsSection } from "./ShapePanels"
 import { DimensionInspector, GroupSection, ImageInspector } from "./BoardObjectPanels"
+import { selectedGroups } from "../editor/pcb/groupActions"
 import { PartTextsSection, TextInspector } from "./TextPanels"
 import { removeBoardTexts, removePartText } from "../model/textOps"
 import { parseTextId, worldTexts } from "../model/texts"
@@ -68,6 +74,13 @@ const zoneKinds = (c: ComponentInstance): string => {
   const zones = componentFootprint(c)?.zones ?? []
   const keepouts = zones.filter((z) => z.keepout).length
   return [keepouts ? `${keepouts} keepout${keepouts === 1 ? "" : "s"}` : "", zones.length - keepouts ? `${zones.length - keepouts} pour${zones.length - keepouts === 1 ? "" : "s"}` : ""].filter(Boolean).join(", ")
+}
+
+/** The holes of a selection by zone, leaving out those of zones selected whole. */
+function zoneHolesByZone(selection: string[], zoneIds: string[]): Map<string, number[]> {
+  const out = new Map<string, number[]>()
+  for (const h of selectedZoneHoles(selection)) if (!zoneIds.includes(h.zone)) out.set(h.zone, [...(out.get(h.zone) ?? []), h.ring])
+  return out
 }
 
 export function Inspector() {
@@ -105,6 +118,10 @@ export function Inspector() {
     const sym = project.sheetSymbols?.find((x) => x.id === sheetIds[0])
     if (sym) return <SheetSymbolInspector sym={sym} project={project} />
   }
+  const hole = selection.length === 1 ? parseZoneHoleSelectionId(selection[0]) : null
+  const holeZone = hole ? project.zones.find((x) => x.id === hole.zone) : undefined
+  // A hole an undo took away is no hole to inspect.
+  if (hole && holeZone && zoneRingPath(holeZone, hole.ring)) return <ZoneHoleInspector project={project} zone={holeZone} ring={hole.ring} />
   const zoneIds = selectionIds(selection, "z")
   if (selection.length === 1 && zoneIds.length === 1) {
     const z = project.zones.find((x) => x.id === zoneIds[0])
@@ -179,6 +196,7 @@ export function Inspector() {
       [dimensions.length, "dimension"],
       [images.length, "image"],
       [zoneIds.length, "zone"],
+      [selectedZoneHoles(selection).length, "cutout"],
       [holes.length, "mounting hole"],
       [pads.length, "pad"],
       [sheetIds.length, "sheet"],
@@ -212,6 +230,8 @@ export function Inspector() {
               projectApi().commit((p) => {
                 let out = removeGraphics(removeItems(p, { components: comps, traces, vias }), drawings)
                 if (zoneIds.length) out = removeZones(out, zoneIds)
+                // Holes cut in zones (#428) go from zones that stay.
+                for (const [zone, rings] of zoneHolesByZone(selection, zoneIds)) out = removeZoneHoles(out, zone, rings)
                 out = removeBoardTexts(out, texts.flatMap((t) => (t.kind === "board" ? [(t.source as { id: string }).id] : [])))
                 for (const t of texts.filter((x) => x.kind === "user").sort((a, b) => b.index - a.index)) out = removePartText(out, t.owner, t.index)
                 if (dimSel.length) out = removeDimensions(out, dimSel)
@@ -231,6 +251,9 @@ export function Inspector() {
   // The project's pages; on the schematic, the sheet shown is in Overview, under the project.
   return <ProjectInspector project={project} />
 }
+
+/** Whether a net as the Inspector shows it is one: not a short, nor copper on no net. */
+const isNetName = (net: string) => net !== "Short circuit" && net !== "Not connected"
 
 /** Puts the selection on a sheet of its own (`moveSelectedToNewSheet`). */
 function MoveToSheetButton() {
@@ -285,6 +308,7 @@ function TraceInspector({ trace: t, net, project }: { trace: Trace; net: string;
       {t.net && net !== "Short circuit" && net !== t.net && <p className="text-[12px] text-ink-2">The board it came from puts this trace on {t.net}.</p>}
       <Row label="Length" value={formatLength(length, unit, true)} />
       <NetLengthSection project={project} net={net} />
+      {isNetName(net) && <NetLookFields project={project} net={net} />}
       {isArc && arc && <Row label="Radius" value={`${formatLength(arc.r, unit, true)}, ${Math.abs(Math.round((arc.sweep * 18000) / Math.PI) / 100)}°`} />}
       {isArc && (
         <div className="flex flex-wrap gap-1.5">
@@ -322,6 +346,8 @@ function TraceInspector({ trace: t, net, project }: { trace: Trace; net: string;
         <Select value={t.layer} options={stack.map((l) => ({ value: l, label: `${layerLabel(project.board, l)} copper` }))} onValueChange={(v) => setTrace(t.id, { layer: v as CopperLayer })} />
       </Field>
       {t.net && <ForgetNet project={project} from={{ trace: t.id }} />}
+      {/* A group of one track (a tuning pattern of 45° corners is one track): its block (name, Tune again, Remove meanders, Take apart) is here. */}
+      {selectedGroups(project, [`t:${t.id}`]).length > 0 && <GroupSection project={project} />}
     </Section>
   )
 }
@@ -376,6 +402,24 @@ const MOUNTINGS = [
   { value: "through_hole", label: "Through-hole" },
 ]
 
+/** A via of a via fence (#437): how many it has, and its vias selected or removed together. */
+function FenceRow({ project, fence }: { project: Project; fence: string }) {
+  const count = project.vias.filter((x) => x.fence === fence).length
+  return (
+    <div className="flex items-center justify-between gap-2 text-[12.5px] text-ink-2">
+      <span>Part of a via fence of {count}</span>
+      <span className="flex gap-1">
+        <Button variant="ghost" className="h-7 px-2" onClick={() => selectFence(fence)}>
+          Select all
+        </Button>
+        <Button variant="danger" className="h-7 px-2" onClick={() => uiApi().showNotice(removeFence(fence), "info")}>
+          Remove fence
+        </Button>
+      </span>
+    </div>
+  )
+}
+
 function ViaInspector({ via: v, net, project }: { via: Via; net: string; project: Project }) {
   const { minAnnularRing } = project.rules
   const micro = v.kind === "micro"
@@ -403,8 +447,10 @@ function ViaInspector({ via: v, net, project }: { via: Via; net: string; project
     <Section title="Via">
       <Row label="Kind" value={spanName} />
       <Row label="Net" value={v.net ? `${v.net} (stitching)` : net} mono />
+      {v.fence && <FenceRow project={project} fence={v.fence} />}
       {v.routedNet && net === "Short circuit" && <p className="text-[12px] text-danger">This via is on {v.routedNet}, but it touches copper of another net. Checks lists the short.</p>}
       {v.routedNet && net !== "Short circuit" && net !== v.routedNet && <p className="text-[12px] text-ink-2">The board it came from puts this via on {v.routedNet}.</p>}
+      {isNetName(v.net ?? net) && <NetLookFields project={project} net={v.net ?? net} />}
       {stack.length > 2 && (
         <div className="grid grid-cols-3 gap-2">
           <Field label="Type">
@@ -575,13 +621,17 @@ const NEW_BLOCK = "__new"
 /** Where a project part's pins and land came from, with the credit its data asks for. */
 function PartSourceLine({ spec }: { spec: Parameters<typeof partSourceLine>[0] }) {
   const line = partSourceLine(spec)
-  if (!line) return null
+  if (!line || !spec) return null
   return (
-    <p className="-mt-0.5 text-[11.5px] leading-snug text-ink-3" title={line.credit}>
-      <span className="font-[600] text-ink-2">{line.label}</span>
-      {line.detail ? `. ${line.detail}` : ""}
-      {line.credit && <span className="mt-0.5 block text-[10.5px]">{line.credit}</span>}
-    </p>
+    <>
+      <p className="-mt-0.5 text-[11.5px] leading-snug text-ink-3" title={line.credit}>
+        <span className="font-[600] text-ink-2">{line.label}</span>
+        {line.detail ? `. ${line.detail}` : ""}
+        {line.credit && <span className="mt-0.5 block text-[10.5px]">{line.credit}</span>}
+      </p>
+      {/* Where its pinout came from, the unverified mark Checks has for it, Fix pinout and I checked this (issue #230). */}
+      <PinoutTrust spec={spec} />
+    </>
   )
 }
 

@@ -76,6 +76,7 @@ const DRC_RULE: Readonly<Record<string, string>> = {
   length: "length_out_of_range",
   keepout: "items_not_allowed",
   "silk-over-copper": "silk_over_copper",
+  "diff-pair-uncoupled": "diff_pair_uncoupled_length_too_long",
 }
 
 /** KiCad's rule for each electrical check it has one for; `unconnected-pin` is the connectivity's own list of pins left open. */
@@ -97,7 +98,7 @@ const ERC_RULE: Readonly<Record<string, string>> = {
  * capacitor's distance, a tuning pattern's net off its target length (KiCad's `length_out_of_range` comes from a rule's `length` constraint only), and a
  * pour cut in pieces that only traces join.
  */
-const EDITOR_ONLY_DRC: ReadonlySet<string> = new Set(["via-in-pad", "outside-board", "decoupling", "tuning", "pour-split"])
+const EDITOR_ONLY_DRC: ReadonlySet<string> = new Set(["via-in-pad", "outside-board", "decoupling", "tuning", "pour-split", "diff-pair-gap"])
 /** An LED with no resistor and a two-pin part with both pins on one net: KiCad's ERC has neither. */
 const EDITOR_ONLY_ERC: ReadonlySet<string> = new Set(["bare-led", "shorted"])
 

@@ -25,7 +25,10 @@ const NONE: readonly string[] = []
 /** A rule area (keepout): not a pour, with no net and no fill. */
 export const isRuleArea = (z: Zone): boolean => z.keepout !== undefined
 
-/** Whether the zone is the editor's whole-board pour: no polygon, no rule area, and none of the settings only a polygon zone has. */
+/**
+ * Whether the zone is the editor's whole-board pour: no polygon, no rule area, and none of the settings only a polygon zone has. Cutouts drawn into it (#428) leave it the
+ * board's pour (planes, stitching, the pour menus), though the polygon engine fills it (`needsZoneEngine`).
+ */
 export function isWholeBoardPour(z: Zone): boolean {
   return (
     z.outline === undefined &&
@@ -55,7 +58,7 @@ export function isWholeBoardPour(z: Zone): boolean {
 export const hasPartZones = (project: Partial<Pick<Project, "footprints">>): boolean => !!project.footprints?.some((f) => f.zones?.length)
 
 /** Whether any zone of the project needs the polygon engine; when none does, every pour is filled as the editor always filled it. A zone of a part always does. */
-export const needsZoneEngine = (project: Pick<Project, "zones"> & Partial<Pick<Project, "footprints">>): boolean => project.zones.some((z) => !isWholeBoardPour(z)) || hasPartZones(project)
+export const needsZoneEngine = (project: Pick<Project, "zones"> & Partial<Pick<Project, "footprints">>): boolean => project.zones.some((z) => !isWholeBoardPour(z) || !!z.cutouts?.length) || hasPartZones(project)
 
 /** Whether the KiCad export writes the project's zones itself (`kicadZones.ts`) and not through the converter: any zone of the board, a pour of the whole board too, so a pour is one zone in the file and KiCad refills it. */
 export const kicadWritesZones = (project: Pick<Project, "zones"> & Partial<Pick<Project, "footprints">>): boolean => project.zones.length > 0 || hasPartZones(project)

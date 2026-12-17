@@ -1,14 +1,17 @@
-import { useMemo } from "react"
-import type { SchematicConnectivity } from "../model/connectivity"
-import { netLengths, padDieTimes, tuningPatterns, type NetLength } from "../model/netLengths"
+import { useState } from "react"
+import { standingWords, targetWords } from "../editor/pcb/lengthReadout"
+import { retunePattern, tuneNetNow } from "../editor/pcb/tuneTool"
+import { baseLineOf, removePattern } from "../model/lengthTuning"
 import { formatLength } from "../model/rules"
 import { layerLabel } from "../model/stack"
 import type { GenValue, PcbGroup, Project } from "../model/types"
-import { useConnectivity, usePcbAnalysis } from "../store/analysis"
-import { projectApi } from "../store/projectStore"
-import { Field } from "../ui/controls"
+import { projectApi, useProjectStore } from "../store/projectStore"
+import { uiApi } from "../store/uiStore"
+import { Button, Field } from "../ui/controls"
 import { LengthInput, Row, Section, useLengthUnit } from "../ui/form"
 import { TUNING_KEYS, updateGeneratorProps, type TuningKey } from "./generatorEdits"
+import { useBoardLengths } from "./LengthPanels"
+import { MeanderIcon } from "./TuneOptions"
 
 // X21: what the panels say of a generated item (a tuning pattern, a via stack, via stitching), of the board's net chains, and of a net's length.
 
@@ -52,7 +55,7 @@ export function GeneratorBlock({ group, project }: { group: PcbGroup; project: P
             />
           </Field>
         ))}
-      {tuning && <p className="text-[12px] text-ink-3">The numbers are kept for the next tuning; the tracks are not drawn again. Checks compares the net with the range.</p>}
+      {tuning && <TuningActions group={group} />}
       {rows.length > 0 && (
         <table className="w-full text-[12.5px]" aria-label="Parameters">
           <tbody>
@@ -65,6 +68,45 @@ export function GeneratorBlock({ group, project }: { group: PcbGroup; project: P
           </tbody>
         </table>
       )}
+    </div>
+  )
+}
+
+/**
+ * A tuning pattern's Tune again (its meanders drawn again to the numbers above: changing one does not draw them) and Remove meanders (the straight it
+ * replaced back). A pattern that does not say which straight it replaced (`base_line`) can only be taken apart.
+ */
+function TuningActions({ group }: { group: PcbGroup }) {
+  const viewer = useProjectStore((s) => s.role === "viewer")
+  const [said, setSaid] = useState<string | null>(null)
+  const redrawn = baseLineOf(group) !== null
+  return (
+    <div className="space-y-1.5">
+      <p className="text-[12px] text-ink-3">
+        {redrawn ? "Changing a number keeps it; Tune again draws the meanders to it." : "The numbers are kept for the next tuning; the tracks are not drawn again."} Checks compares the net with the range.
+      </p>
+      {redrawn && !viewer && (
+        <div className="flex flex-wrap gap-1.5">
+          <Button onClick={() => setSaid(retunePattern(group.id))} title="Draw the meanders again to the target, bends and spacing above">
+            <MeanderIcon size={14} /> Tune again
+          </Button>
+          <Button
+            onClick={() => {
+              const back = removePattern(projectApi().project!, group.id)
+              if (back) {
+                projectApi().commit(() => back.project)
+                // The straight that came back is selected in place of the meanders, which are gone.
+                uiApi().select([`t:${back.trace}`])
+              }
+              setSaid(back ? null : "That tuning pattern is gone")
+            }}
+            title="Take the meanders out and put back the straight track they replaced"
+          >
+            Remove meanders
+          </Button>
+        </div>
+      )}
+      {said && <p className="text-[12px] text-ink-2">{said}</p>}
     </div>
   )
 }
@@ -87,37 +129,41 @@ export function NetChainsSection({ project }: { project: Project }) {
   )
 }
 
-/**
- * The length report of a trace's net, when the project has something to add to the copper: a pad with a length inside its package, or a tuning pattern.
- * Other projects do not even look for it.
- */
+/** The length report of a trace's net: its copper, what its package adds, and its class's length target with how it stands against it. */
 export function NetLengthSection({ project, net }: { project: Project; net: string }) {
-  const needed = useMemo(() => tuningPatterns(project).length > 0 || padDieTimes(project).length > 0, [project])
-  return needed ? <NetLengthReport project={project} net={net} /> : null
-}
-
-/** The lengths of every net of the analysis shown, made once for it: selecting one piece of copper after another asked for all of them each time. */
-let lengthsKept: { project: Project; traceNet: ReadonlyMap<string, string | null>; lengths: Map<string, NetLength> } | null = null
-function netLengthOf(project: Project, conn: SchematicConnectivity, traceNet: ReadonlyMap<string, string | null>, viaNet: ReadonlyMap<string, string | null>, net: string): NetLength | undefined {
-  if (lengthsKept?.project !== project || lengthsKept.traceNet !== traceNet) {
-    lengthsKept = { project, traceNet, lengths: new Map(netLengths(project, conn, traceNet, viaNet).map((n) => [n.net, n])) }
-  }
-  return lengthsKept.lengths.get(net)
-}
-
-function NetLengthReport({ project, net }: { project: Project; net: string }) {
   const unit = useLengthUnit()
-  const conn = useConnectivity()
-  const pcb = usePcbAnalysis()
-  const l = useMemo(() => (conn && pcb ? netLengthOf(project, conn, pcb.traceNet, pcb.viaNet, net) : undefined), [project, conn, pcb, net])
-  if (!l) return null
+  const viewer = useProjectStore((s) => s.role === "viewer")
+  const [said, setSaid] = useState<string | null>(null)
+  const got = useBoardLengths(project)
+  const l = got?.lengths.get(net)
+  const s = got?.statuses.get(net)
+  if (!l && !s) return null
+  const off = !!s?.problem
   return (
     <div className="space-y-1" aria-label="Net length">
-      <Row label="Net tracks" value={formatLength(l.tracks, unit, true)} />
-      <Row label={`Net vias (${l.viaCount})`} value={formatLength(l.vias, unit, true)} />
-      <Row label="Net in package" value={formatLength(l.package, unit, true)} />
-      <Row label="Net total" value={formatLength(l.total, unit, true)} />
-      {l.packageDelay > 0 && <Row label="Delay in package" value={`${l.packageDelay} ps`} />}
+      {l && (
+        <>
+          <Row label="Net tracks" value={formatLength(l.tracks, unit, true)} />
+          {l.viaCount > 0 && <Row label={`Net vias (${l.viaCount})`} value={formatLength(l.vias, unit, true)} />}
+          {l.package > 0 && <Row label="Net in package" value={formatLength(l.package, unit, true)} />}
+          <Row label="Net total" value={formatLength(l.total, unit, true)} />
+          {l.packageDelay > 0 && <Row label="Delay in package" value={`${l.packageDelay} ps`} />}
+        </>
+      )}
+      {s && (
+        <>
+          <Row label={`Target (${s.rule.cls})`} value={targetWords(s)} />
+          <p className={`text-right text-[12px] ${off ? "text-danger" : "text-ink-3"}`} aria-label="Against its target">
+            {standingWords(s)}
+          </p>
+          {(s.problem === "short" || s.problem === "match") && !viewer && (
+            <Button onClick={() => setSaid(tuneNetNow(net))} title="Meanders on the net's longest straight pieces until it is at its target, with the tune tool's bends and spacing">
+              <MeanderIcon size={14} /> Tune length
+            </Button>
+          )}
+        </>
+      )}
+      {said && <p className="text-[12px] text-ink-2">{said}</p>}
     </div>
   )
 }

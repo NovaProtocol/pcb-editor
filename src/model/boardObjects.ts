@@ -149,8 +149,10 @@ export function moveDimension(d: BoardDimension, dx: number, dy: number): BoardD
 /**
  * A dimension turned a quarter turn counter-clockwise about a point (`PCB_DIM_ORTHOGONAL::Rotate` and `PCB_DIMENSION_BASE::Rotate`, pcbnew/pcb_dimension.cpp): its points and its text
  * place turn, its text turns with it, and an orthogonal one that measured along x measures along y; one that measured along y measures along x with its crossbar on the other side.
+ * A clockwise quarter (`quarter` -90) is three counter-clockwise ones.
  */
-export function rotateDimension(d: BoardDimension, about: Vec2): BoardDimension {
+export function rotateDimension(d: BoardDimension, about: Vec2, quarter: 90 | -90 = 90): BoardDimension {
+  if (quarter === -90) return rotateDimension(rotateDimension(rotateDimension(d, about), about), about)
   const turn = (p: Vec2): Vec2 => {
     const r = rotate90({ x: p.x - about.x, y: p.y - about.y }, 90)
     return { x: r6(about.x + r.x), y: r6(about.y + r.y) }

@@ -62,8 +62,8 @@ function shape(p: Exclude<SymbolPrimitive, { type: "text" }>, color: string): st
 
 type Primitive = PartDef["symbol"]["primitives"][number]
 
-/** A symbol KiCad drew, on the sheet as the editor draws it: the shapes, the fields and the pins' names and numbers. */
-function kicadSymbol(c: ComponentInstance, part: PartDef, color: string, transform: string): string {
+/** A symbol KiCad drew, on the sheet as the editor draws it: the shapes, the fields and the pins' names and numbers. `markup` keeps a pin's name as written (`~{RESET}`), for a print that draws KiCad's markup (`export/schematicPdf.ts`), rather than as `RESET#`. */
+function kicadSymbol(c: ComponentInstance, part: PartDef, color: string, transform: string, markup: boolean): string {
   const symbol = symbolOf(part, c)
   let shapes = ""
   for (const p of symbol.primitives) if (p.type !== "text") shapes += shape(p, color)
@@ -101,7 +101,7 @@ function kicadSymbol(c: ComponentInstance, part: PartDef, color: string, transfo
     // A pin switched to another function shows that function's name.
     const alt = c.pinAlt?.[label.number] ? pins.find((w) => w.pin === label.number)?.name : undefined
     for (const t of pinTexts(label, c.sch, symbol.pinNameOffset ?? 0.04, alt)) {
-      const shown = t.number ? t.text : pinDisplayName(t.text, "")
+      const shown = t.number || markup ? t.text : pinDisplayName(t.text, "")
       if (!shown) continue
       const anchor: TextAnchor = anchorFromAxes(t.h === "left" ? -1 : t.h === "right" ? 1 : 0, 0)
       out += text(c.sch.x + t.x, c.sch.y + t.y, shown, {
@@ -116,13 +116,13 @@ function kicadSymbol(c: ComponentInstance, part: PartDef, color: string, transfo
   return out
 }
 
-export function symbol(c: ComponentInstance, part: PartDef): string {
+export function symbol(c: ComponentInstance, part: PartDef, markup = false): string {
   const power = powerNetName(c, part)
   const color = power ? sch.power : sch.outline
   // The symbol is turned, then mirrored: `x` flips top to bottom, `y` left to right.
   const mirror = c.sch.mirror === "x" ? " scale(1,-1)" : c.sch.mirror === "y" ? " scale(-1,1)" : ""
   const transform = `translate(${n(c.sch.x)},${n(c.sch.y)})${mirror} rotate(${c.sch.rot})`
-  if (part.jumpers) return kicadSymbol(c, part, color, transform)
+  if (part.jumpers) return kicadSymbol(c, part, color, transform, markup)
   const isBox = part.category === "ICs" || part.refPrefix === "U" || part.category === "Connectors"
   const refText = power ?? c.ref
   const val = power ? "" : valueText(c, part)
@@ -232,14 +232,19 @@ function outline(c: Clash, px: number, grow = 0.06): string {
   return `<rect x="${n(b.minX - grow)}" y="${n(b.minY - grow)}" width="${n(b.maxX - b.minX + grow * 2)}" height="${n(b.maxY - b.minY + grow * 2)}" fill="rgba(207,58,61,0.12)" stroke="${sch.danger}" stroke-width="${n(Math.max(0.02, 1.6 * px))}" stroke-dasharray="${n(5 * px)} ${n(3 * px)}"/>`
 }
 
-/** The schematic over `box` at `size` pixels, with the measured problems outlined. `whole` is the project a sheet's view is of, which the sheet symbols' captions count the parts of. */
-export function schematicSvg(project: Project, box: Box, size: PixelSize, m: SchematicMeasure, whole: Project = project): string {
+/**
+ * The schematic over `box` at `size` pixels, with the measured problems outlined. `whole` is the project a sheet's view is of, which the
+ * sheet symbols' captions count the parts of. With no measure it is a print (the PDF's page, `export/schematicPdf.ts`): no problem
+ * outlines, no circles on unconnected pins, and no paper or tint outside the page, so it prints on white as KiCad and Altium print; and
+ * pins' names as written, KiCad's markup and all, which the PDF draws as the canvas does.
+ */
+export function schematicSvg(project: Project, box: Box, size: PixelSize, m?: SchematicMeasure | null, whole: Project = project): string {
   const px = (box.maxX - box.minX) / size.width
   const conn = getConnectivity(project)
   // The page under everything, as the canvas draws it: only the part of it in the box shows.
   const use = useAt(project, project.scope ?? "")
   const paper = paperOf(project, use.sheet)
-  let body = [paintOutside(paper, sch), ...paintPage(paper, titleBlockOf(project, use.path), sch, px)].map(node).join("")
+  let body = [...(m ? [paintOutside(paper, sch)] : []), ...paintPage(paper, titleBlockOf(project, use.path), sch, px)].map(node).join("")
   for (const f of blockFrames(project)) body += block(f, px)
   // The sheets below this one, as the canvas draws them.
   for (const sym of project.sheetSymbols?.length ? symbolsOnSheet(project, use.sheet) : []) {
@@ -257,14 +262,14 @@ export function schematicSvg(project: Project, box: Box, size: PixelSize, m: Sch
   for (const l of project.labels) body += isKicadLabel(l) ? kicadLabel(l, px) : label(l, px)
   for (const c of resolvedComponents(project)) {
     const part = findPart(c.partId)
-    if (part) body += symbol(c, part) + dnpMark(c)
+    if (part) body += symbol(c, part, !m) + dnpMark(c)
     else {
       const b = schematicBounds(c)
       body += `<rect x="${n(b.minX)}" y="${n(b.minY)}" width="${n(b.maxX - b.minX)}" height="${n(b.maxY - b.minY)}" fill="none" stroke="${sch.danger}" stroke-width="0.02"/>`
       body += text(c.sch.x, c.sch.y, `${c.ref}?`, { fill: sch.danger, size: SCH_TEXT })
     }
   }
-  for (const p of conn.unconnectedPins) {
+  for (const p of m ? conn.unconnectedPins : []) {
     body += `<circle cx="${n(p.pos.x)}" cy="${n(p.pos.y)}" r="${n(Math.max(0.03, 3 * px))}" fill="${sch.paper}" stroke="${sch.danger}" stroke-width="${n(1.2 * px)}"/>`
   }
   for (const p of conn.ncPins) {
@@ -274,6 +279,6 @@ export function schematicSvg(project: Project, box: Box, size: PixelSize, m: Sch
       `<line x1="${n(p.pos.x - d)}" y1="${n(p.pos.y - d)}" x2="${n(p.pos.x + d)}" y2="${n(p.pos.y + d)}"/>` +
       `<line x1="${n(p.pos.x - d)}" y1="${n(p.pos.y + d)}" x2="${n(p.pos.x + d)}" y2="${n(p.pos.y - d)}"/></g>`
   }
-  for (const c of [...m.symbolOverlaps, ...m.labelsOnSymbols, ...m.labelOverlaps, ...m.wiresThroughSymbols, ...m.textsOnSymbols, ...m.frameOverlaps, ...m.textsOnFrames, ...m.wiresThroughTitles, ...m.labelsOnTitles]) body += outline(c, px)
-  return svgDocument(box, size, sch.paper, body)
+  if (m) for (const c of [...m.symbolOverlaps, ...m.labelsOnSymbols, ...m.labelOverlaps, ...m.wiresThroughSymbols, ...m.textsOnSymbols, ...m.frameOverlaps, ...m.textsOnFrames, ...m.wiresThroughTitles, ...m.labelsOnTitles]) body += outline(c, px)
+  return svgDocument(box, size, m ? sch.paper : null, body)
 }

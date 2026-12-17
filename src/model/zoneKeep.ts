@@ -101,7 +101,9 @@ const zoneText = (() => {
 /** What a fill reads of the design rules. */
 function rulesText(project: Project, rounded: boolean): string {
   const r = project.rules
-  return J([r.clearance, r.pourClearance, r.pourMinWidth, r.thermalRelief, r.thermalSpokes, r.thermalSpokeWidth, r.thermalSpokeAngle, r.edgeClearance, r.holeClearance, r.minClearance, r.maxError, r.netClasses, r.defaultClass, r.netWidths ? 1 : 0, project.board.stack?.copper.length ?? 2], rounded)
+  // A class's colour and hidden ratsnest only change how the board is drawn (`netColors.ts`): a fill keeps through them.
+  const classes = r.netClasses?.some((c) => c.color || c.hideRatsnest) ? r.netClasses.map(({ color: _c, hideRatsnest: _h, ...c }) => c) : r.netClasses
+  return J([r.clearance, r.pourClearance, r.pourMinWidth, r.thermalRelief, r.thermalSpokes, r.thermalSpokeWidth, r.thermalSpokeAngle, r.edgeClearance, r.holeClearance, r.minClearance, r.maxError, classes, r.defaultClass, r.netWidths ? 1 : 0, project.board.stack?.copper.length ?? 2], rounded)
 }
 
 const itemTexts = [new WeakMap<CopperItem, string>(), new WeakMap<CopperItem, string>()]

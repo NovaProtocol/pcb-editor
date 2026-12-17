@@ -21,10 +21,15 @@ import {
   removeClearanceRule,
   removeNetClass,
   setClassField,
+  setClassLength,
   setClassPatterns,
   setClearanceRule,
   type ClassField,
+  type LengthField,
 } from "../model/netClasses"
+import { hasLengthRule, lengthStatuses, standingWords } from "../model/lengthTargets"
+import { DEFAULT_TUNE_SETTINGS, tuneNet } from "../model/lengthTuning"
+import { netLengths } from "../model/netLengths"
 import { addTrace, addVia, netTraceWidth, resolvePinSpec, updateComponent } from "../model/ops"
 import { pourMissNote } from "../model/pourReach"
 import { copperCount, copperLayers, viaBetween, viaLayers } from "../model/stack"
@@ -44,6 +49,7 @@ import type { ClearanceRule, ComponentInstance, CopperLayer, PcbSide, Project, V
 import { getConnectivity, getPcbAnalysis } from "../store/analysis"
 import type { JsonSchema, ToolOutcome } from "./tools"
 import { onBoard } from "../model/partFlags"
+import { addViaFence, fenceDefaults, fencesInTheWay, planViaFence, removeViaFence, skippedSentence, type FenceAlong, type FenceSides } from "../model/viaFence"
 
 // The copilot's PCB hands: put, turn, flip and lock parts, set a net's trace width, clear copper.
 // Kept apart from tools.ts, which wires these in with `...pcbToolSpecs`; this file imports only
@@ -787,9 +793,9 @@ const clearRoutingTool: PcbToolSpec = {
       return (nets.length > 0 && ids.has(netOf.get(item.id) ?? "")) || (touching?.some((t) => t.id === item.id) ?? false)
     }
     const includeLocked = input.include_locked === true
-    // The router remakes traces on every layer and through vias; a blind, buried or micro via is the user's.
+    // The router remakes traces on every layer and through vias; a blind, buried or micro via is the user's, and so is a via fence's.
     const traces = project.traces.filter((t) => wanted(t, analysis.traceNet, onParts?.traces) && (includeLocked || !t.locked))
-    const vias = project.vias.filter((v) => !v.net && v.kind === undefined && wanted(v, analysis.viaNet, onParts?.vias) && (includeLocked || !v.locked))
+    const vias = project.vias.filter((v) => !v.net && !v.fence && v.kind === undefined && wanted(v, analysis.viaNet, onParts?.vias) && (includeLocked || !v.locked))
     const lockedKept = includeLocked ? 0 : project.traces.filter((t) => t.locked && wanted(t, analysis.traceNet, onParts?.traces)).length
     if (!traces.length && !vias.length) {
       return ok(project, `There is no ${includeLocked ? "" : "unlocked "}copper to clear${nets.length || refs.length ? " there" : ""}.`, "No copper to clear")
@@ -835,7 +841,7 @@ function pruneLeftDangling(before: Project, traceIds: Set<string>, viaIds: Set<s
       return !!t && !t.locked && nets.has(was.traceNet.get(id) ?? null)
     }
     const v = viaOf.get(id)
-    return !!v && !v.locked && !v.net && nets.has(was.viaNet.get(id) ?? null)
+    return !!v && !v.locked && !v.net && !v.fence && nets.has(was.viaNet.get(id) ?? null)
   }
   // The pours as they were: what the removal changes of them does not change what leads nowhere, and filling them again is the slow part.
   const pruned = pruneDangling(after, analyzePcb(after, getConnectivity(after), { fills: was.zoneFills }), may, from)
@@ -854,7 +860,49 @@ const CLASS_SIZES: [string, ClassField, number, number][] = [
   ["trace_width", "traceWidth", 0.05, 10],
   ["via_diameter", "viaDiameter", 0.2, 5],
   ["via_drill", "viaDrill", 0.1, 3],
+  // #436: a differential pair's track width and gap, and the most of it that may run uncoupled (checked).
+  ["diff_pair_width", "diffPairWidth", 0.05, 10],
+  ["diff_pair_gap", "diffPairGap", 0.05, 10],
+  ["max_uncoupled", "diffPairMaxUncoupled", 0, 1000],
 ]
+
+/** #433: the length targets a class sets through the tool (mm): its nets' least and most length, and how close to its longest net they match. */
+const CLASS_LENGTHS: [string, LengthField][] = [
+  ["min_length", "minLength"],
+  ["max_length", "maxLength"],
+  ["match_tolerance", "matchTolerance"],
+]
+
+/** The class's nets' lengths against its targets, and with `tune` its short nets meandered to them (`tuneNet`, one edit with the rest): the board and what to say. */
+function classLengths(project: Project, cls: string, members: string[], tune: boolean): { project: Project; said: string } {
+  const own = project.rules.netClasses?.find((c) => c.name === cls)
+  if (!own || !hasLengthRule(own)) return { project, said: tune ? " The class sets no length (min_length, max_length or match_tolerance), so nothing was tuned." : "" }
+  const read = (q: Project) => {
+    const a = getPcbAnalysis(q)
+    const conn = getConnectivity(q)
+    return { a, conn, statuses: lengthStatuses(q, conn, new Map(netLengths(q, conn, a.traceNet, a.viaNet).map((l) => [l.net, l]))) }
+  }
+  let p = project
+  const tuned: string[] = []
+  if (tune) {
+    const first = read(p).statuses
+    for (const net of members) {
+      const st = first.get(net)
+      if (!st?.length || (st.problem !== "short" && st.problem !== "match")) continue
+      const { a, conn } = read(p)
+      const r = tuneNet({ project: p, conn, items: a.items, traceNet: a.traceNet, viaNet: a.viaNet }, net, DEFAULT_TUNE_SETTINGS)
+      if (r.status !== "none") p = r.project
+      tuned.push(sentence(r.message))
+    }
+    if (!tuned.length) tuned.push("No routed net of the class was short of its target, so nothing was tuned.")
+  }
+  const now = read(p).statuses
+  const rows = members.flatMap((n) => {
+    const x = now.get(n)
+    return x ? [`${x.net} ${x.length ? `${round(x.length.total, 2)} mm` : "not routed"}${x.length && x.problem ? ` (${standingWords(x)})` : ""}`] : []
+  })
+  return { project: p, said: `${tuned.length ? ` Tuned: ${tuned.join(" ")}` : ""}${rows.length ? ` Lengths: ${rows.join(", ")}.` : ""}` }
+}
 
 /** The named nets with pins, and a sentence that points to the near ones for a name that is not one of them. */
 function netNames(project: Project) {
@@ -881,7 +929,7 @@ const sentence = (m: string) => (/[.!?]$/.test(m.trim()) ? m.trim() : `${m.trim(
 const setNetClassTool: PcbToolSpec = {
   name: "set_net_class",
   description:
-    "Make, change or remove a net class: nets with their own clearance to every other net, trace width and via size, as KiCad's. Two nets keep the larger of their classes' clearances, so a Mains class at 2.5 mm holds its nets 2.5 mm from the rest while those keep the board's. Routing, pours and checks follow it: clear_routing and route_pcb its nets after a change. A size left out is Default's (the design rules); a width from set_net_width wins.",
+    "Make, change or remove a net class: nets with their own clearance to every other net, trace width and via size, as KiCad's. Two nets keep the larger of their classes' clearances, so a Mains class at 2.5 mm holds its nets 2.5 mm from the rest while those keep the board's. Routing, pours and checks follow it: clear_routing and route_pcb its nets after a change of size. A size left out is Default's (the design rules); a width from set_net_width wins. Differential pairs (USB_DP/USB_DN, D+/D-, found by name): diff_pair_width and diff_pair_gap size a pair, its two nets keep the gap not the clearance, and Checks hold it to the gap and to max_uncoupled mm uncoupled. route_pcb routes each net of a pair on its own at diff_pair_width, not side by side. Lengths: min_length, max_length and match_tolerance are what run_checks holds each net of the class to (its tracks, vias and the pads' package lengths; match: within the tolerance of the class's longest net, for a bus). tune true then meanders the routed nets that fall short up to their target (the longest of the class when it matches), on their straight pieces, clear of other copper; the reply lists each net's length. Route the class first; routing it again takes the meanders out.",
   input_schema: {
     type: "object",
     properties: {
@@ -890,7 +938,11 @@ const setNetClassTool: PcbToolSpec = {
       remove_nets: { type: "array", items: { type: "string" }, description: "Back to Default" },
       patterns: { type: "array", items: { type: "string" }, description: "Net name patterns (* and ?), replacing its own" },
       ...Object.fromEntries(CLASS_SIZES.map(([key]) => [key, { type: "number" }])),
-      reset: { type: "array", items: { type: "string", enum: CLASS_SIZES.map(([key]) => key) }, description: "Sizes back to Default" },
+      min_length: { type: "number", description: "mm; each net's routed length (tracks, vias, package) at least this" },
+      max_length: { type: "number" },
+      match_tolerance: { type: "number", description: "mm; every net within this of the class's longest (a bus)" },
+      tune: { type: "boolean", description: "Meander the class's routed nets short of their length targets up to them" },
+      reset: { type: "array", items: { type: "string", enum: [...CLASS_SIZES.map(([key]) => key), ...CLASS_LENGTHS.map(([key]) => key)] }, description: "Sizes or lengths back to Default (none)" },
       remove: { type: "boolean" },
     },
     required: ["name"],
@@ -918,13 +970,21 @@ const setNetClassTool: PcbToolSpec = {
       const v = Number(input[key])
       if (!(v >= min && v <= max)) problems.push(`${key} must be between ${min} and ${max} mm`)
     }
+    for (const [key] of CLASS_LENGTHS) {
+      if (input[key] === undefined) continue
+      const v = Number(input[key])
+      if (!(key === "match_tolerance" ? v >= 0 : v > 0) || !(v <= 10_000)) problems.push(`${key} must be ${key === "match_tolerance" ? "0" : "more than 0"} to 10000 mm`)
+    }
     if (problems.length) return fail(project, `Nothing was changed. ${problems.join(" ")}`)
 
     if (!existing) rules = addNetClass(rules, cls)
+    for (const [key, field] of CLASS_LENGTHS) if (input[key] !== undefined) rules = setClassLength(rules, cls, field, round(Number(input[key]), 4))
     for (const [key, field] of CLASS_SIZES) if (input[key] !== undefined) rules = setClassField(rules, cls, field, round(Number(input[key]), 4))
     for (const key of (input.reset ?? []) as string[]) {
       const field = CLASS_SIZES.find(([k]) => k === key)?.[1]
       if (field) rules = setClassField(rules, cls, field, undefined)
+      const length = CLASS_LENGTHS.find(([k]) => k === key)?.[1]
+      if (length) rules = setClassLength(rules, cls, length, undefined)
     }
     if (Array.isArray(input.patterns)) rules = setClassPatterns(rules, cls, input.patterns as string[])
     for (const n of nets) rules = assignNet(rules, n, cls)
@@ -932,17 +992,23 @@ const setNetClassTool: PcbToolSpec = {
     const v = classValuesOfClass(rules, cls)
     if (v.viaDrill >= v.viaDiameter) return fail(project, `Nothing was changed. The class's via drill (${len(v.viaDrill)} mm) must be smaller than its via diameter (${len(v.viaDiameter)} mm)`)
 
-    const next = { ...project, updatedAt: Date.now(), rules }
+    const ranged = rules.netClasses?.find((c) => c.name === cls)
+    if (ranged?.minLength !== undefined && ranged.maxLength !== undefined && ranged.minLength > ranged.maxLength) return fail(project, `Nothing was changed. The class's min_length (${ranged.minLength} mm) is more than its max_length (${ranged.maxLength} mm)`)
+
     const index = classIndex(rules)
-    const members = getConnectivity(next).nets.filter((n) => n.pins.length > 0 && index.classOf(n.name)?.name === cls).map((n) => n.name)
+    const members = getConnectivity(project).nets.filter((n) => n.pins.length > 0 && index.classOf(n.name)?.name === cls).map((n) => n.name)
+    // Only lengths changed: the copper stays right, and routing it again would take out the meanders.
+    const reroutes = !existing || nets.length > 0 || out.length > 0 || Array.isArray(input.patterns) || CLASS_SIZES.some(([k]) => input[k] !== undefined || ((input.reset ?? []) as string[]).includes(k))
+    const { project: next, said: lengthSaid } = classLengths({ ...project, updatedAt: Date.now(), rules }, cls, members, input.tune === true)
     const own = rules.netClasses!.find((c) => c.name === cls)!
     const size = (field: ClassField, label: string) => `${label} ${len(v[field] as number)} mm${own[field] === undefined ? " (Default's)" : ""}`
+    const pair = v.diffPairWidth !== undefined && v.diffPairGap !== undefined ? `, differential pair ${len(v.diffPairWidth)} mm wide ${len(v.diffPairGap)} mm apart${v.diffPairMaxUncoupled !== undefined ? ` (at most ${len(v.diffPairMaxUncoupled)} mm uncoupled)` : ""}` : ""
     const analysis = getPcbAnalysis(next)
     const errors = analysis.violations.filter((x) => x.severity === "error" && x.kind !== "unrouted").length
     const missed = [...new Set(next.zones.filter((z) => z.net && !z.keepout).map((z) => z.net))].map((net) => pourMissNote(next, analysis, net)).join("")
     return ok(
       next,
-      `Net class ${cls}${existing ? "" : " made"}: ${size("clearance", "clearance")}, ${size("traceWidth", "trace width")}, ${size("viaDiameter", "via")}/${len(v.viaDrill)} mm. Nets in it: ${members.join(", ") || "none yet"}. Two nets keep the larger of their classes' clearances; traces already down keep their place, so clear_routing them and route_pcb.${errors ? ` The board now has ${errors} check error(s); run_checks lists them.` : ""}${missed}`,
+      `Net class ${cls}${existing ? "" : " made"}: ${size("clearance", "clearance")}, ${size("traceWidth", "trace width")}, ${size("viaDiameter", "via")}/${len(v.viaDrill)} mm${pair}. Nets in it: ${members.join(", ") || "none yet"}.${reroutes ? " Two nets keep the larger of their classes' clearances; traces already down keep their place, so clear_routing them and route_pcb." : ""}${lengthSaid}${errors ? ` The board now has ${errors} check error(s); run_checks lists them.` : ""}${missed}`,
       `${existing ? "Changed" : "Made"} net class ${cls}`,
     )
   },
@@ -1529,6 +1595,54 @@ const inFill = (poly: FillPolygon, p: Vec2) => {
   return t(p)
 }
 
+/** place_vias with fence: a via fence along traces or the board's edge (`model/viaFence.ts`). */
+function viaFenceTool(project: Project, input: Record<string, unknown>): ToolOutcome {
+  const f = (input.fence ?? {}) as { along?: unknown; pitch?: unknown; gap?: unknown; sides?: unknown }
+  const asked = (Array.isArray(f.along) ? f.along : []).map((x) => String(x).trim()).filter(Boolean)
+  if (!asked.length) return fail(project, "fence.along is a list: trace ids, net names, or \"edge\"")
+  const analysis = getPcbAnalysis(project)
+  const nameOf = copperNetNames(project)
+  let along: FenceAlong
+  if (asked.includes("edge")) along = { kind: "edge" }
+  else {
+    const ids = new Set<string>()
+    const unknown: string[] = []
+    for (const a of asked) {
+      if (project.traces.some((t) => t.id === a)) ids.add(a)
+      else {
+        const of = project.traces.filter((t) => nameOf(analysis.traceNet.get(t.id)) === a || t.net === a)
+        if (of.length) for (const t of of) ids.add(t.id)
+        else unknown.push(a)
+      }
+    }
+    if (unknown.length) return fail(project, `No trace or routed net is ${unknown.join(", ")}: give trace ids (get_wiring lists them), net names with traces, or "edge"`)
+    along = { kind: "traces", ids: [...ids] }
+  }
+  const start = fenceDefaults(project, along, analysis)
+  const net = typeof input.net === "string" && input.net.trim() ? input.net.trim() : start.net
+  const { has, hint } = netNames(project)
+  if (!net) return fail(project, "Give net: the board has no ground net")
+  if (!has(net)) return fail(project, `No net named ${net}.${hint(net)}`)
+  const num = (v: unknown, min: number) => (typeof v === "number" && Number.isFinite(v) && v >= min ? round(v, 4) : undefined)
+  const sides = (["both", "left", "right"] as const).includes(f.sides as FenceSides) ? (f.sides as FenceSides) : "both"
+  const size = classValues(project.rules, net)
+  const settings = { net, pitch: num(f.pitch, 0.1) ?? start.pitch, gap: num(f.gap, 0) ?? start.gap, diameter: num(input.diameter, 0.1) ?? size.viaDiameter, drill: num(input.drill, 0.05) ?? size.viaDrill, sides }
+  if (!(settings.drill < settings.diameter)) return fail(project, `The drill (${len(settings.drill)} mm) must be smaller than the diameter (${len(settings.diameter)} mm)`)
+  const plan = planViaFence(project, analysis, along, settings)
+  const left = skippedSentence(plan.skipped)
+  // A fence laid again where one is: the old one's vias keep the new one's spots out, so say which fence to take out first.
+  const fences = new Set(project.vias.flatMap((v) => (v.fence ? [v.fence] : [])))
+  const there = !plan.vias.length && fences.size ? [...fencesInTheWay(project, planViaFence(project, analysis, along, settings, fences).vias)] : []
+  const again = there.length ? ` The via fence ${there.join(", ")} is there already: remove_fence it first to lay it again.` : ""
+  if (!plan.vias.length) return fail(project, plan.skipped.length ? `No via of the fence fits: ${left}.${analysis.zoneFills.some((z) => z.netName === net) ? "" : ` ${net} has no pour: set_pour it first.`}${again}` : "There is nothing to fence along")
+  const what = along.kind === "edge" ? "inside the board's edge" : `along ${along.ids.length} trace(s)`
+  return ok(
+    addViaFence(project, plan),
+    `Laid a via fence of ${plan.vias.length} ${net} vias ${what} (fence id ${plan.fence}): pitch ${len(settings.pitch)} mm, ${len(settings.gap)} mm gap, ${len(settings.diameter)}/${len(settings.drill)} mm vias${along.kind === "traces" ? `, ${sides === "both" ? "both sides" : `${sides} side`}` : ""}.${left ? ` Left out: ${left}.` : ""}`,
+    `Via fence of ${plan.vias.length} vias`,
+  )
+}
+
 /** Net names by the analysis' ids: "short" stays "short". */
 function copperNetNames(project: Project) {
   const names = new Map(getConnectivity(project).nets.map((n) => [n.id, n.name]))
@@ -1613,7 +1727,7 @@ const SNAP_STEP = 0.05
 const placeViasTool: PcbToolSpec = {
   name: "place_vias",
   description:
-    "Put vias on the board by themselves, one or many: a pin, trace or pour taken to another layer, or stitching. Each at a point (at: x, y in mm) or at a pin's pad centre (pin; via-in-pad only if the rules allow it). It takes the net of the pad, trace or pour it sits on and joins it with no trace; on no copper, give net. Size: its net class's, or diameter and drill; layers [from, to] for a blind or buried via. Checked like draw_trace's copper: a refused via is not placed and the reply names what is in the way; the others are. snap_mm (up to 1) moves a refused one to the nearest clear spot on the same copper. lock keeps them through route_pcb clear.",
+    "Put vias on the board by themselves, one or many: a pin, trace or pour taken to another layer, or stitching. Each at a point (at: x, y in mm) or at a pin's pad centre (pin; via-in-pad only if the rules allow it). It takes the net of the pad, trace or pour it sits on and joins it with no trace; on no copper, give net. Size: its net class's, or diameter and drill; layers [from, to] for a blind or buried via. Checked like draw_trace's copper: a refused via is not placed and the reply names what is in the way; the others are. snap_mm (up to 1) moves a refused one to the nearest clear spot on the same copper. lock keeps them through route_pcb clear. fence instead of vias lays a via fence: vias of net (default ground) each side of traces (along: trace ids or net names; sides) or inside the board edge (along: [\"edge\"]), every pitch mm, gap mm from the copper or edge, skipping spots that break clearance or miss a pour of the net. They share a fence id, kept by route_pcb clear; remove_fence takes it.",
   input_schema: {
     type: "object",
     properties: {
@@ -1634,9 +1748,24 @@ const placeViasTool: PcbToolSpec = {
       drill: { type: "number" },
       snap_mm: { type: "number" },
       lock: { type: "boolean" },
+      fence: {
+        type: "object",
+        properties: {
+          along: { type: "array", items: { type: "string" } },
+          pitch: { type: "number" },
+          gap: { type: "number" },
+          sides: { type: "string", enum: ["both", "left", "right"] },
+        },
+      },
+      remove_fence: { type: "string" },
     },
   },
   run: (project, input) => {
+    if (typeof input.remove_fence === "string") {
+      const r = removeViaFence(project, input.remove_fence.trim())
+      return r.removed ? ok(r.project, `Removed the via fence ${input.remove_fence}: ${r.removed} vias.`, "Removed a via fence") : fail(project, `No via fence has id ${input.remove_fence}`)
+    }
+    if (input.fence !== undefined) return viaFenceTool(project, input)
     // One via given without the list, as agents give it.
     const asks = (Array.isArray(input.vias) ? input.vias : input.at !== undefined || input.pin !== undefined ? [{ at: input.at, pin: input.pin }] : []) as { at?: unknown; pin?: unknown }[]
     if (!asks.length) return fail(project, "Give vias, a list of {at: [x, y]} or {pin: \"C1.2\"}")
@@ -1794,7 +1923,7 @@ export function copperRows(project: Project, scope: { nets?: ReadonlySet<string>
     const net = nameOf(analysis.viaNet.get(v.id)) ?? v.net ?? v.routedNet ?? null
     if (nets && !nets.has(net ?? "")) return []
     if (box && !pointInBox(v, box, v.diameter / 2)) return []
-    return [{ id: v.id, net, x: r3(v.x), y: r3(v.y), diameter: v.diameter, drill: v.drill, ...(v.kind && { layers: [v.from, v.to] }), ...(v.net && { stitching: true }), ...(v.locked && { locked: true }) }]
+    return [{ id: v.id, net, x: r3(v.x), y: r3(v.y), diameter: v.diameter, drill: v.drill, ...(v.kind && { layers: [v.from, v.to] }), ...(v.net && { stitching: true }), ...(v.locked && { locked: true }), ...(v.fence && { fence: v.fence }) }]
   })
   return { traces, vias }
 }

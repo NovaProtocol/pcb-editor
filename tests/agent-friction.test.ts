@@ -12,6 +12,7 @@ import type { WebSource } from "../src/ai/webSource"
 import { pinKey } from "../src/model/connectivity"
 import { pcbPads } from "../src/model/instances"
 import { modelAssignment, setModel } from "../src/model/models3d"
+import { cleanPartQuery, PART_QUERY } from "../src/model/supplier/query"
 import { createProject } from "../src/model/ops"
 import type { Model3D, Project } from "../src/model/types"
 import { getConnectivity } from "../src/store/analysis"
@@ -263,6 +264,18 @@ describe("the names agents reach for", () => {
     const parts = { search, part: vi.fn() } as unknown as SupplierPartsSource
     await run(createProject("p", ""), "find_part", { query: "10k 1% resistor=0603" }, { parts })
     expect(search).toHaveBeenCalledWith("10k 1 resistor 0603", undefined)
+  })
+
+  it("leaves a link out and cuts a long phrase to what the search takes, as the routes do (#298)", async () => {
+    const search = vi.fn(async () => ({ query: "", candidates: [], attribution: "" }))
+    const parts = { search, part: vi.fn() } as unknown as SupplierPartsSource
+    await run(createProject("p", ""), "find_part", { query: "TPS61023 from https://www.ti.com/lit/ds/symlink/tps61023.pdf" }, { parts })
+    expect(search).toHaveBeenLastCalledWith("TPS61023 from", undefined)
+    await run(createProject("p", ""), "find_part", { query: "boost converter ".repeat(6) }, { parts })
+    const [asked] = search.mock.lastCall as unknown as [string]
+    expect(asked).toHaveLength(63)
+    expect(PART_QUERY.test(asked)).toBe(true)
+    expect(cleanPartQuery("  %% ")).toBe("")
   })
 })
 

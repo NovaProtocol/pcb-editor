@@ -227,7 +227,7 @@ export function GroupSection({ project }: { project: Project }) {
           <Field label="Name">
             <CommitInput value={one.name} placeholder="No name" onCommit={(v) => projectApi().commit((p) => renameGroup(p, one.id, v))} />
           </Field>
-          <Row label="Holds" value={`${leafMembers(project, one).length} objects`} />
+          <Row label="Holds" value={((n) => `${n} ${n === 1 ? "object" : "objects"}`)(leafMembers(project, one).length)} />
           {one.gen && <GeneratorBlock group={one} project={project} />}
         </>
       )}

@@ -10,5 +10,3 @@ export const ROUTE_MODE_HINT: Record<RouteMode, string> = {
   walk: "Goes round other nets' copper and moves nothing",
   ignore: "Goes where it is drawn; what it comes too near is shown, and the checks report it",
 }
-/** The mode after `m`, as ⇧R steps through them. */
-export const nextRouteMode = (m: RouteMode): RouteMode => ROUTE_MODES[(ROUTE_MODES.indexOf(m) + 1) % ROUTE_MODES.length]

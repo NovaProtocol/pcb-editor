@@ -44,18 +44,26 @@ import { DRAG_FOLLOW_ITEMS, getConnectivity, getLiveAnalysis, useFillTick } from
 import { reportPointer, reportViewport, stopFollowing } from "../../store/presence"
 import { isCreatedHere, projectApi, useProjectStore } from "../../store/projectStore"
 import { copperShown, cycleOtherLayers, selectionIds, uiApi, useUi } from "../../store/uiStore"
+import { openFenceDialog, useFenceUi, type FencePreview } from "../../store/fenceUi"
+import { deleteZoneHoles, startZoneCutout } from "../../panels/cutoutActions"
+import { takesCutout } from "../../model/zoneCutouts"
+import { zoneBox } from "../../model/zones"
 import { PeerCursors, PeerSelections } from "../PeerLayer"
 import { clampLayer, copperLayers, layerLabel, layerOfKicadName, viaLayers } from "../../model/stack"
 import { arcOf, closestPointOnArc, isArcTrace, pointArcDistance } from "../../model/arcTracks"
 import { makeArcTrace, makeVia, moveArcPoint, moveVias, nextCopperLayer } from "../../model/layerOps"
 import { litTrack, selectedTrack, traceD } from "./traceGraphics"
 import { dragSegment, dragVertex, planSegmentDrag, planVertexDrag, snapSegmentMove, type SegmentDrag, type VertexDrag } from "../../model/traceDrag"
-import { applyShove, nextRouteMode, placeVia, ROUTE_MODE_LABEL, samePush, type Head, type RouteSpec, type ShoveState, type ShoveWorld } from "../../model/shove"
+import { applyShove, placeVia, samePush, type Head, type RouteSpec, type ShoveState, type ShoveWorld } from "../../model/shove"
 import { withPartZones } from "../../model/partZones"
 import { dropCorners, fixHead, headTo, newRun, openRoute, piecesOn, pushedDrag, stageOf, worldOf, type RouteRun, type RouteSession } from "./interactiveRoute"
+import { pairEnd, pairSkew, pairSpecOf, startPair, type PairRouting } from "./pairRouting"
+import { pairHead, pairTraces, type PairHead } from "../../model/shove/pair"
+import { pathLength } from "../../model/shove/geom"
+import type { PairPads, PairPaths } from "../../model/pairRoute"
 import { hitIndex, netCopper } from "./hitIndex"
 import { stitchingVias, viaShown } from "./viaRoles"
-import { byOpacity, fadedPaths, mergedPaths, padPaths, viaPaths, type PathPiece } from "./boardPaths"
+import { byOpacity, fadedPaths, mergedPaths, padPaths, ratsnestPaths, viaPaths, type PathPiece } from "./boardPaths"
 import { CanvasHint } from "../schematic/SchematicEditor"
 import { PointMark, ShapeDraw, shapeLayerColor } from "./ShapeGraphics"
 import { worldPoints } from "../../model/pcbPoints"
@@ -76,21 +84,32 @@ import {
   type DrawTool,
   type ShapeVisibility,
 } from "./shapeEditing"
-import { copperColor, copperLook, otherSideOpacity, PCB } from "../theme"
-import { addZone, deleteZoneCorner, insertZoneCorner, makeZone, moveZone, setZoneCorner } from "../../model/zoneOps"
+import { copperColor, copperLook, netCopperLook, netPadColor, netRatsnestColor, netViaColor, otherSideOpacity, PCB, type CopperLook } from "../theme"
+import { netLooks, netLooksById, shownRatsnest } from "../../model/netColors"
+import { addZoneCutout } from "../../model/zoneCutouts"
+import { addZone, deleteZoneCorner, insertZoneCorner, makeZone, moveZone, moveZoneHole, setZoneCorner } from "../../model/zoneOps"
 import { OtherZoneFills, ZoneOutlines, ZonePreview } from "./ZoneDraw"
 import { nonCopperFills } from "../../model/nonCopperFill"
-import { closesPolygon, cornerAt, KEEPOUT_TOOL_KEY, midpointAt, PLACEMENT_TOOL_KEY, selectedZoneIds, zonesAt, zoneSelectionId, ZONE_TOOL_KEY } from "./zoneEditing"
+import { closesPolygon, cornerAt, holesAt, KEEPOUT_TOOL_KEY, midpointAt, parseZoneHoleSelectionId, PLACEMENT_TOOL_KEY, selectedZoneHoles, selectedZoneIds, zoneHoleRings, zoneHoleSelectionId, zonesAt, zoneSelectionId, ZONE_TOOL_KEY } from "./zoneEditing"
+import { boardLengths, standingWords, targetWords } from "./lengthReadout"
+import { tuneAt, useTune } from "./tuneTool"
+import { trackLength } from "../../model/netLengths"
+import type { SchematicConnectivity } from "../../model/connectivity"
 import { defaultPlacement } from "../../model/placementAreas"
 import { Tooltip } from "../../ui/Tooltip"
-import { Viewport, type StillLayer, type ViewportHandle, type ViewportPointerEvent, type ViewTransform } from "../viewport"
+import { hasTextSelection, screenBox, toScreen, toWorld, Viewport, type StillLayer, type ViewportHandle, type ViewportPointerEvent, type ViewTransform } from "../viewport"
 import { isTyping } from "../../ui/keys"
 import { onBoard } from "../../model/partFlags"
 import { padItemIndex, padSelectionId, parsePadSelectionId, selectedPad } from "../../model/padSelection"
 import { PickMenu, pickRows, type PickRow } from "./PickMenu"
 import { menuEntries, PcbContextMenu, type MenuEntry, type MenuTarget } from "./PcbContextMenu"
-import { deleteSelected, flipSelected, partsOf, pcbGrid, registerBoardFit, rotateSelected, stepActiveLayer } from "./pcbActions"
-import { AT_LEFT, AT_MIDDLE } from "../../ui/canvasInset"
+import { BoardFind } from "./FindBox"
+import { deleteSelected, flipBoardView, flipSelected, partsOf, pcbGrid, quarterTurn, registerBoardFit, rotateSelected, stepActiveLayer } from "./pcbActions"
+import { labelTransform, layerDrawOrder, readableText } from "./bottomView"
+import { AT_LEFT, AT_MIDDLE, AT_RIGHT } from "../../ui/canvasInset"
+import { boxMiddle, placedBox, placeSelection } from "../../model/boardCopy"
+import { copyBoardSelection, duplicateBoardSelection, hasBoardClip, pasteBoardClip, registerBoardPaste, tellNotes } from "./boardClipboard"
+import { ArrayDialog } from "./ArrayDialog"
 
 /** The snap grid a PCB view starts with (mm); the one in use is the user's choice, `settings.pcbGrid` (`pcbGrid`). */
 export const PCB_GRID = 0.25
@@ -113,6 +132,8 @@ export type Hit =
   | { type: "boardHandle" }
   /** A zone with a polygon, by its outline or its copper (`z:<id>`). */
   | { type: "zone"; id: string }
+  /** A hole cut in a zone (#428), by its edge or anywhere inside it (`zh:<zone>:<ring>`). */
+  | { type: "zoneHole"; zone: string; ring: number }
   /** A piece of the board's own outline (`o:<path>:<piece>`). */
   | { type: "outline"; path: number; seg: number }
 
@@ -129,18 +150,23 @@ type Mode =
   | { kind: "outline"; what: "vertex" | "mid" | "move"; path: number; index: number; start: Vec2; moved: boolean }
   /** The zone or keepout tool part way through: the corners so far. */
   | { kind: "zone"; keepout: boolean; /** X20: a placement area: a rule area that keeps no one out and holds the parts of a sheet. */ placing?: boolean; points: Vec2[] }
-  /** Dragging a corner of a zone (`vertex`), or the whole zone (`move`). */
-  | { kind: "zoneEdit"; what: "vertex" | "move"; id: string; ring: number; index: number; start: Vec2; moved: boolean }
+  /**
+   * Dragging a corner of a zone (`vertex`), or the whole zone (`move`); a hole of it alone when `ring` is 1 or more. `insert` is the corner added
+   * from an edge's dot: each move remakes it on the drag's base before moving it, as the base has no such corner.
+   */
+  | { kind: "zoneEdit"; what: "vertex" | "move"; id: string; ring: number; index: number; start: Vec2; moved: boolean; insert?: { index: number; at: Vec2 } }
   /** The slot tool, one end placed. */
   | { kind: "slot"; a: Vec2 }
   /** `width` is set once W has picked a preferred width; until then the net's width applies. */
-  | { kind: "route"; layer: CopperLayer; points: Vec2[]; netId: string | null; diagonalFirst: boolean; width?: number; /** X4: the next piece is an arc track; `mid` is the point on it that has been clicked (null before that). */ arc?: { mid: Vec2 | null } }
+  | { kind: "route"; layer: CopperLayer; points: Vec2[]; netId: string | null; diagonalFirst: boolean; width?: number; /** X4: the next piece is an arc track; `mid` is the point on it that has been clicked (null before that). */ arc?: { mid: Vec2 | null }; /** #436: a differential pair routed together: `points` are its centreline (`pairRouting.ts`). */ pair?: PairRouting }
   /** Dragging one of the three points of a selected arc track. */
   | { kind: "arcEdit"; id: string; index: 0 | 1 | 2; moved: boolean }
   /** Dragging a segment of a straight track square to itself, its neighbours following (`model/traceDrag.ts`). */
   | { kind: "segmentDrag"; plan: SegmentDrag; start: Vec2; moved: boolean }
   /** Dragging a corner of a selected straight track. */
   | { kind: "vertexDrag"; plan: VertexDrag; moved: boolean }
+  /** ⌘V: what was pasted follows the pointer from `start` until a click drops it; `made` is the board with it pasted there, `sel` what it made, turned `turn` degrees about `about` (R); `notes` what the paste left out, said at the drop. */
+  | { kind: "paste"; start: Vec2; made: Project; sel: string[]; turn: number; about: Vec2; notes: string[] }
 
 /** Whether a tool, or what is under way, draws something at the pointer (a route, a drawing, a zone, a via to place): only then does a move draw the editor again. */
 const drawsAtCursor = (tool: string, m: Mode) =>
@@ -239,6 +265,12 @@ export function hitsUnder(p: Project, at: Vec2, tol: number, layer: CopperLayer,
   return out
 }
 
+/** #433: the track the tune tool acts on under the pointer: the first track there, on any layer, the active one first (pours and silkscreen do not hide it). */
+function tuneTrackAt(p: Project, at: Vec2, tol: number, layer: CopperLayer, items: CopperItem[]): Extract<Hit, { type: "trace" }> | null {
+  for (const h of hitsAt(p, at, tol, layer, items, [], { copper: true })) if (h.type === "trace") return h
+  return null
+}
+
 /** Everything under the pointer, in the order a click picks it: what is drawn on top first. A thing may come more than once. */
 function* hitsAt(p: Project, at: Vec2, tol: number, layer: CopperLayer, items: CopperItem[], fills: ZoneFill[] = [], { copper = false } = {}): Generator<Hit> {
   const bb = boardBox(p)
@@ -317,14 +349,22 @@ function* hitsAt(p: Project, at: Vec2, tol: number, layer: CopperLayer, items: C
   if (shapes.length) for (const s of shapesAt(shapes, at, tol * 0.5, vis)) yield shapeHit(s)
   // A part's own silkscreen on the other side, and a designator outside its courtyard.
   if (ui.layers.silk) yield* partSilkHits(index, at, tol * 0.5, (c) => !alone || c.pcb.side === alone)
+  // Parts of the side in front first (the bottom's, seen from below), as their silkscreen is drawn over the other side's.
   const parts = index.partGrid.near({ minX: at.x, minY: at.y, maxX: at.x, maxY: at.y })
-  for (let i = parts.length - 1; i >= 0; i--) {
-    const { c, courtyard } = index.parts[parts[i]]
-    if (alone && c.pcb.side !== alone) continue
-    if (pointInBox(at, courtyard)) yield { type: "component", id: c.id }
+  for (const pass of front === "top" || front === "bottom" ? [true, false] : [null]) {
+    for (let i = parts.length - 1; i >= 0; i--) {
+      const { c, courtyard } = index.parts[parts[i]]
+      if (alone && c.pcb.side !== alone) continue
+      if (pass !== null && (c.pcb.side === front) !== pass) continue
+      if (pointInBox(at, courtyard)) yield { type: "component", id: c.id }
+    }
   }
-  // A zone with a polygon, by its edge or its copper, where nothing above it is.
+  // A hole cut in a zone by its edge, then a zone with a polygon by its edge or its copper, where nothing above it is, then a hole anywhere inside
+  // it: there is nothing else in a hole to click.
+  const holed = p.zones.some((z) => (z.outline?.length ?? 0) > 1 || !!z.cutouts?.length)
+  if (holed) for (const h of holesAt(p, at, tol, layer, false)) yield { type: "zoneHole", ...h }
   if (p.zones.some((z) => z.outline)) for (const id of zonesAt(p, at, tol, layer, fills)) yield { type: "zone", id }
+  if (holed) for (const h of holesAt(p, at, tol, layer)) yield { type: "zoneHole", ...h }
   // The board's own outline, last: a part or copper on the edge is picked before it.
   if (p.board.outline?.paths.length) {
     const paths = p.board.outline.paths
@@ -360,6 +400,7 @@ function hitSelectionId(h: Hit | null): string | null {
   if (h.type === "outline") return outlineSelectionId(h.path, h.seg)
   if (h.type === "image") return h.id
   if (h.type === "zone") return zoneSelectionId(h.id)
+  if (h.type === "zoneHole") return zoneHoleSelectionId(h.zone, h.ring)
   return null
 }
 
@@ -423,6 +464,8 @@ export function PcbEditor() {
   const hiddenShapeLayers = useUi((s) => s.hiddenShapeLayers)
   const otherLayers = useUi((s) => s.settings.otherLayers)
   const pourLook = useUi((s) => s.settings.pours)
+  /** The board seen from below (⇧F): the view mirrored, the layers drawn the other way, text turned back to read (`bottomView.ts`). */
+  const flipped = useUi((s) => s.boardFlipped)
   const drawLayer = useUi((s) => s.drawLayer)
   const uiSlotWidth = useUi((s) => s.slotWidth)
   const drawWidth = useUi((s) => s.drawWidth)
@@ -440,6 +483,30 @@ export function PcbEditor() {
   const cursorRef = useRef<Vec2 | null>(null)
   const [hover, setHover] = useState<Hit | null>(null)
   const [fitBox] = useState(() => boardBox(project))
+
+  /** ⌘V: the clip pasted with its middle at `where` (the pointer, else the middle of the view), following the pointer until a click drops it. */
+  const startPaste = useCallback((where?: Vec2) => {
+    const base = projectApi().project
+    if (!base || projectApi().role === "viewer" || modeRef.current.kind !== "idle") return
+    const t = vpRef.current?.transform()
+    const el = vpRef.current?.element()
+    const at = where ?? uiApi().cursor ?? (t && el ? toWorld(t, { x: el.clientWidth / 2, y: el.clientHeight / 2 }) : null)
+    if (!at) return
+    const res = pasteBoardClip(base, at, pcbGrid())
+    if (!res) return
+    const start = snapPoint(at, pcbGrid())
+    const box = placedBox(res.project, res.selection)
+    projectApi().beginTransient()
+    projectApi().setTransient(() => res.project)
+    uiApi().select(res.selection)
+    const next: Mode = { kind: "paste", start, made: res.project, sel: res.selection, turn: 0, about: box ? snapPoint(boxMiddle(box), pcbGrid()) : start, notes: res.notes }
+    modeRef.current = next
+    setMode(next)
+  }, [])
+
+  /** What is being pasted, `by` from where it was pasted and turned as the paste is. */
+  const followPaste = (m: Extract<Mode, { kind: "paste" }>, by: Vec2) =>
+    projectApi().setTransient(() => placeSelection(m.made, m.sel, { dx: by.x, dy: by.y, turn: m.turn, about: m.about }))
   const [note, setNote] = useState<string | null>(null)
   const routeMode = useUi((s) => s.settings.routeMode)
   /** The route being drawn with push and shove (`interactiveRoute.ts`): what it has put down, and the session of the piece being drawn. */
@@ -451,6 +518,8 @@ export function PcbEditor() {
   const posture = useRef<{ from: Vec2; dir: Vec2 | null; manual: boolean } | null>(null)
   /** The piece from the last corner to the pointer, as push and shove made it (null while there is none to draw). */
   const [head, setHead] = useState<Head | null>(null)
+  /** #436: where a pair route ends when the pointer is on copper of its nets (`pairEnd`), as the last snap found it. */
+  const pairEndRef = useRef<{ at: Vec2; end: PairPads } | null>(null)
   /** A drag of a track's copper with push and shove: the board it began on, and how far the last move that could be made went. */
   const dragShove = useRef<{ world: ShoveWorld; ok: number } | null>(null)
   /** Where that drag last could go (a segment's move, a corner's place). */
@@ -472,6 +541,8 @@ export function PcbEditor() {
   const sch = useMemo(() => getConnectivity(project), [project])
   const fillTick = useFillTick((s) => s.tick)
   const pcb = useMemo(() => getLiveAnalysis(project), [project, fillTick])
+  // #434: each net's colour and whether its ratsnest is drawn, by the analysis's net ids, made again only when the rules or the nets change.
+  const looks = useMemo(() => netLooksById(project.rules, sch.nets), [project.rules, sch])
   const selected = useMemo(() => new Set(selection), [selection])
   /**
    * The stitching vias (`stitchingVias`), asked for at most once a render. A drag asks for the board before it (`dragBase`), whose copper they were
@@ -520,6 +591,18 @@ export function PcbEditor() {
     // A tool that draws at the pointer starts where the pointer is, not where the last such tool left it.
     setCursor(cursorRef.current)
   }, [tool])
+
+  // What the tune tool said last: for a few seconds, and not past the tool. Its last pattern goes with it too: a setting changed the next time the tool
+  // is picked is for the next click, not a pattern made before.
+  const tuneSaid = useTune((s) => s.said)
+  useEffect(() => {
+    if (tool !== "tune" && (useTune.getState().said || useTune.getState().last)) useTune.setState({ said: null, last: null })
+  }, [tool])
+  useEffect(() => {
+    if (!tuneSaid) return
+    const timer = setTimeout(() => useTune.setState({ said: null }), 6000)
+    return () => clearTimeout(timer)
+  }, [tuneSaid])
 
   const drawStyle = () => ({ layer: drawLayer, width: drawWidth ?? defaultDrawWidth(drawLayer) })
 
@@ -587,7 +670,11 @@ export function PcbEditor() {
   const routeSession = (m: Routing): RouteSession => {
     const run = routeRun()
     const api = projectApi()
-    run.session ??= openRoute(api.transientBase ?? api.project!, run, m.points[0], m.netId, m.layer)
+    if (!run.session) {
+      run.session = openRoute(api.transientBase ?? api.project!, run, m.points[0], m.netId, m.layer)
+      // A pair joins the board at its two pads: a pushed track is never swept across either.
+      if (m.pair) run.session.stages[0].state.routeAnchors = [m.pair.start.p, m.pair.start.n]
+    }
     return run.session
   }
 
@@ -624,8 +711,22 @@ export function PcbEditor() {
   const routeSnap = (m: Extract<Mode, { kind: "route" }>, world: Vec2, free: boolean): { at: Vec2; hit: Hit | null } => {
     const snapped = snapTarget(world, free)
     const net = hitNet(snapped.hit)
+    if (m.pair) {
+      // A pair ends between copper of its two nets side by side; anywhere else its centreline goes to the grid.
+      const end = pairEnd(m.pair, net, snapped.at, world)
+      pairEndRef.current = end
+      if (end) return { at: end.at, hit: snapped.hit }
+      return { at: free ? { x: round(world.x, 3), y: round(world.y, 3) } : snapPoint(world, pcbGrid()), hit: null }
+    }
     if (!m.netId || !net || net === m.netId || uiApi().settings.routeMode === "ignore") return snapped
     return { at: free ? { x: round(world.x, 3), y: round(world.y, 3) } : snapPoint(world, pcbGrid()), hit: null }
+  }
+
+  /** #436: a pair's piece to `to`: to between its end pads when the last snap put the pointer on them. */
+  const pairHeadTo = (s: RouteSession, m: Routing, to: Vec2): PairHead => {
+    const end = pairEndRef.current && samePoint(pairEndRef.current.at, to, 1e-9) ? pairEndRef.current.end : null
+    const prefer = s.head && !s.head.reached ? pathLength(s.head.path) : undefined
+    return pairHead(stageOf(s), pairSpecOf(m.pair!, m.layer, m.points), to, uiApi().settings.routeMode, m.diagonalFirst, end, prefer)
   }
 
   /** The piece from the route's last corner to `to`, pushing (or going round) what is in its way, and the board shown with what it pushed. */
@@ -633,7 +734,7 @@ export function PcbEditor() {
     if (m.arc) return null
     const run = routeRun()
     const s = routeSession(m)
-    const h = headTo(s, routeSpec(m, endNet), to, uiApi().settings.routeMode, m.diagonalFirst)
+    const h = m.pair ? pairHeadTo(s, m, to) : headTo(s, routeSpec(m, endNet), to, uiApi().settings.routeMode, m.diagonalFirst)
     s.head = h
     s.to = to
     setHead(h)
@@ -648,9 +749,11 @@ export function PcbEditor() {
    * Put the route's corners so far on the board (and `extra` after them), with what they pushed (`push`, else what the corners clicked pushed) and
    * whatever `then` adds: one undo step. The piece's session ends; a route that goes on opens another on the board as it then is.
    */
-  const commitRoute = useCallback((m: Routing, extra: Vec2[] = [], push?: ShoveState | null) => {
+  const commitRoute = useCallback((m: Routing, extra: Vec2[] = [], push?: ShoveState | null, pairPaths?: PairPaths) => {
     const points = [...m.points, ...extra]
     const api = projectApi()
+    // A pair puts down its two traces: to where the last click got (the corners so far), or the paths it finished with.
+    const pair = m.pair ? (pairPaths ?? pairTraces(pairSpecOf(m.pair, m.layer, m.points), m.points.slice(-1))) : null
     const run = api.transientBase ? routeRef.current : null
     const pushes = push !== undefined ? push : run?.session ? stageOf(run.session) : null
     routeRef.current = null
@@ -659,6 +762,11 @@ export function PcbEditor() {
       // Copper drawn by hand is not locked: only Sakura locks, and an edit never does.
       let q = run ? piecesOn(run, p) : p
       if (pushes) q = applyShove(q, pushes)
+      if (pair && m.pair) {
+        // Nothing past the start pads (Esc straight after the click): nothing is put down, as for one trace.
+        if (points.length >= 2 && pair.p.length >= 2 && pair.n.length >= 2) for (const pts of [pair.p, pair.n]) q = addTrace(q, { layer: m.layer, width: m.pair.width, points: pts }).project
+        return q
+      }
       if (points.length >= 2) q = addTrace(q, { layer: m.layer, width: m.width ?? netTraceWidth(q.rules, netNameOf(q, m.netId)), points }).project
       return q
     }
@@ -723,6 +831,22 @@ export function PcbEditor() {
   /** Make the zone the clicks so far describe, on the layer shown, and select it so its properties are at hand. */
   const commitZone = useCallback((m: Extract<Mode, { kind: "zone" }>) => {
     const p = projectApi().project!
+    // A cutout armed for a zone (`startZoneCutout`): the polygon is cut out of it, and the hole it makes is selected to edit.
+    const cutInto = m.keepout || m.placing ? null : uiApi().cutoutOf
+    if (cutInto) {
+      const res = addZoneCutout(p, cutInto, m.points)
+      if ("error" in res) {
+        setNote(res.error)
+        return
+      }
+      projectApi().commit((x) => {
+        const again = addZoneCutout(x, cutInto, m.points)
+        return "error" in again ? x : again.project
+      })
+      uiApi().select([res.ring !== null ? zoneHoleSelectionId(cutInto, res.ring) : zoneSelectionId(cutInto)])
+      uiApi().setPcbTool("select")
+      return
+    }
     const nets = getConnectivity(p).nets.filter((n) => n.pins.length > 0 && !n.name.startsWith("Net-"))
     // A split plane armed from the Copper menu (`startSplitPlane`) gives the copper zone its net and a priority above the plane.
     const draft = m.keepout || m.placing ? null : uiApi().zoneDraft
@@ -770,7 +894,7 @@ export function PcbEditor() {
         const made = makeVia(p0, end, opts).via
         const got = placeVia(stageOf(s), routeSpec(m), path, { diameter: made.diameter, drill: made.kind === "micro" ? 0 : made.drill, layers: viaLayers(p0.board, made) }, mode)
         if (!got) {
-          setNote(mode === "push" ? "No room for a via here: what is round it cannot be pushed far enough" : "No room for a via here (⇧R pushes what is in the way)")
+          setNote(mode === "push" ? "No room for a via here: what is round it cannot be pushed far enough" : "No room for a via here: other copper is in the way (Routing › Push moves it)")
           return
         }
         path = got.path
@@ -789,6 +913,14 @@ export function PcbEditor() {
     if (native.button !== 0) return
     const p = projectApi().project!
     const m = modeRef.current
+    if (m.kind === "paste") {
+      // The click drops the paste where it is: one undo step with the paste itself.
+      projectApi().endTransient()
+      uiApi().select(m.sel)
+      tellNotes(m.notes)
+      setMode({ kind: "idle" })
+      return
+    }
     const { at, hit } = snapTarget(e.world, native.altKey)
 
     if (m.kind === "route" && m.arc) {
@@ -818,6 +950,29 @@ export function PcbEditor() {
       return
     }
 
+    if (m.kind === "route" && m.pair) {
+      // #436: a pair's piece to the click; on copper of its two nets side by side, the pair is finished.
+      const { at: to } = routeSnap(m, e.world, native.altKey)
+      const end = pairEndRef.current && samePoint(pairEndRef.current.at, to, 1e-9)
+      const h = updateHead(postured(m, e.world, to), to) as PairHead | null
+      if (end && h?.reached && !h.crossed) {
+        commitRoute(m, h.path.slice(1), h.state, h.pair)
+        setMode({ kind: "idle" })
+      } else if (m.points.length > 1 && samePoint(to, m.points[m.points.length - 1])) {
+        commitRoute(m)
+        setMode({ kind: "idle" })
+      } else if (end && h?.crossed) {
+        setNote(`${m.pair.pName} and ${m.pair.nName} are the other way round here, so the traces would cross: finish the pair short of these pads (Esc) and cross the two by hand, one through a via`)
+      } else if (!h || h.path.length < 2) {
+        setNote(uiApi().settings.routeMode === "ignore" ? "The pair is already there" : "No room for the pair there: other copper is in the way (Routing › Ignore draws it anyway)")
+      } else {
+        const points = [...m.points, ...h.path.slice(1)]
+        fixHead(routeSession(m), h, points.length)
+        setMode({ ...m, points })
+      }
+      return
+    }
+
     if (m.kind === "route") {
       // The piece to the click as push and shove makes it: round what is in the way, or pushing it, or stopped short of it.
       const { at: to, hit: on } = routeSnap(m, e.world, native.altKey)
@@ -830,7 +985,7 @@ export function PcbEditor() {
         commitRoute(m, path.slice(1), h?.state)
         setMode({ kind: "idle" })
       } else if (path.length < 2) {
-        setNote(uiApi().settings.routeMode === "push" ? "Nothing in the way can be pushed far enough to go there" : "No way there: other copper is in the way (⇧R pushes it)")
+        setNote(uiApi().settings.routeMode === "push" ? "Nothing in the way can be pushed far enough to go there" : "No way there: other copper is in the way (Routing › Push moves it)")
       } else {
         const points = [...m.points, ...path.slice(1)]
         if (h) fixHead(routeSession(m), h, points.length)
@@ -913,6 +1068,15 @@ export function PcbEditor() {
       return
     }
 
+    if (tool === "tune") {
+      // #433: meanders on the straight piece clicked, until its net is the length it should be (one edit); a pattern clicked is drawn again. A track
+      // over a pad (its end) is still the track.
+      const track = tuneTrackAt(p, e.world, tol(), activeLayerNow(), getLiveAnalysis(p).items)
+      if (!track) useTune.setState({ said: "Click a straight piece of a track to tune its net's length" })
+      else tuneAt(track.id, track.seg, track.point)
+      return
+    }
+
     if (tool === "route") {
       let netId: string | null = null
       let startLayer = activeLayerNow()
@@ -920,15 +1084,26 @@ export function PcbEditor() {
         netId = hit.netId
         if (!hit.pad.layers.includes(startLayer)) startLayer = hit.pad.layers[0]
       } else if (hit?.type === "trace") {
-        netId = pcb.traceNet.get(hit.id) ?? null
+        netId = getLiveAnalysis(p).traceNet.get(hit.id) ?? null
         startLayer = hit.layer
       } else if (hit?.type === "via") {
-        netId = pcb.viaNet.get(hit.id) ?? null
+        netId = getLiveAnalysis(p).viaNet.get(hit.id) ?? null
       }
       uiApi().setActiveLayer(startLayer)
       routeRef.current = null
       posture.current = null
+      pairEndRef.current = null
       setHead(null)
+      // #436: on copper of a differential pair's net, with the other net's beside it, the two are routed together from between them.
+      // The board's copper as it is now (the render's analysis can be from before the last edit's connections came): the via just put down is on its net.
+      const started = startPair(p, getConnectivity(p), getLiveAnalysis(p), netId, at, startLayer, e.world)
+      if (started && "pair" in started) {
+        const pr = started.pair
+        setMode({ kind: "route", layer: startLayer, points: [{ x: round((pr.start.p.x + pr.start.n.x) / 2), y: round((pr.start.p.y + pr.start.n.y) / 2) }], netId, diagonalFirst: false, width: pr.width, pair: pr })
+        if (!pr.fromClass) setNote(`${pr.className} sets no differential pair width and gap: the pair uses its trace width and clearance (set them in Rules › Net classes)`)
+        return
+      }
+      if (started) setNote(started.note)
       setMode({ kind: "route", layer: startLayer, points: [at], netId, diagonalFirst: false })
       return
     }
@@ -998,11 +1173,37 @@ export function PcbEditor() {
       if (mid) {
         projectApi().beginTransient()
         projectApi().setTransient((base) => ({ ...base, zones: base.zones.map((z) => (z.id === zone0.id ? insertZoneCorner(z, mid.ring, mid.index, mid.at) : z)) }))
-        setMode({ kind: "zoneEdit", what: "vertex", id: zone0.id, ring: mid.ring, index: mid.index + 1, start: e.world, moved: true })
+        setMode({ kind: "zoneEdit", what: "vertex", id: zone0.id, ring: mid.ring, index: mid.index + 1, start: e.world, moved: true, insert: { index: mid.index, at: mid.at } })
+        return
+      }
+    }
+    // The corners and edge middles of a selected hole (#428) likewise, a whole-board pour's too.
+    const hsel = selectedZoneHoles(uiApi().selection)
+    const hole0 = hsel.length === 1 ? hsel[0] : null
+    const holeZone = hole0 ? p.zones.find((z) => z.id === hole0.zone) : undefined
+    if (hole0 && holeZone && !native.shiftKey) {
+      const reach = tol() * 1.3
+      const c = cornerAt(holeZone, e.world, reach, hole0.ring)
+      if (c) {
+        projectApi().beginTransient()
+        setMode({ kind: "zoneEdit", what: "vertex", id: holeZone.id, ring: c.ring, index: c.index, start: e.world, moved: false })
+        return
+      }
+      const mid = midpointAt(holeZone, e.world, reach, hole0.ring)
+      if (mid) {
+        projectApi().beginTransient()
+        projectApi().setTransient((base) => ({ ...base, zones: base.zones.map((z) => (z.id === holeZone.id ? insertZoneCorner(z, mid.ring, mid.index, mid.at) : z)) }))
+        setMode({ kind: "zoneEdit", what: "vertex", id: holeZone.id, ring: mid.ring, index: mid.index + 1, start: e.world, moved: true, insert: { index: mid.index, at: mid.at } })
         return
       }
     }
     const h = hitTest(p, e.world, tol(), activeLayerNow(), pcb.items, pcb.zoneFills)
+    if (h?.type === "zoneHole" && !native.shiftKey) {
+      uiApi().select([zoneHoleSelectionId(h.zone, h.ring)])
+      projectApi().beginTransient()
+      setMode({ kind: "zoneEdit", what: "move", id: h.zone, ring: h.ring, index: 0, start: e.world, moved: false })
+      return
+    }
     if (h?.type === "zone" && !native.shiftKey) {
       uiApi().select([zoneSelectionId(h.id)])
       projectApi().beginTransient()
@@ -1142,6 +1343,11 @@ export function PcbEditor() {
       setMode({ ...m, current: e.world })
       return
     }
+    if (m.kind === "paste") {
+      const raw = { x: e.world.x - m.start.x, y: e.world.y - m.start.y }
+      followPaste(m, native.altKey ? { x: round(raw.x, 3), y: round(raw.y, 3) } : snapPoint(raw, pcbGrid()))
+      return
+    }
     if (m.kind === "drag") {
       const raw = { x: e.world.x - m.start.x, y: e.world.y - m.start.y }
       const delta = native.altKey ? { x: round(raw.x, 3), y: round(raw.y, 3) } : snapPoint(raw, pcbGrid())
@@ -1201,10 +1407,11 @@ export function PcbEditor() {
         const raw = { x: e.world.x - m.start.x, y: e.world.y - m.start.y }
         const delta = free ? { x: round(raw.x, 3), y: round(raw.y, 3) } : snapPoint(raw, pcbGrid())
         if (!m.moved && delta.x === 0 && delta.y === 0) return
-        projectApi().setTransient((base) => ({ ...base, zones: base.zones.map((z) => (z.id === m.id ? moveZone(z, delta.x, delta.y) : z)) }))
+        projectApi().setTransient((base) => ({ ...base, zones: base.zones.map((z) => (z.id !== m.id ? z : m.ring >= 1 ? moveZoneHole(z, m.ring, delta.x, delta.y) : moveZone(z, delta.x, delta.y))) }))
       } else {
         const to = free ? { x: round(e.world.x, 3), y: round(e.world.y, 3) } : snapPoint(e.world, pcbGrid())
-        projectApi().setTransient((base) => ({ ...base, zones: base.zones.map((z) => (z.id === m.id ? setZoneCorner(z, m.ring, m.index, to) : z)) }))
+        const ins = m.insert
+        projectApi().setTransient((base) => ({ ...base, zones: base.zones.map((z) => (z.id === m.id ? setZoneCorner(ins ? insertZoneCorner(z, m.ring, ins.index, ins.at) : z, m.ring, m.index, to) : z)) }))
       }
       if (!m.moved) setMode({ ...m, moved: true })
       return
@@ -1240,7 +1447,8 @@ export function PcbEditor() {
         setHover(null)
         return
       }
-      const h = hitTest(project, e.world, tol(), layer, pcb.items, pcb.zoneFills)
+      // The tune tool points at the track its click would tune (`tuneTrackAt`): a pour over it, or its being on another layer, does not hide it.
+      const h = uiApi().pcbTool === "tune" ? tuneTrackAt(project, e.world, tol(), layer, pcb.items) : hitTest(project, e.world, tol(), layer, pcb.items, pcb.zoneFills)
       setHover((prev) => (hitSelectionId(prev) === hitSelectionId(h) && prev?.type === h?.type ? prev : h))
     }
   }
@@ -1329,14 +1537,16 @@ export function PcbEditor() {
       !h || !id
         ? { kind: "board" }
         : h.type === "pad" || h.type === "component"
-          ? { kind: "parts", clicked: h.type === "pad" ? h.pad.componentId : h.id }
+          ? { kind: "parts", clicked: h.type === "pad" ? h.pad.componentId : h.id, ...(h.type === "pad" && { netId: h.netId }) }
           : h.type === "trace"
-            ? { kind: "copper", what: "track", netId: pcb.traceNet.get(h.id) ?? null }
+            ? { kind: "copper", what: "track", netId: pcb.traceNet.get(h.id) ?? null, id: h.id }
             : h.type === "via"
-              ? { kind: "copper", what: "via", netId: pcb.viaNet.get(h.id) ?? null }
+              ? { kind: "copper", what: "via", netId: pcb.viaNet.get(h.id) ?? null, id: h.id }
               : h.type === "zone"
                 ? { kind: "zone", id: h.id }
-                : { kind: "other", id }
+                : h.type === "zoneHole"
+                  ? { kind: "zoneHole", zone: h.zone, ring: h.ring }
+                  : { kind: "other", id }
     setPicker(null)
     setMenu({
       at: e.screen,
@@ -1349,6 +1559,7 @@ export function PcbEditor() {
         fit: () => vpRef.current?.fit(boardBox(projectApi().project!)),
         note: setNote,
         inspect: () => uiApi().openPanel("inspect"),
+        paste: () => startPaste(e.world),
       }),
     })
   }
@@ -1364,11 +1575,18 @@ export function PcbEditor() {
     } else if (m.kind === "zone") {
       commitZone(m)
       setMode({ kind: "idle" })
+    } else if (m.kind === "paste") {
+      projectApi().cancelTransient()
+      uiApi().clearSelection()
+      setMode({ kind: "idle" })
     } else if (m.kind === "idle") {
-      // A right click on a corner of the selected zone takes the corner away (the polygon keeps three); anywhere else it opens the menu.
+      // A right click on a corner of the selected zone or hole takes the corner away (the polygon keeps three); anywhere else it opens the menu.
       const zsel = selectedZoneIds(uiApi().selection)
-      const z = zsel.length === 1 ? projectApi().project!.zones.find((x) => x.id === zsel[0]) : undefined
-      const c = z ? cornerAt(z, e.world, tol() * 1.3) : null
+      const hsel = selectedZoneHoles(uiApi().selection)
+      const holeOf = hsel.length === 1 && !zsel.length ? hsel[0] : null
+      const zid = zsel.length === 1 ? zsel[0] : holeOf?.zone
+      const z = zid ? projectApi().project!.zones.find((x) => x.id === zid) : undefined
+      const c = z ? cornerAt(z, e.world, tol() * 1.3, holeOf?.ring) : null
       if (z && c) projectApi().commit((x) => ({ ...x, zones: x.zones.map((q) => (q.id === z.id ? deleteZoneCorner(q, c.ring, c.index) : q)) }))
       else openMenu(e)
     }
@@ -1386,9 +1604,15 @@ export function PcbEditor() {
       const drawKey = !e.altKey ? drawToolForKey(key, e.shiftKey) : undefined
       if (key === "escape") {
         if (m.kind === "route") {
+          // Esc finishes the route where it got to and leaves the route tool (a right click finishes it and stays in the tool).
           commitRoute(m)
           setMode({ kind: "idle" })
+          uiApi().setPcbTool("select")
         } else if (m.kind === "draw" || m.kind === "dim" || m.kind === "zone") {
+          setMode({ kind: "idle" })
+        } else if (m.kind === "paste") {
+          projectApi().cancelTransient()
+          uiApi().clearSelection()
           setMode({ kind: "idle" })
         } else if (m.kind === "drag" || m.kind === "resize" || m.kind === "outline" || m.kind === "zoneEdit" || m.kind === "arcEdit" || m.kind === "segmentDrag" || m.kind === "vertexDrag") {
           projectApi().cancelTransient()
@@ -1399,6 +1623,18 @@ export function PcbEditor() {
           uiApi().clearSelection()
           uiApi().setPcbTool("select")
           uiApi().setHighlightNet(null)
+        }
+        return
+      }
+      if (m.kind === "paste") {
+        // R turns what is being pasted a quarter turn, counter-clockwise as seen as R turns a selection (`quarterTurn`), Shift+R the other way;
+        // the board's other keys wait for the click that drops it.
+        if (key === "r") {
+          const next = { ...m, turn: (m.turn + quarterTurn(e.shiftKey) + 360) % 360 }
+          modeRef.current = next
+          setMode(next)
+          const at = cursorRef.current ?? next.start
+          followPaste(next, snapPoint({ x: at.x - next.start.x, y: at.y - next.start.y }, pcbGrid()))
         }
         return
       }
@@ -1425,11 +1661,23 @@ export function PcbEditor() {
           }
         }
         const session = projectApi().transientBase ? (routeRef.current?.session ?? null) : null
-        if (key === "r" && e.shiftKey) {
-          // The piece to the pointer is worked out again the new way (the effect on `routeMode`).
-          const next = nextRouteMode(uiApi().settings.routeMode)
-          uiApi().updateSettings({ routeMode: next })
-          setNote(`Routing: ${ROUTE_MODE_LABEL[next]}`)
+        if (m.pair && key === "d") {
+          // #436: one trace instead, from the copper clicked (a pad escape): the pair starts again from the two traces' ends.
+          if (m.points.length > 1) setNote("D routes one trace from where the pair began: take the corners back first (Backspace)")
+          else {
+            if (routeRef.current) routeRef.current.session = null
+            pairEndRef.current = null
+            redraw({ kind: "route", layer: m.layer, points: [m.pair.start[m.pair.own]], netId: m.netId, diagonalFirst: m.diagonalFirst })
+            setNote(`${m.pair.own === "p" ? m.pair.pName : m.pair.nName} on its own`)
+          }
+        } else if (m.pair && (key === "v" || key === "a" || key === "w")) {
+          setNote(
+            key === "v"
+              ? "A pair changes layer at two vias: finish it here, put a via on each trace, and route the pair on from them"
+              : key === "a"
+                ? "A pair is routed with straight and 45° pieces"
+                : `The pair is ${m.pair.className}'s pair width and gap: change them in Rules › Net classes`,
+          )
         } else if (key === "v") placeViaAndSwitch()
         else if (key === "a") redraw({ ...m, arc: m.arc ? undefined : { mid: null } })
         else if (key === "/") {
@@ -1529,13 +1777,11 @@ export function PcbEditor() {
         stepActiveLayer(key === "pagedown" ? 1 : -1)
       } else if (key === "f" && !e.shiftKey) {
         if (!flipSelected()) vpRef.current?.fit(boardBox(projectApi().project!))
-      } else if (key === "r" && e.shiftKey && (tool === "route" || m.kind === "segmentDrag" || m.kind === "vertexDrag" || viasAlone(m))) {
-        // How the route (or a dragged track) meets other copper: push it, walk round it, or ignore it.
-        const next = nextRouteMode(uiApi().settings.routeMode)
-        uiApi().updateSettings({ routeMode: next })
-        setNote(`Routing: ${ROUTE_MODE_LABEL[next]}`)
+      } else if (key === "f" && e.shiftKey && !e.altKey) {
+        // The board seen from below, or from above again (KiCad's Flip board view, Altium's V B).
+        flipBoardView()
       } else if (key === "r") {
-        const said = rotateSelected()
+        const said = rotateSelected(e.shiftKey)
         if (said) setNote(said)
       } else if (key === "delete" || key === "backspace") {
         const res = deleteSelected()
@@ -1547,7 +1793,7 @@ export function PcbEditor() {
     return () => window.removeEventListener("keydown", onKey)
   }, [commitRoute, commitDraw, commitZone, placeViaAndSwitch, tool])
 
-  // A routing mode picked while routing (⇧R, the toolbar, the palette) applies to the piece to the pointer at once.
+  // A routing mode picked while routing (the toolbar, the palette) applies to the piece to the pointer at once.
   useEffect(() => {
     const m = modeRef.current
     const at = cursorRef.current
@@ -1568,6 +1814,41 @@ export function PcbEditor() {
       if (m.kind === "route" && projectApi().transientBase && routeRef.current) commitRoute(m)
     },
     [commitRoute],
+  )
+
+  // Copy, paste and duplicate (⌘C, ⌘V, ⌘D): what each makes is `boardClipboard.ts`'s. A paste follows the pointer until a click drops it.
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (isTyping(e) || !(e.metaKey || e.ctrlKey) || e.altKey || e.shiftKey) return
+      const key = e.key.toLowerCase()
+      if ((key !== "c" && key !== "v" && key !== "d") || modeRef.current.kind !== "idle") return
+      if (key === "c") {
+        // Text selected on the page (Sakura's reply, a panel) is copied as text.
+        if (!hasTextSelection() && copyBoardSelection()) e.preventDefault()
+        return
+      }
+      if (key === "d") {
+        // The browser's own ⌘D (a bookmark) is never what a press on the board means.
+        e.preventDefault()
+        if (projectApi().role !== "viewer") duplicateBoardSelection(pcbGrid())
+        return
+      }
+      if (projectApi().role === "viewer") return
+      if (!hasBoardClip()) return
+      e.preventDefault()
+      startPaste()
+    }
+    window.addEventListener("keydown", onKey)
+    return () => window.removeEventListener("keydown", onKey)
+  }, [startPaste])
+
+  // The palette's and the right-click menu's Paste is this view's ⌘V; leaving the view mid-paste drops nothing.
+  useEffect(() => registerBoardPaste(startPaste), [startPaste])
+  useEffect(
+    () => () => {
+      if (modeRef.current.kind === "paste") projectApi().cancelTransient()
+    },
+    [],
   )
 
   // Group and ungroup, as KiCad has them (Ctrl or Cmd G, with Shift to take a group apart).
@@ -1597,7 +1878,7 @@ export function PcbEditor() {
     return { a: t.points[hover.seg], b: t.points[hover.seg + 1] }
   })()
   const r = Math.min(project.board.cornerRadius, project.board.width / 2, project.board.height / 2)
-  const cursorCss = tool === "route" || mode.kind === "route" || isDrawTool(tool) || tool === "text" || tool === "dimension" || tool === "zone" || tool === "keepout" || tool === "placement" ? "crosshair" : tool === "via" ? "cell" : hover?.type === "boardHandle" ? "nwse-resize" : mode.kind === "vertexDrag" ? "move" : hoveredSegment ? acrossCursor(hoveredSegment.a, hoveredSegment.b) : "default"
+  const cursorCss = tool === "route" || tool === "tune" || mode.kind === "route" || isDrawTool(tool) || tool === "text" || tool === "dimension" || tool === "zone" || tool === "keepout" || tool === "placement" ? "crosshair" : tool === "via" ? "cell" : hover?.type === "boardHandle" ? (flipped ? "nesw-resize" : "nwse-resize") : mode.kind === "vertexDrag" ? "move" : hoveredSegment ? acrossCursor(hoveredSegment.a, hoveredSegment.b, flipped) : "default"
   // What the render below draws from, made again only when what it depends on changes: hovering or selecting draws the editor again, and on a
   // board of 1,566 parts each of these went through thousands of things every time.
   const placed = useMemo(() => resolvedComponents(project).filter((c) => c.pcb.placed && onBoard(c)), [project])
@@ -1606,11 +1887,37 @@ export function PcbEditor() {
   // between them hides no other layer's tracks, and the front layer's pour is a little see-through over them (`copperLook`).
   const stack = copperLayers(project.board)
   const copperOn = (l: CopperLayer) => copperShown({ layers, hiddenCopper }, l)
-  const layerOrder: CopperLayer[] = layer === "top" && stack.length === 2 ? ["bottom", "top"] : [...[...stack].reverse().filter((l) => l !== layer), layer]
+  // Seen from below the order runs the other way: the top is the farthest (`layerDrawOrder`).
+  const layerOrder = layerDrawOrder(stack, layer, flipped)
   const front = frontLayer(stack, layer, copperOn)
   /** Whether a copper layer is drawn: shown, and the front one when the other layers are hidden. */
   const drawn = (l: CopperLayer) => copperOn(l) && (otherLayers !== "hide" || l === front)
   const lookOf = (l: CopperLayer) => copperLook(l, l === front, otherLayers)
+  /** A net's colour (#434), by the analysis's net id; null where it has none and its copper is drawn in its layer's. */
+  const netColor = (net: string | null | undefined): string | null => (net ? (looks.color.get(net) ?? null) : null)
+  // The looks of the coloured nets on each layer, made once a render: a board draws each of thousands of tracks with one.
+  const netLookKept = new Map<string, CopperLook>()
+  const ratsnestColor = (net: string): string | null => {
+    const c = netColor(net)
+    return c ? netRatsnestColor(c) : null
+  }
+  /** How a net's copper is drawn on a layer: in the net's colour where it has one, else as the layer's. */
+  const lookFor = (l: CopperLayer, net: string | null | undefined): CopperLook => {
+    const c = netColor(net)
+    if (!c) return lookOf(l)
+    const key = `${c}|${l}`
+    let look = netLookKept.get(key)
+    if (!look) netLookKept.set(key, (look = netCopperLook(c, l === front, otherLayers)))
+    return look
+  }
+  /** A pad's colour: one through the board alike on every layer, one on a single layer in that layer's look; either in its net's colour where it has one. */
+  const padColorOf = (padLayers: readonly CopperLayer[], net: string | null | undefined): string => {
+    if (padLayers.length >= 2) {
+      const c = netColor(net)
+      return c ? netPadColor(c) : PCB.pad
+    }
+    return lookFor(padLayers[0], net).pad
+  }
   const behind = layerOrder.filter((l) => l !== front && drawn(l))
   /**
    * A via's ring as the board draws it, or null when none of its layers is drawn or the Layers menu hides its kind: one that does not run the
@@ -1624,15 +1931,33 @@ export function PcbEditor() {
     const partial = v.kind !== undefined
     const stitches = !partial && viaKinds().has(v.id)
     const starts = span.find((l) => drawn(l)) ?? span[0]
-    const ringColor = partial ? (span.includes(front) ? copperColor(starts) : lookOf(starts).track) : stitches ? PCB.stitchVia : PCB.via
+    // A via of a net that has a colour (#434) has its ring in it.
+    const net = pcb.viaNet.get(v.id)
+    const own = netColor(net)
+    const ringColor = partial ? (span.includes(front) ? (own ?? copperColor(starts)) : lookFor(starts, net).track) : own ? netViaColor(own, stitches) : stitches ? PCB.stitchVia : PCB.via
     return { ringColor, partial, stitching: stitches }
   }
   // An explicit highlight (from the net list) dims everything else; hover only outlines.
   const dimOthers = !!highlightNet
   const selectedComps = selectionIds(selection, "c")
   const barComponent = selectedComps.length === 1 && mode.kind === "idle" ? project.components.find((c) => c.id === selectedComps[0]) : undefined
+  // A selected zone with a polygon, or a selected hole of one (#428), has a bar of its own over it: add a cutout, fence a hole, delete it.
+  const barZone = (() => {
+    if (selection.length !== 1 || mode.kind !== "idle" || tool !== "select" || projectApi().role === "viewer") return null
+    const hole = parseZoneHoleSelectionId(selection[0])
+    const z = project.zones.find((x) => x.id === (hole ? hole.zone : selection[0].startsWith("z:") ? selection[0].slice(2) : ""))
+    if (!z || !takesCutout(z)) return null
+    const box = hole ? (zoneHoleRings(z).find((r) => r.ring === hole.ring)?.box ?? null) : zoneBox(z)
+    return box ? { zone: z, ring: hole?.ring ?? 0, box } : null
+  })()
+  const fencePreview = useFenceUi((s) => s.preview)
 
   const routeWidth = (mode.kind === "route" ? mode.width : undefined) ?? netTraceWidth(project.rules, mode.kind === "route" ? netName(mode.netId) : null)
+  // #436: a pair's two traces as the route would put them down now, and the skew they leave.
+  const pairShown = mode.kind === "route" && mode.pair ? ((head as PairHead | null)?.pair ?? pairTraces(pairSpecOf(mode.pair, mode.layer, mode.points), mode.points.slice(-1))) : null
+  const skew = mode.kind === "route" && mode.pair && pairShown ? pairSkew(mode.pair, pairShown) : null
+  // #433: the net's length as the route stands, live: the net as the route began, what it has put down, and the piece to the pointer.
+  const routeLength = mode.kind === "route" && mode.netId ? liveRouteLength(projectApi().transientBase ?? project, netName(mode.netId), routeRef.current?.pieces ?? [], [...mode.points, ...(head ? head.path : cursor ? routePreview(mode, cursor) : []).slice(1)]) : null
   // Drawings on screen, by what they are drawn as: copper in its layer's group, silkscreen with the part silk, the rest muted.
   const vis: ShapeVisibility = useMemo(() => ({ hidden: hiddenShapeLayers, layers }), [hiddenShapeLayers, layers])
   const shown = useMemo(() => visibleShapes(worldShapes(project), vis), [project, vis])
@@ -1671,47 +1996,50 @@ export function PcbEditor() {
   // what they show changes, at the zoom step of `drawingPx`: a pan, a zoom within a step and a move of the pointer give React the same elements, so
   // it compares nothing of a board of 100,000 of them (CERN's Macbeth took 1.5 s for each step of a pan, and for each move of the pointer).
   const boardDrawing = (px: number): ReactNode =>
-    keepDrawing(drawings.current, dragKept ? "board!" : "board", [project, pcb, keptSelection, heldNet, layer, layers, hiddenCopper, hiddenShapeLayers, otherLayers, pourLook, px, imagesRead], () => {
+    keepDrawing(drawings.current, dragKept ? "board!" : "board", [project, pcb, keptSelection, heldNet, layer, layers, hiddenCopper, hiddenShapeLayers, otherLayers, pourLook, px, imagesRead, flipped], () => {
       const netOf = (it: CopperItem) => (it.kind === "pad" ? it.netId : null)
       const dim = (net: string | null | undefined) => (dimOthers && net !== highlightNet ? 0.3 : 1)
       const movingTeardrop = teardropsMoving(dragBase, project)
       // A layer's pours: filled, or the edge of their copper alone (`pourLook`), which leaves what lies under them in plain sight.
       const pourDrawing = (l: CopperLayer) => {
         if (pourLook === "hidden") return null
-        const look = lookOf(l)
         return (
           <g key={`pour-${l}`}>
             {pours
               .filter((f) => f.layer === l && !f.teardrop)
-              .map((f) =>
-                pourLook === "outline" ? (
+              .map((f) => {
+                const look = lookFor(l, f.netId)
+                return pourLook === "outline" ? (
                   <path key={f.zoneId} d={f.d} fill="none" stroke={look.track} strokeWidth={1.2 * px} strokeLinejoin="round" strokeOpacity={dim(f.netId)} />
                 ) : (
                   <path key={f.zoneId} d={f.d} fill={look.pour} fillRule="evenodd" fillOpacity={look.pourOpacity * dim(f.netId)} />
-                ),
-              )}
+                )
+              })}
           </g>
         )
       }
-      // A layer's tracks, copper drawings and text and surface-mount pads, in its look.
+      // A layer's tracks, copper drawings and text and surface-mount pads, in its look, or their net's colour where it has one (#434).
       const copperDrawing = (l: CopperLayer) => {
         const look = lookOf(l)
+        const byName = netLooks(project.rules)
         return (
           <g key={`copper-${l}`}>
-            {/* The tracks: the copper, as a path for each width, then the lit net's tracks lit over it at their own width */}
+            {/* The tracks: the copper, as a path for each width and colour, then the lit net's tracks lit over it at their own width */}
             {(() => {
               const copper: [number, PathPiece][] = []
               const lit: [number, PathPiece][] = []
               // Teardrops are the tracks' copper, drawn as the tracks are (whatever the pours' look); one whose track a drag is moving waits for the drop.
               for (const f of pours) {
                 if (!f.teardrop || f.layer !== l || movingTeardrop(f.zoneId)) continue
-                copper.push([dim(f.netId), { style: "teardrop", props: { fill: look.track, fillRule: "nonzero" }, d: f.d }])
+                const fill = lookFor(l, f.netId).track
+                copper.push([dim(f.netId), { style: `teardrop|${fill}`, props: { fill, fillRule: "nonzero" }, d: f.d }])
               }
               for (const tr of project.traces) {
                 if (tr.layer !== l) continue
                 const net = pcb.traceNet.get(tr.id) ?? null
                 const d = traceD(tr)
-                copper.push([dim(net), { style: `track|${tr.width}`, props: { fill: "none", stroke: look.track, strokeWidth: tr.width, strokeLinecap: "round", strokeLinejoin: "round" }, d }])
+                const stroke = lookFor(l, net).track
+                copper.push([dim(net), { style: `track|${tr.width}|${stroke}`, props: { fill: "none", stroke, strokeWidth: tr.width, strokeLinecap: "round", strokeLinejoin: "round" }, d }])
                 if (heldNet && net === heldNet) lit.push([dim(net), litTrack(d, tr.width, false)])
               }
               return fadedPaths([...copper, ...lit])
@@ -1719,17 +2047,20 @@ export function PcbEditor() {
             {byOpacity(
               shown
                 .filter((s) => shapeKindOf(s.shape.layer) === "copper" && layerOfKicadName(s.shape.layer) === l)
-                .map((s): Faded => [shapeDim(s.shape.net), <ShapeDraw key={s.id} shape={s.shape} color={look.track} px={px} selected={false} />]),
+                .map((s): Faded => {
+                  const own = byName.colorOf(s.shape.net)
+                  return [shapeDim(s.shape.net), <ShapeDraw key={s.id} shape={s.shape} color={own ? netCopperLook(own, l === front, otherLayers).track : look.track} px={px} selected={false} />]
+                }),
             )}
             {shownTexts
               .filter((tx) => textLayerKind(tx.layer) === "copper" && layerOfKicadName(tx.layer) === l)
               .map((tx) => (
-                <TextDraw key={tx.id} t={tx} project={project} px={px} selected={false} color={look.track} />
+                <TextDraw key={tx.id} t={tx} project={project} px={px} selected={false} color={look.track} flipped={flipped} />
               ))}
             {padPaths(
               pcb.items.flatMap((it) =>
                 it.kind === "pad" && it.layers.length === 1 && it.layers[0] === l
-                  ? [{ opacity: dim(netOf(it)), pad: it.pad, id: it.id, color: look.pad, highlight: !!heldNet && it.netId === heldNet }]
+                  ? [{ opacity: dim(netOf(it)), pad: it.pad, id: it.id, color: lookFor(l, it.netId).pad, highlight: !!heldNet && it.netId === heldNet }]
                   : [],
               ),
               px,
@@ -1747,7 +2078,7 @@ export function PcbEditor() {
 
           {/* Reference images, under everything else, as KiCad draws a bitmap */}
           {(project.images ?? []).filter((m) => imageShown(m, vis)).map((m) => (
-            <ReferenceImageDraw key={m.id} image={m} px={px} selected={selected.has(`i:${m.id}`)} />
+            <ReferenceImageDraw key={m.id} image={m} px={px} selected={selected.has(`i:${m.id}`)} flipped={flipped} />
           ))}
 
           {/* The layers behind the front one: all their pours, then all their copper, so no layer's plane hides another's tracks */}
@@ -1763,7 +2094,7 @@ export function PcbEditor() {
               {padPaths(
                 pcb.items.flatMap((it) =>
                   it.kind === "pad" && it.layers.length >= 2 && it.layers.some((l) => drawn(l))
-                    ? [{ opacity: dim(netOf(it)), pad: it.pad, id: it.id, color: PCB.pad, highlight: !!heldNet && it.netId === heldNet }]
+                    ? [{ opacity: dim(netOf(it)), pad: it.pad, id: it.id, color: padColorOf(it.layers, it.netId), highlight: !!heldNet && it.netId === heldNet }]
                     : [],
                 ),
                 px,
@@ -1798,7 +2129,7 @@ export function PcbEditor() {
                 const k = textLayerKind(tx.layer)
                 return k !== "copper" && k !== "silk"
               })
-              .map((tx): Faded => [(textSide(tx.layer) && textSide(tx.layer) !== front ? farSide : 1) * 0.85, <TextDraw key={tx.id} t={tx} project={project} px={px} selected={false} />]),
+              .map((tx): Faded => [(textSide(tx.layer) && textSide(tx.layer) !== front ? farSide : 1) * 0.85, <TextDraw key={tx.id} t={tx} project={project} px={px} selected={false} flipped={flipped} />]),
           )}
 
           {/* PCB points (X23): the board's and those of the parts on it, on the layers they name */}
@@ -1814,7 +2145,7 @@ export function PcbEditor() {
               {byOpacity(
                 shownTexts
                   .filter((tx) => textLayerKind(tx.layer) === "silk")
-                  .map((tx): Faded => [textSide(tx.layer) !== front ? farSide : 1, <TextDraw key={tx.id} t={tx} project={project} px={px} selected={false} />]),
+                  .map((tx): Faded => [textSide(tx.layer) !== front ? farSide : 1, <TextDraw key={tx.id} t={tx} project={project} px={px} selected={false} flipped={flipped} />]),
               )}
               <OtherZoneFills fills={otherFills} silk shown={otherShown} opacityOf={sideOpacity} />
               {byOpacity(
@@ -1837,7 +2168,7 @@ export function PcbEditor() {
                         strokeLinejoin="round"
                       />
                     ))}
-                    {designators.get(c.id) && <DesignatorText d={designators.get(c.id)!} />}
+                    {designators.get(c.id) && <DesignatorText d={designators.get(c.id)!} flipped={flipped} />}
                   </g>,
                 ]),
               )}
@@ -1846,8 +2177,10 @@ export function PcbEditor() {
         </g>
       )
     })
+  // The net being routed shows its ratsnest even where it is hidden (#434): the lines say where the route has to go.
+  const passingRatsnest = !!passingNet && (!looks.hidden.has(passingNet) || (mode.kind === "route" && mode.netId === passingNet))
   const passingHighlight = (px: number): ReactNode =>
-    keepDrawing(drawings.current, "passing", [project, pcb, passingNet, layer, layers, hiddenCopper, otherLayers, px], () => {
+    keepDrawing(drawings.current, "passing", [project, pcb, passingNet, passingRatsnest, layer, layers, hiddenCopper, otherLayers, px, flipped], () => {
       if (!passingNet) return null
       // As few paths as the board's own copper (`boardPaths.tsx`), from the net's own copper (`netCopper`): pointing at a pad of a ground net lights
       // thousands of pieces of copper. It is drawn over the whole board, so only the front layer's copper is drawn again (it is on top anyway): the
@@ -1863,21 +2196,21 @@ export function PcbEditor() {
             for (const tr of net.traces) {
               if (tr.layer !== l) continue
               const d = traceD(tr)
-              if (l === front) copper.push({ style: `track|${tr.width}`, props: { fill: "none", stroke: copperColor(l), strokeWidth: tr.width, strokeLinecap: "round", strokeLinejoin: "round" }, d })
+              if (l === front) copper.push({ style: `track|${tr.width}`, props: { fill: "none", stroke: netColor(passingNet) ?? copperColor(l), strokeWidth: tr.width, strokeLinecap: "round", strokeLinejoin: "round" }, d })
               lit.push(litTrack(d, tr.width, l !== front))
             }
             return (
               <g key={l}>
                 {mergedPaths([...copper, ...lit])}
                 {padPaths(
-                  net.pads.flatMap((it) => (it.layers.length === 1 && it.layers[0] === l ? [{ opacity: 1, pad: it.pad, id: it.id, color: PCB.pad, highlight: true, outline: l !== front }] : [])),
+                  net.pads.flatMap((it) => (it.layers.length === 1 && it.layers[0] === l ? [{ opacity: 1, pad: it.pad, id: it.id, color: padColorOf(it.layers, passingNet), highlight: true, outline: l !== front }] : [])),
                   px,
                 )}
               </g>
             )
           })}
           {padPaths(
-            net.pads.flatMap((it) => (it.layers.length >= 2 && it.layers.some((l) => drawn(l)) ? [{ opacity: 1, pad: it.pad, id: it.id, color: PCB.pad, highlight: true }] : [])),
+            net.pads.flatMap((it) => (it.layers.length >= 2 && it.layers.some((l) => drawn(l)) ? [{ opacity: 1, pad: it.pad, id: it.id, color: padColorOf(it.layers, passingNet), highlight: true }] : [])),
             px,
           )}
           {viaPaths(
@@ -1888,15 +2221,19 @@ export function PcbEditor() {
             px,
           )}
           {layers.ratsnest &&
-            pcb.ratsnest
-              .filter((rl) => rl.netId === passingNet)
-              .map((rl, i) => <line key={`r${i}`} x1={rl.a.x} y1={rl.a.y} x2={rl.b.x} y2={rl.b.y} stroke="#ffffff" strokeWidth={1.6 * px} strokeDasharray={`${5 * px} ${3 * px}`} />)}
+            passingRatsnest &&
+            ratsnestPaths(
+              pcb.ratsnest.filter((rl) => rl.netId === passingNet),
+              px,
+              () => null,
+              passingNet,
+            )}
         </g>
       )
     })
   const hoveredPart = hover?.type === "component" ? hover.id : null
   const selectionDrawing = (px: number): ReactNode =>
-    keepDrawing(drawings.current, "selection", [project, pcb, selection, hoveredPart, layer, layers, hiddenCopper, hiddenShapeLayers, otherLayers, px], () => {
+    keepDrawing(drawings.current, "selection", [project, pcb, selection, hoveredPart, layer, layers, hiddenCopper, hiddenShapeLayers, otherLayers, px, flipped], () => {
       if (!selection.length && !hoveredPart) return null
       // Drawn over the board as the lit net is (`passingHighlight`), and every piece at its own size, never bigger: a selected track keeps its width
       // (`selectedTrack`), and one of a layer behind the front one is lit alone, over the front layer's copper. Nothing on a copper layer that is
@@ -1911,7 +2248,7 @@ export function PcbEditor() {
             drawn(l)
               ? project.traces
                   .filter((tr) => tr.layer === l && selected.has(`t:${tr.id}`))
-                  .map((tr) => <g key={tr.id}>{mergedPaths(selectedTrack(traceD(tr), tr.width, px, l === front ? copperColor(l) : null))}</g>)
+                  .map((tr) => <g key={tr.id}>{mergedPaths(selectedTrack(traceD(tr), tr.width, px, l === front ? (netColor(pcb.traceNet.get(tr.id)) ?? copperColor(l)) : null))}</g>)
               : null,
           )}
           {stack.some((l) => drawn(l)) &&
@@ -1947,7 +2284,7 @@ export function PcbEditor() {
           {shownTexts
             .filter((tx) => selected.has(tx.id) && (textLayerKind(tx.layer) !== "copper" || onShownCopper(tx.layer)))
             .map((tx) => (
-              <TextDraw key={tx.id} t={tx} project={project} px={px} selected />
+              <TextDraw key={tx.id} t={tx} project={project} px={px} selected flipped={flipped} />
             ))}
           {placed.map((c) => {
             const isSel = selected.has(`c:${c.id}`)
@@ -1994,7 +2331,7 @@ export function PcbEditor() {
       return (
         <g>
           {reshapedTraces.map((tr) => (
-            <path key={tr.id} d={traceD(tr)} fill="none" stroke={lookOf(tr.layer).track} strokeWidth={tr.width} strokeLinecap="round" strokeLinejoin="round" />
+            <path key={tr.id} d={traceD(tr)} fill="none" stroke={lookFor(tr.layer, pcb.traceNet.get(tr.id)).track} strokeWidth={tr.width} strokeLinecap="round" strokeLinejoin="round" />
           ))}
           {viaPaths(
             pushedVias.flatMap((v) => {
@@ -2012,7 +2349,7 @@ export function PcbEditor() {
     return (
       <g>
         {padPaths(
-          pads.flatMap((it) => (it.layers.some((l) => drawn(l)) ? [{ opacity: 1, pad: it.pad, id: it.id, color: it.layers.length >= 2 || it.layers.includes(front) ? PCB.pad : lookOf(it.layers[0]).pad, highlight: false }] : [])),
+          pads.flatMap((it) => (it.layers.some((l) => drawn(l)) ? [{ opacity: 1, pad: it.pad, id: it.id, color: padColorOf(it.layers, it.netId), highlight: false }] : [])),
           px,
         )}
         {layers.silk &&
@@ -2021,13 +2358,16 @@ export function PcbEditor() {
               {pcbSilk(c).map((path, i) => (
                 <polyline key={i} points={path.map((q) => `${q.x},${q.y}`).join(" ")} fill="none" stroke={c.pcb.side === "top" ? PCB.silk : PCB.silkBottom} strokeWidth={SILK_WIDTH} strokeLinecap="round" strokeLinejoin="round" />
               ))}
-              {designators.get(c.id) && <DesignatorText d={designators.get(c.id)!} />}
+              {designators.get(c.id) && <DesignatorText d={designators.get(c.id)!} flipped={flipped} />}
             </g>
           ))}
         {layers.ratsnest &&
-          pcb.ratsnest
-            .filter((rl) => ends.has(`${rl.a.x},${rl.a.y}`) || ends.has(`${rl.b.x},${rl.b.y}`))
-            .map((rl, i) => <line key={`r${i}`} x1={rl.a.x} y1={rl.a.y} x2={rl.b.x} y2={rl.b.y} stroke={PCB.ratsnest} strokeWidth={px} strokeDasharray={`${5 * px} ${3 * px}`} />)}
+          ratsnestPaths(
+            shownRatsnest(pcb.ratsnest, looks).filter((rl) => ends.has(`${rl.a.x},${rl.a.y}`) || ends.has(`${rl.b.x},${rl.b.y}`)),
+            px,
+            ratsnestColor,
+            null,
+          )}
       </g>
     )
   }
@@ -2056,20 +2396,14 @@ export function PcbEditor() {
           )
         })}
 
-        {/* Ratsnest */}
+        {/* Ratsnest: as few paths, each net's in its colour where it has one, and none for a net whose ratsnest is hidden (#434) */}
         {layers.ratsnest &&
-          pcb.ratsnest.map((rl, i) => (
-            <line
-              key={`r${i}`}
-              x1={rl.a.x}
-              y1={rl.a.y}
-              x2={rl.b.x}
-              y2={rl.b.y}
-              stroke={heldNet === rl.netId ? "#ffffff" : PCB.ratsnest}
-              strokeWidth={(heldNet === rl.netId ? 1.6 : 1) * px}
-              strokeDasharray={`${5 * px} ${3 * px}`}
-            />
-          ))}
+          ratsnestPaths(
+            shownRatsnest(pcb.ratsnest, looks),
+            px,
+            ratsnestColor,
+            heldNet,
+          )}
 
         {/* DRC markers */}
         {markers.map((v) => (
@@ -2108,8 +2442,8 @@ export function PcbEditor() {
         keepDrawing(drawings.current, dragKept ? "labels!" : "labels", [project, pcb, pinNames, front, showLabels, d, view], () =>
           showLabels ? (
             <>
-              <TraceLabels project={project} items={pcb.items} traceNet={pcb.traceNet} netName={netName} scale={d.scale} front={front} view={view} />
-              <PadLabels items={pcb.items} pinNames={pinNames} scale={d.scale} front={front} view={view} />
+              <TraceLabels project={project} items={pcb.items} traceNet={pcb.traceNet} netName={netName} scale={d.scale} front={front} view={view} flipped={!!d.flip} />
+              <PadLabels items={pcb.items} pinNames={pinNames} scale={d.scale} front={front} view={view} flipped={!!d.flip} />
             </>
           ) : null,
         ),
@@ -2141,20 +2475,12 @@ export function PcbEditor() {
         onWorldPointer={reportPcbPointer}
         onVisible={reportPcbViewport}
         onUserMove={stopFollowing}
+        flipped={flipped}
         overlay={(t) => (
           <>
-            {mode.kind === "marquee" && (
-              <div
-                className="pointer-events-none absolute border border-white/80 bg-white/10"
-                style={{
-                  left: Math.min(mode.start.x, mode.current.x) * t.scale + t.tx,
-                  top: -Math.max(mode.start.y, mode.current.y) * t.scale + t.ty,
-                  width: Math.abs(mode.current.x - mode.start.x) * t.scale,
-                  height: Math.abs(mode.current.y - mode.start.y) * t.scale,
-                }}
-              />
-            )}
+            {mode.kind === "marquee" && <MarqueeBox box={screenBox(t, normBox(mode.start, mode.current))} />}
             {barComponent && !picker && !menu && <SelectionBar c={barComponent} t={t} />}
+            {barZone && !picker && !menu && <ZoneBar zone={barZone.zone} ring={barZone.ring} box={barZone.box} t={t} />}
             <PeerCursors view="pcb" project={project} t={t} />
             {selectedOutline && outlinePaths?.[selectedOutline.path]?.segs[selectedOutline.seg] && mode.kind === "idle" && tool === "select" && !picker && (
               <OutlineBar
@@ -2193,7 +2519,7 @@ export function PcbEditor() {
               {movingDrawing(step)}
 
               {/* The outlines of the zones, and the corners of the selected ones */}
-              {tool !== "route" && keepDrawing(drawings.current, "zones", [project, selected, step, layer], () => <ZoneOutlines project={project} selected={selected} px={step} active={layer} />)}
+              {tool !== "route" && keepDrawing(drawings.current, "zones", [project, selected, step, layer, flipped], () => <ZoneOutlines project={project} selected={selected} px={step} active={layer} flipped={flipped} />)}
               {/* While routing, the keepouts: drawn again only when the zones or the parts change, not as the route pushes copper */}
               {tool === "route" &&
                 keepDrawing(drawings.current, "keepouts", [project.zones, project.components, step, layer], () => <ZoneOutlines project={project} selected={NONE} px={step} active={layer} keepoutsOnly />)}
@@ -2207,6 +2533,8 @@ export function PcbEditor() {
                   closes={mode.kind === "zone" && !!cursor && closesPolygon(mode.points, cursor, 1.3 * tol())}
                 />
               )}
+              {/* The vias the via fence dialog would place */}
+              {fencePreview && <FencePreviewDraw preview={fencePreview} px={px} />}
               {/* The corners and arc middles of the selected piece of the outline */}
               {tool === "select" && selectedOutline && outlinePaths?.[selectedOutline.path] && (
                 <OutlineHandles path={outlinePaths[selectedOutline.path]} px={px} />
@@ -2269,15 +2597,32 @@ export function PcbEditor() {
                     </>
                   ) : (
                     <>
-                      <polyline
-                        points={[...mode.points, ...(head ? head.path : routePreview(mode, cursor)).slice(1)].map((p) => `${p.x},${p.y}`).join(" ")}
-                        fill="none"
-                        stroke={copperColor(mode.layer)}
-                        strokeOpacity={0.85}
-                        strokeWidth={routeWidth}
-                        strokeLinecap="round"
-                        strokeLinejoin="round"
-                      />
+                      {pairShown ? (
+                        // #436: the pair's two traces, and its centreline faintly between them.
+                        <g data-pair-preview={mode.pair?.name}>
+                          {[pairShown.p, pairShown.n].map((pts, i) => (
+                            <polyline key={i} points={pts.map((p) => `${p.x},${p.y}`).join(" ")} fill="none" stroke={copperColor(mode.layer)} strokeOpacity={0.85} strokeWidth={routeWidth} strokeLinecap="round" strokeLinejoin="round" />
+                          ))}
+                          <polyline
+                            points={[...mode.points, ...(head ? head.path : [mode.points[mode.points.length - 1]]).slice(1)].map((p) => `${p.x},${p.y}`).join(" ")}
+                            fill="none"
+                            stroke="#fff"
+                            strokeOpacity={0.35}
+                            strokeWidth={px}
+                            strokeDasharray={`${3 * px} ${3 * px}`}
+                          />
+                        </g>
+                      ) : (
+                        <polyline
+                          points={[...mode.points, ...(head ? head.path : routePreview(mode, cursor)).slice(1)].map((p) => `${p.x},${p.y}`).join(" ")}
+                          fill="none"
+                          stroke={copperColor(mode.layer)}
+                          strokeOpacity={0.85}
+                          strokeWidth={routeWidth}
+                          strokeLinecap="round"
+                          strokeLinejoin="round"
+                        />
+                      )}
                       {/* Where the piece stopped short of the pointer: what is in the way could not be pushed (or gone round) further. */}
                       {head && !head.reached && (
                         <line
@@ -2342,7 +2687,7 @@ export function PcbEditor() {
                       ))}
                       {(() => {
                         const wt = dimensionWorldText({ ...dimensionPreview, id: "preview" })
-                        return wt ? <TextDraw t={wt} project={project} px={px} opacity={0.85} /> : null
+                        return wt ? <TextDraw t={wt} project={project} px={px} opacity={0.85} flipped={flipped} /> : null
                       })()}
                     </>
                   )}
@@ -2358,6 +2703,22 @@ export function PcbEditor() {
           )
         }}
       </Viewport>
+      <ArrayDialog />
+      {/* Seen from below, a badge says so, over the coordinates (which stay the board's own); a click goes back to the top. */}
+      {flipped && (
+        <Tooltip label="Bottom view" hint="The board seen from below, mirrored left to right. Click for the top view" shortcut="⇧F">
+          <button
+            type="button"
+            data-bottom-view
+            onClick={() => flipBoardView(false)}
+            className={`absolute bottom-12 ${AT_RIGHT} z-10 flex h-7 items-center gap-1.5 rounded-[8px] bg-brand px-2.5 text-[12px] font-[600] text-white shadow-float hover:brightness-110`}
+          >
+            <FlipHorizontal2 size={14} aria-hidden />
+            Bottom view
+          </button>
+        </Tooltip>
+      )}
+      <BoardFind />
       {pcb.opening ? (
         <div role="status" className={`pointer-events-none absolute ${AT_LEFT} top-3 rounded-[6px] bg-[#1f1d25]/90 px-2 py-1 text-[11px] text-white/80`}>
           Finding the board's connections. The ratsnest and checks follow in a few seconds.
@@ -2367,7 +2728,25 @@ export function PcbEditor() {
           Refilling copper pours. What is drawn and checked is the last fill until it is done.
         </div>
       ) : null}
-      {mode.kind === "route" ? (
+      {mode.kind === "route" && note ? (
+        // A route's note on its own line over the keys, wrapped: at the end of their row it ran under the canvas's corners, out of sight.
+        <div role="status" className={`pointer-events-none absolute bottom-12 ${AT_MIDDLE} w-max max-w-[min(560px,80%)] -translate-x-1/2 rounded-[8px] bg-[#2c2140] px-3 py-1.5 text-center text-[12px] text-silk shadow-float`}>
+          {note}
+        </div>
+      ) : null}
+      {mode.kind === "route" && mode.pair && skew ? (
+        <CanvasHint
+          dark
+          items={[
+            ["Click", "add a corner"],
+            ["Pair", `${mode.pair.name} ${formatLength(mode.pair.width, unit)} / ${formatLength(mode.pair.gap, unit, true)}`],
+            ["Skew", `${formatLength(skew.skew, unit, true)} (${formatLength(skew.p, unit)} / ${formatLength(skew.n, unit)})`],
+            ["D", "one trace"],
+            ["/", "flip bend"],
+            ["Esc", "finish and exit"],
+          ]}
+        />
+      ) : mode.kind === "route" ? (
         <CanvasHint
           dark
           items={[
@@ -2375,20 +2754,23 @@ export function PcbEditor() {
             ["V", `via to ${layerLabel(project.board, uiApi().viaTo && uiApi().viaTo !== mode.layer ? uiApi().viaTo! : nextCopperLayer(project, mode.layer, mode.layer === "bottom" ? -1 : 1)).toLowerCase()}`],
             ["A", mode.arc ? "straight track" : "arc track"],
             ["W", `width ${formatLength(routeWidth, unit, true)}`],
+            ...(routeLength ? [["Length", routeLength] as [string, string]] : []),
             ["/", "flip bend"],
-            ["⇧R", ROUTE_MODE_LABEL[routeMode].toLowerCase()],
-            ["Esc", "finish"],
-            ...(note ? [["Note", note] as [string, string]] : []),
+            ["Esc", "finish and exit"],
           ]}
         />
       ) : tool === "route" ? (
-        <CanvasHint dark items={[["Click", "a pad to start routing"], ["L", "next layer (Shift: previous)"], ["⇧R", ROUTE_MODE_LABEL[routeMode].toLowerCase()]]} />
+        <CanvasHint dark items={[["Click", "a pad to start routing"], ["L", "next layer (Shift: previous)"], ["Esc", "exit"]]} />
+      ) : mode.kind === "paste" ? (
+        <CanvasHint dark items={[["Click", "place"], ["R", "rotate"], ["Alt", "off the grid"], ["Esc", "cancel"]]} />
       ) : (mode.kind === "segmentDrag" || mode.kind === "vertexDrag" || mode.kind === "drag") && mode.moved && (mode.kind !== "drag" || viasAlone(mode)) ? (
-        <CanvasHint dark items={[["Alt", "off the grid"], ["⇧R", ROUTE_MODE_LABEL[routeMode].toLowerCase()], ["Esc", "cancel"]]} />
+        <CanvasHint dark items={[["Alt", "off the grid"], ["Esc", "cancel"]]} />
       ) : note ? (
         <CanvasHint dark items={[[isDrawTool(tool) ? "Not drawn" : "Note", note]]} />
       ) : info ? (
         <CanvasHint dark items={[["Outline", info]]} />
+      ) : tool === "tune" ? (
+        <CanvasHint dark wrap items={tuneHint(project, sch, pcb, hover?.type === "trace" ? netName(activeNet) : null, tuneSaid)} />
       ) : tool === "slot" ? (
         <CanvasHint dark items={[["Click", mode.kind === "slot" ? "the other end of the slot" : "one end of the slot"], ["Esc", "cancel"]]} />
       ) : tool === "zone" || tool === "keepout" || tool === "placement" ? (
@@ -2413,9 +2795,9 @@ export function PcbEditor() {
   )
 }
 
-/** The resize cursor square to the segment from `a` to `b` (y is up on the board and down on screen), to the nearest eighth of a turn. */
-function acrossCursor(a: Vec2, b: Vec2): string {
-  const k = ((Math.round(Math.atan2(b.y - a.y, b.x - a.x) / (Math.PI / 4)) % 4) + 4) % 4
+/** The resize cursor square to the segment from `a` to `b` (y is up on the board and down on screen, x mirrored seen from below), to the nearest eighth of a turn. */
+function acrossCursor(a: Vec2, b: Vec2, flipped: boolean): string {
+  const k = ((Math.round(Math.atan2(b.y - a.y, (flipped ? -1 : 1) * (b.x - a.x)) / (Math.PI / 4)) % 4) + 4) % 4
   return ["ns-resize", "nwse-resize", "ew-resize", "nesw-resize"][k]
 }
 
@@ -2433,6 +2815,34 @@ function drawHint(tool: DrawTool, clicks: number): [string, string][] {
 }
 
 const netNameOf = (p: Project, netId: string | null) => (netId ? (getConnectivity(p).nets.find((n) => n.id === netId)?.name ?? null) : null)
+
+const mmText = (n: number) => `${Number(n.toFixed(2))} mm`
+
+/** The tune tool's hint line: what the last tuning said, else the net under the pointer against its target. */
+function tuneHint(p: Project, conn: SchematicConnectivity, a: PcbAnalysis, net: string | null, said: string | null): [string, string][] {
+  if (said) return [["Tune", said]]
+  if (!net) return [["Click", "a straight piece of a track: meanders until its net is its target length"]]
+  const { lengths, statuses } = boardLengths(p, conn, a)
+  const s = statuses.get(net)
+  const l = lengths.get(net)?.total ?? 0
+  // To the micrometre, as the Nets page, the Inspector and Checks give it.
+  const length = `${Number(l.toFixed(3))} mm`
+  return [[net, s ? `${length}: ${standingWords(s)}, target ${targetWords(s)}` : `${length}, no length target in its class`]]
+}
+
+/** A net's length while a route of it is drawn: the net on the board the route began on, the route's pieces put down, and its corners to the pointer. */
+function liveRouteLength(base: Project, net: string | null, pieces: readonly { traces: readonly Trace[] }[], path: readonly Vec2[]): string | null {
+  if (!net) return null
+  const a = getLiveAnalysis(base)
+  if (a.opening) return null
+  const { lengths, statuses } = boardLengths(base, getConnectivity(base), a)
+  let l = lengths.get(net)?.total ?? 0
+  for (const pc of pieces) for (const t of pc.traces) l += trackLength(t)
+  for (let i = 1; i < path.length; i++) l += Math.hypot(path[i].x - path[i - 1].x, path[i].y - path[i - 1].y)
+  const target = statuses.get(net)?.target
+  // Short: the hint line already holds the route's keys, and the net is the one being routed.
+  return target ? `${Number(l.toFixed(2))} of ${mmText(target)}` : mmText(l)
+}
 
 const inView = (view: Box | null, p: Vec2, margin: number) =>
   !view || (p.x >= view.minX - margin && p.x <= view.maxX + margin && p.y >= view.minY - margin && p.y <= view.maxY + margin)
@@ -2503,11 +2913,11 @@ function padLabel(pad: WorldPad, pinNames: PinNames) {
   return pad.padNumber ?? ""
 }
 
-/** Text readable on any copper: light fill with a dark halo painted underneath. */
-function HaloText({ x, y, size, angle, text, weight = 650 }: { x: number; y: number; size: number; angle: number; text: string; weight?: number }) {
+/** Text readable on any copper: light fill with a dark halo painted underneath. It reads from left to right from below too (`labelTransform`). */
+function HaloText({ x, y, size, angle, text, weight = 650, flipped }: { x: number; y: number; size: number; angle: number; text: string; weight?: number; flipped: boolean }) {
   return (
     <text
-      transform={`translate(${x},${y}) scale(1,-1)${angle ? ` rotate(${-angle})` : ""}`}
+      transform={labelTransform(x, y, angle, flipped)}
       fontSize={size}
       textAnchor="middle"
       dominantBaseline="central"
@@ -2524,7 +2934,7 @@ function HaloText({ x, y, size, angle, text, weight = 650 }: { x: number; y: num
   )
 }
 
-function PadLabels({ items, pinNames, scale, front, view }: { items: CopperItem[]; pinNames: PinNames; scale: number; front: CopperLayer; view: Box | null }) {
+function PadLabels({ items, pinNames, scale, front, view, flipped }: { items: CopperItem[]; pinNames: PinNames; scale: number; front: CopperLayer; view: Box | null; flipped: boolean }) {
   // Big pads are labelled even with the whole board in view, as long as the text is legible.
   if (scale < 3) return null
   const out: ReactNode[] = []
@@ -2544,7 +2954,7 @@ function PadLabels({ items, pinNames, scale, front, view }: { items: CopperItem[
     const vertical = !pad.holeDiameter && pad.height > pad.width * 1.15 && upright > across * 1.15
     const size = pad.holeDiameter ? Math.min(d * 0.42, (d * 0.96) / Math.max(1, text.length) / CHAR_W) : vertical ? upright : across
     if (size * scale < 5.5) continue
-    out.push(<HaloText key={it.id} x={pad.x} y={pad.y} size={size} angle={vertical ? 90 : 0} text={text} />)
+    out.push(<HaloText key={it.id} x={pad.x} y={pad.y} size={size} angle={vertical ? 90 : 0} text={text} flipped={flipped} />)
   }
   return <g>{out}</g>
 }
@@ -2557,6 +2967,7 @@ function TraceLabels({
   scale,
   front,
   view,
+  flipped,
 }: {
   project: Project
   items: CopperItem[]
@@ -2565,6 +2976,7 @@ function TraceLabels({
   scale: number
   front: CopperLayer
   view: Box | null
+  flipped: boolean
 }) {
   if (scale < 9) return null
   const out: ReactNode[] = []
@@ -2597,21 +3009,25 @@ function TraceLabels({
         const ux = ((b.x - a.x) / len) * (textLen / 2)
         const uy = ((b.y - a.y) / len) * (textLen / 2)
         if (onPad({ x: at.x - ux, y: at.y - uy }, { x: at.x + ux, y: at.y + uy }, size * 0.6)) continue
-        out.push(<HaloText key={`${tr.id}:${i}:${k}`} x={at.x} y={at.y} size={size} angle={angle} text={name} weight={600} />)
+        out.push(<HaloText key={`${tr.id}:${i}:${k}`} x={at.x} y={at.y} size={size} angle={angle} text={name} weight={600} flipped={flipped} />)
       }
     }
   }
   return <g>{out}</g>
 }
 
-/** Designator in the same strokes, at the same spot, as the Gerber silkscreen. */
-function DesignatorText({ d }: { d: Designator }) {
+/** Designator in the same strokes, at the same spot, as the Gerber silkscreen; from below it still reads from left to right, in the same place (`readableText`). */
+function DesignatorText({ d, flipped }: { d: Designator; flipped: boolean }) {
+  const readable = readableText(d.rot, d.side === "bottom", flipped, [
+    { x: d.box.minX, y: d.box.minY },
+    { x: d.box.maxX, y: d.box.maxY },
+  ])
   return (
     <>
       {designatorStrokes(d).map((path, i) => (
         <polyline
           key={i}
-          points={path.map((p) => `${p.x},${p.y}`).join(" ")}
+          points={(readable ? path.map(readable) : path).map((p) => `${p.x},${p.y}`).join(" ")}
           fill="none"
           stroke={d.side === "top" ? PCB.silk : PCB.silkBottom}
           strokeWidth={SILK_WIDTH}
@@ -2625,14 +3041,21 @@ function DesignatorText({ d }: { d: Designator }) {
 
 const fmtMm = (v: number) => v.toFixed(2)
 
+/** The box a drag on empty board draws, in pixels (`screenBox`: its corners swap sides seen from below). */
+function MarqueeBox({ box }: { box: Box }) {
+  return <div className="pointer-events-none absolute border border-white/80 bg-white/10" style={{ left: box.minX, top: box.minY, width: box.maxX - box.minX, height: box.maxY - box.minY }} />
+}
+
 /** Floating bar above a selected part: where it is, quick rotate and flip. */
 function SelectionBar({ c, t }: { c: ComponentInstance; t: ViewTransform }) {
   const cy = pcbCourtyard(c)
   if (!cy) return null
-  const left = cy.minX * t.scale + t.tx
-  const above = -cy.maxY * t.scale + t.ty - 38
-  const top = above < 8 ? -cy.minY * t.scale + t.ty + 8 : above
-  const rotate = () => projectApi().commit((p) => updateComponent(p, c.id, { pcb: { rot: normalizeAngle(c.pcb.rot + 90) } }))
+  const on = screenBox(t, cy)
+  const left = on.minX
+  const above = on.minY - 38
+  const top = above < 8 ? on.maxY + 8 : above
+  // Counter-clockwise as seen, as R turns it (`quarterTurn`).
+  const rotate = () => projectApi().commit((p) => updateComponent(p, c.id, { pcb: { rot: normalizeAngle(c.pcb.rot + quarterTurn()) } }))
   const flip = () => projectApi().commit((p) => updateComponent(p, c.id, { pcb: { side: c.pcb.side === "top" ? "bottom" : "top" } }))
   const btn = "flex h-6 items-center gap-1 rounded-[5px] px-1.5 text-white/80 hover:bg-white/10 hover:text-white disabled:pointer-events-none disabled:opacity-40"
   return (
@@ -2704,9 +3127,11 @@ function OutlineBar({ path, index, seg, cutout, t }: { path: ShapePath; index: n
   const a = segStart(s)
   const b = segEnd(s)
   const mid = s.kind === "arc" ? s.mid : { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 }
-  const left = mid.x * t.scale + t.tx
-  const above = cutout ? -cutout.maxY * t.scale + t.ty - 38 : -mid.y * t.scale + t.ty - 46
-  const top = cutout && above < 8 ? `min(${-cutout.minY * t.scale + t.ty + 8}px, calc(100% - 38px))` : Math.max(8, above)
+  const at = toScreen(t, mid)
+  const hole = cutout && screenBox(t, cutout)
+  const left = at.x
+  const above = hole ? hole.minY - 38 : at.y - 46
+  const top = hole && above < 8 ? `min(${hole.maxY + 8}px, calc(100% - 38px))` : Math.max(8, above)
   const btn = "flex h-6 items-center gap-1 rounded-[5px] px-1.5 text-white/80 hover:bg-white/10 hover:text-white disabled:pointer-events-none disabled:opacity-40"
   const run = (f: (p: Project) => Project | null) => projectApi().commit((p) => f(p) ?? p)
   const bendable = s.kind === "line" || s.kind === "arc"
@@ -2731,8 +3156,60 @@ function OutlineBar({ path, index, seg, cutout, t }: { path: ShapePath; index: n
   )
 }
 
-/** A reference image: the picture centred where the project puts it, at its size on the board; an outline that says so when its file is not here. */
-function ReferenceImageDraw({ image: m, px, selected }: { image: ReferenceImage; px: number; selected: boolean }) {
+/** The bar over a selected zone or hole (#428): a cutout drawn into the zone, a via fence round the hole, the hole deleted. */
+function ZoneBar({ zone, ring, box, t }: { zone: Zone; ring: number; box: Box; t: ViewTransform }) {
+  const at = screenBox(t, box)
+  const left = (at.minX + at.maxX) / 2
+  const top = Math.max(8, at.minY - 38)
+  const btn = "flex h-6 items-center gap-1 rounded-[5px] px-1.5 text-white/80 hover:bg-white/10 hover:text-white"
+  return (
+    <div
+      data-zone-bar
+      className="pointer-events-auto absolute flex items-center gap-1 rounded-[8px] border border-white/10 bg-[#1f1d25]/95 py-0.5 pl-2 pr-0.5 text-[12px] shadow-[0_8px_24px_rgba(0,0,0,0.45)]"
+      style={{ left: Math.max(8, left - 90), top }}
+      onPointerDown={(e) => e.stopPropagation()}
+      onDoubleClick={(e) => e.stopPropagation()}
+    >
+      <span className="text-white/60">{ring ? "Cutout" : zone.keepout ? "Keepout" : `Zone · ${zone.net || "no net"}`}</span>
+      <button type="button" className={btn} title="Draw a hole into this zone: click its corners, Enter to finish" onClick={() => startZoneCutout(zone.id)}>
+        {ring ? "Add another" : "Add cutout"}
+      </button>
+      {ring > 0 && !zone.keepout && (
+        <button type="button" className={btn} title="Lay a row of vias round this hole" onClick={() => openFenceDialog({ kind: "hole", zone: zone.id, ring })}>
+          Via fence…
+        </button>
+      )}
+      {ring > 0 && (
+        <button type="button" className={btn} title="Delete this cutout (Delete)" onClick={() => uiApi().showNotice(deleteZoneHoles([{ zone: zone.id, ring }]), "info")}>
+          Delete
+        </button>
+      )}
+    </div>
+  )
+}
+
+/** The vias a via fence would place, as rings, the spots it leaves out, as crosses, and the vias of the fence it replaces, struck through. */
+function FencePreviewDraw({ preview, px }: { preview: FencePreview; px: number }) {
+  const r = preview.diameter / 2
+  const x = 3 * px
+  return (
+    <g pointerEvents="none" data-fence-preview={preview.at.length}>
+      {preview.gone?.map((v, i) => {
+        const k = v.diameter / 2 / Math.SQRT2
+        return <path key={`g${i}`} d={`M${v.x} ${v.y}m${-v.diameter / 2} 0a${v.diameter / 2} ${v.diameter / 2} 0 1 0 ${v.diameter} 0a${v.diameter / 2} ${v.diameter / 2} 0 1 0 ${-v.diameter} 0M${v.x - k} ${v.y - k}L${v.x + k} ${v.y + k}`} fill="none" stroke="#ff5470" strokeWidth={1.2 * px} />
+      })}
+      {preview.at.map((q, i) => (
+        <circle key={i} cx={q.x} cy={q.y} r={r} fill={PCB.select} fillOpacity={0.35} stroke={PCB.select} strokeWidth={1.2 * px} />
+      ))}
+      {preview.skipped.map((q, i) => (
+        <path key={`s${i}`} d={`M${q.x - x} ${q.y - x}L${q.x + x} ${q.y + x}M${q.x - x} ${q.y + x}L${q.x + x} ${q.y - x}`} stroke="#ff5470" strokeWidth={1.2 * px} />
+      ))}
+    </g>
+  )
+}
+
+/** A reference image: the picture centred where the project puts it, at its size on the board; an outline that says so when its file is not here. Seen from below the picture is mirrored, as the board is, and its note still reads. */
+function ReferenceImageDraw({ image: m, px, selected, flipped }: { image: ReferenceImage; px: number; selected: boolean; flipped: boolean }) {
   const { w, h } = imageSize(m)
   const url = imageUrl(m)
   const state = imageState(m.file)
@@ -2740,7 +3217,7 @@ function ReferenceImageDraw({ image: m, px, selected }: { image: ReferenceImage;
     <g transform={`translate(${m.x} ${m.y}) scale(1 -1)`} opacity={0.85}>
       {url ? <image href={url} x={-w / 2} y={-h / 2} width={w} height={h} preserveAspectRatio="none" /> : <rect x={-w / 2} y={-h / 2} width={w} height={h} fill="none" stroke={PCB.shapeUser} strokeDasharray={`${6 * px} ${4 * px}`} strokeWidth={1.2 * px} />}
       {!url && state?.state === "missing" && (
-        <text x={0} y={0} textAnchor="middle" fontSize={Math.max(0.8, 11 * px)} fill={PCB.shapeUser}>
+        <text x={0} y={0} textAnchor="middle" fontSize={Math.max(0.8, 11 * px)} fill={PCB.shapeUser} transform={flipped ? "scale(-1 1)" : undefined}>
           image not available
         </text>
       )}

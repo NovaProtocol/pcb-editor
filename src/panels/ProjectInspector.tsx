@@ -1,4 +1,4 @@
-import { Plus, Trash2 } from "lucide-react"
+import { Eye, EyeOff, Plus, Trash2 } from "lucide-react"
 import { resolvedComponents } from "../model/ruleAreas"
 import { useMemo, useState, type ReactNode } from "react"
 import { KicadReportDialog } from "../kicadImport/ReportDialog"
@@ -29,15 +29,20 @@ import { projectApi } from "../store/projectStore"
 import { uiApi, useUi, type ProjectPage } from "../store/uiStore"
 import { Button, Field, IconButton, Segmented } from "../ui/controls"
 import { ClearanceRulesSection, NetClassesSection, NetClassField } from "./NetClassesSection"
+import { NetLookFields } from "./NetLookFields"
+import { netLooks, setNetRatsnest, showAllRatsnest } from "../model/netColors"
 import { ColorField, CommitInput, flashClass, Group, LengthInput, Row, RuleGroup, RuleRow, Section, Switch, useFlash, useLengthUnit } from "../ui/form"
 import { Select } from "../ui/select"
 import { onBoard } from "../model/partFlags"
 import { LayersSection } from "./LayersSection"
+import { ImpedanceSection } from "./ImpedanceSection"
+import { DiffPairsSection } from "./DiffPairsSection"
 import { FabSection } from "./FabSection"
 import { boardFab, rulesMatchFab } from "../model/fabs"
 import { VariantsSection } from "./VariantPanels"
 import { ViaProtectRules } from "./MachiningPanels"
 import { NetChainsSection } from "./GeneratorPanels"
+import { NetLengthCell, useBoardLengths } from "./LengthPanels"
 import { PlanesManager } from "./CopperSection"
 import { ProjectPages } from "./ProjectPages"
 import { TeardropsSection } from "./TeardropsSection"
@@ -77,7 +82,12 @@ function ProjectPageBody({ page, project }: { page: ProjectPage; project: Projec
         </>
       )
     case "layers":
-      return <LayersSection project={project} />
+      return (
+        <>
+          <LayersSection project={project} />
+          <ImpedanceSection project={project} />
+        </>
+      )
     case "rules":
       return (
         <>
@@ -98,6 +108,7 @@ function ProjectPageBody({ page, project }: { page: ProjectPage; project: Projec
       return (
         <>
           <NetsSection project={project} />
+          <DiffPairsSection project={project} />
           <NetChainsSection project={project} />
         </>
       )
@@ -734,29 +745,90 @@ function NetsSection({ project }: { project: Project }) {
   const unit = useLengthUnit()
   const nets = conn.nets.filter((n) => n.pins.length > 0)
   const highlighted = nets.find((n) => n.id === highlightNet)
+  // #434: each net's colour on the board, and a switch for its ratsnest beside it.
+  const looks = netLooks(project.rules)
+  const hidden = looks.any ? nets.filter((n) => !looks.ratsnestShown(n.name)).length : 0
+  // #433: each net's routed length, and against its class's length target; sortable by it.
+  const lengths = useBoardLengths(project)
+  const [byLength, setByLength] = useState(false)
+  const lengthOf = (name: string) => lengths?.lengths.get(name)?.total
+  const withLengths = !!lengths && nets.some((n) => lengthOf(n.name) !== undefined)
+  const listed = withLengths && byLength ? [...nets].sort((a, b) => (lengthOf(b.name) ?? -1) - (lengthOf(a.name) ?? -1)) : nets
   return (
-    <Section title="Nets" id="nets" action={nets.length > 0 && <span className="text-[12px] text-ink-3">{nets.length}</span>}>
+    <Section
+      title="Nets"
+      id="nets"
+      action={nets.length > 0 && <span className="text-[12px] text-ink-3">{nets.length}</span>}
+      toolbar={
+        withLengths && (
+          <div className="flex items-center gap-2 text-[12px] text-ink-2">
+            Sort by
+            <Segmented
+              size="sm"
+              value={byLength ? "length" : "name"}
+              onChange={(v) => setByLength(v === "length")}
+              options={[
+                { value: "name", label: "Name" },
+                { value: "length", label: "Length", title: "Longest first: tracks, vias and what the pads' packages add" },
+              ]}
+            />
+          </div>
+        )
+      }
+    >
       {nets.length === 0 ? (
         <p className="text-[12.5px] text-ink-2">Wire pins together in the schematic to create nets.</p>
       ) : (
-        <ul className="-mx-1.5 max-h-[280px] overflow-y-auto scroll-thin">
-          {nets.map((n) => (
-            <li key={n.id}>
-              <button
-                onClick={() => uiApi().setHighlightNet(highlightNet === n.id ? null : n.id)}
-                className={`flex w-full items-center justify-between rounded-[6px] px-1.5 py-1 text-left text-[12.5px] ${highlightNet === n.id ? "bg-select-soft" : "hover:bg-chrome"}`}
-              >
-                <span className="mono truncate text-ink">{n.name}</span>
-                <span className="flex items-center gap-2 text-ink-3">
-                  {hasNetClasses(project.rules) && classIndex(project.rules).classOf(n.name) && <span className="text-[11.5px]">{classNameOf(project.rules, n.name)}</span>}
-                  {project.rules.netWidths?.[n.name] !== undefined && <span className="mono">{formatLength(project.rules.netWidths[n.name], unit, true)}</span>}
-                  {n.pins.length}
-                </span>
-              </button>
-            </li>
-          ))}
+        <ul className="-mx-1.5 max-h-[280px] overflow-y-auto scroll-thin" aria-label="Nets">
+          {listed.map((n) => {
+            const color = looks.colorOf(n.name)
+            const shown = looks.ratsnestShown(n.name)
+            // A net its class hides is shown again from the class (or from the net's own fields, once picked).
+            const byClass = !shown && !project.rules.hiddenRatsnest?.includes(n.name)
+            return (
+              <li key={n.id} className="group flex items-center gap-0.5">
+                <button
+                  onClick={() => uiApi().setHighlightNet(highlightNet === n.id ? null : n.id)}
+                  className={`flex min-w-0 flex-1 items-center justify-between gap-2 rounded-[6px] px-1.5 py-1 text-left text-[12.5px] ${highlightNet === n.id ? "bg-select-soft" : "hover:bg-chrome"}`}
+                >
+                  <span className="flex min-w-0 items-center gap-1.5">
+                    {color && <span className="h-2.5 w-2.5 shrink-0 rounded-full" style={{ background: color }} data-net-color={color} aria-hidden />}
+                    <span className="mono truncate text-ink">{n.name}</span>
+                  </span>
+                  <span className="flex shrink-0 items-center gap-2 text-ink-3">
+                    {hasNetClasses(project.rules) && classIndex(project.rules).classOf(n.name) && <span className="text-[11.5px]">{classNameOf(project.rules, n.name)}</span>}
+                    {project.rules.netWidths?.[n.name] !== undefined && <span className="mono">{formatLength(project.rules.netWidths[n.name], unit, true)}</span>}
+                    {withLengths && <NetLengthCell length={lengthOf(n.name)} status={lengths!.statuses.get(n.name)} />}
+                    {n.pins.length}
+                  </span>
+                </button>
+                <button
+                  type="button"
+                  aria-label={`${shown ? "Hide" : "Show"} the ratsnest of ${n.name}`}
+                  aria-pressed={!shown}
+                  title={byClass ? `Hidden with its class ${classNameOf(project.rules, n.name)}` : shown ? "Hide its ratsnest" : "Show its ratsnest"}
+                  disabled={byClass}
+                  onClick={() => commitProject((p) => ({ ...p, rules: setNetRatsnest(p.rules, n.name, !shown) }))}
+                  className={`flex h-6 w-6 shrink-0 items-center justify-center rounded-[6px] text-ink-3 hover:bg-chrome hover:text-ink disabled:opacity-60 ${shown ? "opacity-0 focus-visible:opacity-100 group-hover:opacity-100" : ""}`}
+                >
+                  {shown ? <Eye size={13} /> : <EyeOff size={13} />}
+                </button>
+              </li>
+            )
+          })}
         </ul>
       )}
+      {hidden > 0 && (
+        <div className="flex items-center justify-between gap-2 text-[12px] text-ink-3">
+          <span>
+            {hidden} {hidden === 1 ? "net's" : "nets'"} ratsnest hidden
+          </span>
+          <button type="button" className="font-medium text-brand hover:underline" onClick={() => commitProject((p) => ({ ...p, rules: showAllRatsnest(p.rules) }))}>
+            Show all
+          </button>
+        </div>
+      )}
+      {highlighted && <NetLookFields project={project} net={highlighted.name} />}
       {highlighted && <NetClassField project={project} net={highlighted.name} />}
       {highlighted && <NetWidthField project={project} net={highlighted.name} />}
       {highlighted?.named && !isMadeUpName(bareName(highlighted)) && (

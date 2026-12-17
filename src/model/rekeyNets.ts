@@ -1,9 +1,10 @@
 import { computeConnectivity } from "./connectivity"
+import { renameNetLooks } from "./netColors"
 import { isAutoNetName } from "./netNames"
 import type { Project } from "./types"
 
 /**
- * Board data is keyed by a net's name (`Zone.net`, `Via.net`, `rules.netWidths`). A name made up from a pin
+ * Board data is keyed by a net's name (`Zone.net`, `Via.net`, `rules.netWidths`, `rules.netColors`). A name made up from a pin
  * (`Net-(R3-Pad2)`) changes when the part is renamed or removed, or when a connection adds a name to the net:
  * what was keyed by the old name is keyed by the new one. The net is found again by its pins the way KiCad's
  * board update finds it: the net of `after` that shares the most pins with the old one (a superset when nets were
@@ -12,7 +13,13 @@ import type { Project } from "./types"
  */
 export function rekeyAutoNets(before: Project, after: Project): Project {
   const widths = after.rules.netWidths ?? {}
-  const keyed = new Set<string>([...after.zones.map((z) => z.net), ...after.vias.flatMap((v) => (v.net ? [v.net] : [])), ...Object.keys(widths)])
+  const keyed = new Set<string>([
+    ...after.zones.map((z) => z.net),
+    ...after.vias.flatMap((v) => (v.net ? [v.net] : [])),
+    ...Object.keys(widths),
+    ...Object.keys(after.rules.netColors ?? {}),
+    ...(after.rules.hiddenRatsnest ?? []),
+  ])
   for (const name of [...keyed]) if (!isAutoNetName(name)) keyed.delete(name)
   if (!keyed.size) return after
   const pinKeyOf = (p: { componentId: string; pin: string }) => `${p.componentId}:${p.pin}`
@@ -36,10 +43,11 @@ export function rekeyAutoNets(before: Project, after: Project): Project {
   }
   if (!map.size) return after
   const key = (name: string) => map.get(name) ?? name
+  const rules = renameNetLooks(Object.keys(widths).length ? { ...after.rules, netWidths: Object.fromEntries(Object.entries(widths).map(([k, v]) => [key(k), v])) } : after.rules, Object.fromEntries(map))
   return {
     ...after,
     zones: after.zones.map((z) => (map.has(z.net) ? { ...z, net: key(z.net) } : z)),
     vias: after.vias.map((v) => (v.net && map.has(v.net) ? { ...v, net: key(v.net) } : v)),
-    ...(Object.keys(widths).length ? { rules: { ...after.rules, netWidths: Object.fromEntries(Object.entries(widths).map(([k, v]) => [key(k), v])) } } : {}),
+    ...(rules !== after.rules ? { rules } : {}),
   }
 }

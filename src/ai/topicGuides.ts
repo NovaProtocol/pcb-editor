@@ -83,7 +83,7 @@ export const TOPICS: Record<TopicName, TopicGuide> = {
 
 - A module with its own antenna (an ESP32 module, nRF, LoRa, GNSS) sits at a board edge with its antenna end at the edge, best at a corner or with the antenna past the edge. Under the antenna and several mm beside it there is no copper on any layer, no traces, vias or pour, and nothing metal or tall: the module's datasheet draws the area (Espressif: the antenna past the edge, or 15 mm clear of copper around it). Mark it with set_pour keepout (tracks, vias, pour) on both layers before pouring.
 - Keep switching regulators, their inductors, crystals and fast digital lines away from the antenna and the RF feed.
-- A chip antenna or a u.FL connector is fed by a 50 ohm line from the RF pin: short, over unbroken ground, as a coplanar waveguide with ground beside it and stitching vias along it (its width from the fab's impedance calculator: a plain 50 ohm microstrip on a 1.6 mm two-layer board is about 3 mm wide), with a pi-match footprint (three 0402 pads, a 0 ohm in series and the shunts left empty) between pin and antenna.
+- A chip antenna or a u.FL connector is fed by a 50 ohm line from the RF pin: short, over unbroken ground, as a coplanar waveguide with ground beside it and stitching vias along it (place_vias fence; its width from the fab's impedance calculator: a plain 50 ohm microstrip on a 1.6 mm two-layer board is about 3 mm wide), with a pi-match footprint (three 0402 pads, a 0 ohm in series and the shunts left empty) between pin and antenna.
 - The module's ground pads go to a solid pour with many stitching vias.
 - The radio's supply: 10 to 22 uF and 100 nF at the module's supply pin; transmit bursts draw several hundred mA.
 - A certified module keeps its certification only with its antenna as certified: say so when the board changes it.`,
@@ -121,7 +121,7 @@ export const TOPICS: Record<TopicName, TopicGuide> = {
 - A sink with only its 5.1 k resistors can count on 500 mA (USB 2.0). More needs the source's current read from CC, or the user's word.
 - ESD protection (a TVS array such as USBLC6-2) on D+, D- and VBUS at the connector, before anything else: traces go connector, ESD chip, then the chip.
 - VBUS: a polyfuse above the load, and no more than 10 uF on VBUS where it enters.
-- D+ and D- run as a pair: side by side, equal in length within a few mm, short, no stubs, over unbroken ground, about 90 ohm differential; series resistors only where the chip's datasheet asks for them.
+- D+ and D- run as a pair: side by side, equal in length within a few mm, short, no stubs, over unbroken ground, about 90 ohm differential; series resistors only where the chip's datasheet asks for them. Name them as a pair (USB_DP and USB_DM, or D+ and D-): the board finds the pair by its names. Give it a net class with diff_pair_width and diff_pair_gap (set_net_class); Checks then hold the two to that gap. route_pcb routes each of the two on its own at diff_pair_width, not side by side: where they must stay together, draw_trace them as two traces at the gap.
 - The connector flush with the board edge, mouth out, with its shell tabs soldered.
 - A board with its own supply senses VBUS through a divider and never drives it.`,
   },

@@ -10,6 +10,7 @@ import { backdrillFileSuffix, backdrillPairSuffix, backdrillSets, drillSets, exc
 import { viaProtectionFiles } from "./viaProtection"
 import { gerberLayers, type GerberLayerName } from "./gerber"
 import { fabricationNotes } from "./notes"
+import type { PdfFaceLoader } from "./pdfFaces"
 import { pnpCsv } from "./pnp"
 
 const FIXED_EXTENSIONS = {
@@ -42,8 +43,11 @@ export function slugify(name: string): string {
 
 export const projectFileName = (project: Project, ext: string) => `${slugify(project.name)}.${ext.replace(/^\./, "")}`
 
-/** Every fabrication output keyed by file name. */
-export function buildFabricationFiles(source: Project): Record<string, string> {
+/** The assembly drawing's name among the fabrication files. */
+export const assemblyFileName = (project: Project) => `${slugify(project.name)}-assembly.pdf`
+
+/** Every fabrication output keyed by file name; `also` names the files that go with them (the assembly drawing), which the notes list too. */
+export function buildFabricationFiles(source: Project, also: string[] = []): Record<string, string> {
   // S9, S8: the board side, the BOM and the position file follow the active variant, the sheet symbols' flags and the rule areas (a part taken off the board has no footprint, no drill and no paste).
   const project = withRuleAreaFlags(source)
   const base = slugify(project.name)
@@ -52,7 +56,7 @@ export function buildFabricationFiles(source: Project): Record<string, string> {
   files["bom.csv"] = bomCsv(project)
   files["pnp.csv"] = pnpCsv(project)
   const notes = `${base}-fabrication.txt`
-  files[notes] = fabricationNotes(project, Object.keys(files), pcb.items)
+  files[notes] = fabricationNotes(project, [...Object.keys(files), ...also], pcb.items)
   return files
 }
 
@@ -84,10 +88,19 @@ function boardFiles(project: Project, pcb: ReturnType<typeof analyzePcb>): Recor
   return files
 }
 
-export async function buildFabricationZip(project: Project): Promise<Blob> {
+/** The assembly drawing for the fabrication files, by reference (`assemblyPdf.ts`, fetched with the PDF writer only now). */
+export async function fabricationAssembly(project: Project, face: PdfFaceLoader): Promise<{ name: string; bytes: Uint8Array }> {
+  const { assemblyPdf } = await import("./assemblyPdf")
+  return { name: assemblyFileName(project), bytes: (await assemblyPdf(project, { face })).bytes }
+}
+
+/** The fabrication files as one zip, with the assembly drawing when it is given (`fabricationAssembly`). */
+export async function buildFabricationZip(project: Project, o: { assembly?: { name: string; bytes: Uint8Array } | null } = {}): Promise<Blob> {
   await ensureTextFont(project)
   const zip = new JSZip()
-  for (const [name, content] of Object.entries(buildFabricationFiles(project))) zip.file(name, content)
+  const assembly = o.assembly ?? null
+  for (const [name, content] of Object.entries(buildFabricationFiles(project, assembly ? [assembly.name] : []))) zip.file(name, content)
+  if (assembly) zip.file(assembly.name, assembly.bytes)
   return zip.generateAsync({ type: "blob", compression: "DEFLATE" })
 }
 

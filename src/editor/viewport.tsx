@@ -22,10 +22,52 @@ export interface ViewTransform {
   scale: number
   tx: number
   ty: number
+  /**
+   * The view mirrored left to right: the board seen from below (the PCB view's bottom view, `Viewport`'s `flipped`). World x then grows to the
+   * left on screen. Only the view is mirrored: every point the view hands out (`toWorld`) is in the world's own frame, so what is picked, drawn,
+   * saved and exported is the same either way.
+   */
+  flip?: boolean
 }
 
-export const toScreen = (t: ViewTransform, p: Vec2): Vec2 => ({ x: p.x * t.scale + t.tx, y: -p.y * t.scale + t.ty })
-export const toWorld = (t: ViewTransform, p: Vec2): Vec2 => ({ x: (p.x - t.tx) / t.scale, y: -(p.y - t.ty) / t.scale })
+/** -1 when the view is mirrored left to right (`ViewTransform.flip`), else 1: what world x is multiplied by on its way to the screen. */
+const sx = (t: ViewTransform) => (t.flip ? -1 : 1)
+
+// The one place the view maps the world to the screen and back. Everything on the canvas goes through these and `matrixOf`, so a mirrored view
+// mirrors every tool at once.
+export const toScreen = (t: ViewTransform, p: Vec2): Vec2 => ({ x: sx(t) * p.x * t.scale + t.tx, y: -p.y * t.scale + t.ty })
+export const toWorld = (t: ViewTransform, p: Vec2): Vec2 => ({ x: (sx(t) * (p.x - t.tx)) / t.scale, y: -(p.y - t.ty) / t.scale })
+
+/** A world box on screen, in pixels: its corners land the other way round in a mirrored view. */
+export function screenBox(t: ViewTransform, b: Box): Box {
+  const a = toScreen(t, { x: b.minX, y: b.maxY })
+  const c = toScreen(t, { x: b.maxX, y: b.minY })
+  return { minX: Math.min(a.x, c.x), minY: Math.min(a.y, c.y), maxX: Math.max(a.x, c.x), maxY: Math.max(a.y, c.y) }
+}
+
+/** The world box the screen's rectangle from (0, 0) to `size` shows. */
+export function worldBox(t: ViewTransform, size: { w: number; h: number }): Box {
+  const a = toWorld(t, { x: 0, y: 0 })
+  const b = toWorld(t, { x: size.w, y: size.h })
+  return { minX: Math.min(a.x, b.x), minY: Math.min(a.y, b.y), maxX: Math.max(a.x, b.x), maxY: Math.max(a.y, b.y) }
+}
+
+/** The view zoomed to `scale` about a point of the screen: the world point under it stays under it. */
+export function zoomAt(t: ViewTransform, screen: Vec2, scale: number): ViewTransform {
+  const w = toWorld(t, screen)
+  return { ...t, scale, tx: screen.x - sx(t) * w.x * scale, ty: screen.y + w.y * scale }
+}
+
+/** The view centred on world point `p` at `scale`, the centre at screen x `cx`, y `cy`. */
+export function centredAt(t: ViewTransform, p: Vec2, scale: number, cx: number, cy: number): ViewTransform {
+  return { ...t, scale, tx: cx - sx(t) * p.x * scale, ty: cy + p.y * scale }
+}
+
+/** The view turned over left to right (or back) about the screen's vertical line at x `midX`: what is on that line stays there, the rest mirrored across it. */
+export function flippedAbout(t: ViewTransform, midX: number, flip: boolean): ViewTransform {
+  if (!!t.flip === flip) return t
+  return { ...t, tx: 2 * midX - t.tx, flip }
+}
 
 export interface ViewportHandle {
   fit: (box: Box, padding?: number) => void
@@ -91,18 +133,21 @@ interface ViewportProps {
   onVisible?: (box: Box) => void
   /** The user panned, zoomed or pressed on the canvas: whatever was steering the view should stop. */
   onUserMove?: () => void
+  /** Mirror the view left to right (`ViewTransform.flip`); a change turns it over about the middle of the visible canvas. */
+  flipped?: boolean
   className?: string
 }
 
 /**
- * Pan/zoom canvas. Children render in world space (y-up) inside a flipped <g>.
+ * Pan/zoom canvas. Children render in world space (y-up) inside a flipped <g>, mirrored left to
+ * right too when `flipped`: one transform on the group, never one per element.
  * A mouse wheel and a pinch zoom, two-finger scroll pans (`wheelAction`). Middle-drag
  * or Space+drag pans.
  */
 export const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewport(props, ref) {
   const { initialScale, minScale, maxScale, grid, gridColor, background, fitBox } = props
   const hostRef = useRef<HTMLDivElement>(null)
-  const [t, setT] = useState<ViewTransform>({ scale: initialScale, tx: 0, ty: 0 })
+  const [t, setT] = useState<ViewTransform>(() => ({ scale: initialScale, tx: 0, ty: 0, ...(props.flipped && { flip: true }) }))
   const tRef = useRef(t)
   tRef.current = t
   // The transforms the still layers are drawn at (`StillLayer`): a pan or a zoom changes `t` only, and the layers follow it a moment after it stops.
@@ -133,9 +178,7 @@ export const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewp
       const bw = Math.max(box.maxX - box.minX, 1e-3)
       const bh = Math.max(box.maxY - box.minY, 1e-3)
       const scale = Math.min(maxScale, Math.max(minScale, Math.min((w - padding * 2) / bw, (h - padding * 2) / bh)))
-      const cx = (box.minX + box.maxX) / 2
-      const cy = (box.minY + box.maxY) / 2
-      jump({ scale, tx: left + w / 2 - cx * scale, ty: h / 2 + cy * scale })
+      jump(centredAt(tRef.current, { x: (box.minX + box.maxX) / 2, y: (box.minY + box.maxY) / 2 }, scale, left + w / 2, h / 2))
     },
     [minScale, maxScale, jump],
   )
@@ -147,7 +190,7 @@ export const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewp
       fitted.current = true
       const s = scale ?? tRef.current.scale
       const { left, right } = canvasInsets(el)
-      jump({ scale: s, tx: left + (el.clientWidth - left - right) / 2 - p.x * s, ty: el.clientHeight / 2 + p.y * s })
+      jump(centredAt(tRef.current, p, s, left + (el.clientWidth - left - right) / 2, el.clientHeight / 2))
     },
     [jump],
   )
@@ -180,8 +223,19 @@ export const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewp
     if (fitted.current || !size.w || !size.h) return
     fitted.current = true
     if (fitBox) fit(fitBox)
-    else jump({ scale: initialScale, tx: size.w / 2, ty: size.h / 2 })
+    else jump({ ...tRef.current, scale: initialScale, tx: size.w / 2, ty: size.h / 2 })
   }, [size, fitBox, fit, initialScale, jump])
+
+  // Turning the view over (the board seen from below, or from above again) keeps the middle of the visible canvas where it is. Before the page is
+  // painted, so no frame shows the board turned with the view still where it was.
+  const flipped = !!props.flipped
+  useLayoutEffect(() => {
+    const el = hostRef.current
+    const cur = tRef.current
+    if (!!cur.flip === flipped) return
+    const { left, right } = el ? canvasInsets(el) : { left: 0, right: 0 }
+    jump(flippedAbout(cur, el ? left + (el.clientWidth - left - right) / 2 : 0, flipped))
+  }, [flipped, jump])
 
   // The still layers follow the view once it stops moving: a zoom draws the `zoom` ones again at its scale (until then they are the drawing of the
   // last, scaled), any move the `view` ones. A pan alone leaves the `zoom` ones as they are: they are moved, not drawn again.
@@ -189,7 +243,7 @@ export const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewp
   useEffect(() => {
     if (!hasStills) return
     const timer = setTimeout(() => {
-      setDrawnZoom((d) => (d.scale === t.scale ? d : t))
+      setDrawnZoom((d) => (d.scale === t.scale && !!d.flip === !!t.flip ? d : t))
       setDrawnView(t)
     }, STILL_SETTLE_MS)
     return () => clearTimeout(timer)
@@ -198,9 +252,7 @@ export const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewp
   const onVisible = props.onVisible
   useEffect(() => {
     if (!onVisible || !size.w || !size.h) return
-    const a = toWorld(t, { x: 0, y: 0 })
-    const b = toWorld(t, { x: size.w, y: size.h })
-    onVisible({ minX: a.x, minY: b.y, maxX: b.x, maxY: a.y })
+    onVisible(worldBox(t, size))
   }, [t, size, onVisible])
 
   const userMove = useRef(props.onUserMove)
@@ -229,9 +281,7 @@ export const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewp
       }
       const rect = el.getBoundingClientRect()
       const sp = { x: e.clientX - rect.left, y: e.clientY - rect.top }
-      const scale = Math.min(maxScale, Math.max(minScale, cur.scale * action.factor))
-      const w = toWorld(cur, sp)
-      setT({ scale, tx: sp.x - w.x * scale, ty: sp.y + w.y * scale })
+      setT(zoomAt(cur, sp, Math.min(maxScale, Math.max(minScale, cur.scale * action.factor))))
     }
     el.addEventListener("wheel", onWheel, { passive: false })
     return () => el.removeEventListener("wheel", onWheel)
@@ -363,7 +413,7 @@ export const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewp
   )
 })
 
-const matrixOf = (t: ViewTransform) => `matrix(${t.scale},0,0,${-t.scale},${t.tx},${t.ty})`
+const matrixOf = (t: ViewTransform) => `matrix(${sx(t) * t.scale},0,0,${-t.scale},${t.tx},${t.ty})`
 
 /**
  * A still layer: its drawing at `drawn`, in a layer of its own (`will-change: transform`) that the view's transform since then moves and scales. A
@@ -372,11 +422,7 @@ const matrixOf = (t: ViewTransform) => `matrix(${t.scale},0,0,${-t.scale},${t.tx
  */
 function Still({ layer, t, drawn, size }: { layer: StillLayer; t: ViewTransform; drawn: ViewTransform; size: { w: number; h: number } }) {
   const k = t.scale / drawn.scale
-  const view = useMemo(() => {
-    const a = toWorld(drawn, { x: 0, y: 0 })
-    const b = toWorld(drawn, { x: size.w, y: size.h })
-    return { minX: a.x, minY: b.y, maxX: b.x, maxY: a.y }
-  }, [drawn, size])
+  const view = useMemo(() => worldBox(drawn, size), [drawn, size])
   return (
     <div
       className="pointer-events-none absolute left-0 top-0"

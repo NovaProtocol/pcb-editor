@@ -47,12 +47,13 @@ export interface ClassValues {
   microViaDrill?: number
   diffPairWidth?: number
   diffPairGap?: number
+  diffPairMaxUncoupled?: number
 }
 
 export const hasNetClasses = (rules: DesignRules): boolean => !!rules.netClasses?.length
 
 /** Whether a class carries a value of its own for each field, for showing what it overrides. */
-export const CLASS_FIELDS = ["clearance", "traceWidth", "viaDiameter", "viaDrill", "microViaDiameter", "microViaDrill", "diffPairWidth", "diffPairGap"] as const
+export const CLASS_FIELDS = ["clearance", "traceWidth", "viaDiameter", "viaDrill", "microViaDiameter", "microViaDrill", "diffPairWidth", "diffPairGap", "diffPairMaxUncoupled"] as const
 export type ClassField = (typeof CLASS_FIELDS)[number]
 
 /** The name the Default class goes by in this project. */
@@ -71,6 +72,7 @@ export function defaultValues(rules: DesignRules): ClassValues {
     ...(d?.microViaDrill !== undefined ? { microViaDrill: d.microViaDrill } : {}),
     ...(d?.diffPairWidth !== undefined ? { diffPairWidth: d.diffPairWidth } : {}),
     ...(d?.diffPairGap !== undefined ? { diffPairGap: d.diffPairGap } : {}),
+    ...(d?.diffPairMaxUncoupled !== undefined ? { diffPairMaxUncoupled: d.diffPairMaxUncoupled } : {}),
   }
 }
 
@@ -86,6 +88,7 @@ function resolved(cls: NetClass, base: ClassValues): ClassValues {
     ...((cls.microViaDrill ?? base.microViaDrill) !== undefined ? { microViaDrill: cls.microViaDrill ?? base.microViaDrill } : {}),
     ...((cls.diffPairWidth ?? base.diffPairWidth) !== undefined ? { diffPairWidth: cls.diffPairWidth ?? base.diffPairWidth } : {}),
     ...((cls.diffPairGap ?? base.diffPairGap) !== undefined ? { diffPairGap: cls.diffPairGap ?? base.diffPairGap } : {}),
+    ...((cls.diffPairMaxUncoupled ?? base.diffPairMaxUncoupled) !== undefined ? { diffPairMaxUncoupled: cls.diffPairMaxUncoupled ?? base.diffPairMaxUncoupled } : {}),
   }
 }
 
@@ -393,12 +396,29 @@ export function setClassDescription(rules: DesignRules, name: string, descriptio
 }
 
 /** Set one of the fields that only the Default class has besides the rules' own (`DesignRules.defaultClass`); `undefined` clears it. */
-export function setDefaultClassField(rules: DesignRules, field: "microViaDiameter" | "microViaDrill" | "diffPairWidth" | "diffPairGap", value: number | undefined): DesignRules {
+export function setDefaultClassField(rules: DesignRules, field: "microViaDiameter" | "microViaDrill" | "diffPairWidth" | "diffPairGap" | "diffPairMaxUncoupled", value: number | undefined): DesignRules {
   if (value !== undefined && !positive(value)) return rules
   const { [field]: _gone, ...rest } = rules.defaultClass ?? {}
   const next = value === undefined ? rest : { ...rest, [field]: value }
   const { defaultClass: _old, ...others } = rules
   return Object.keys(next).length ? { ...others, defaultClass: next } : others
+}
+
+/** #433: a class's length targets (`NetClass.minLength`, `maxLength`, `matchTolerance`). */
+export const LENGTH_FIELDS = ["minLength", "maxLength", "matchTolerance"] as const
+export type LengthField = (typeof LENGTH_FIELDS)[number]
+
+/** Set or clear (`undefined`) one of a class's length targets. A length that is not a positive number, or a tolerance below 0, changes nothing. */
+export function setClassLength(rules: DesignRules, name: string, field: LengthField, value: number | undefined): DesignRules {
+  if (value !== undefined && !(field === "matchTolerance" ? clean(value) && value >= 0 : positive(value))) return rules
+  return withClasses(
+    rules,
+    (rules.netClasses ?? []).map((c) => {
+      if (c.name !== name) return c
+      const { [field]: _gone, implicit: _made, ...rest } = c
+      return value === undefined ? rest : { ...rest, [field]: value }
+    }),
+  )
 }
 
 /** Patterns from the one line the Inspector shows: separated by commas, except where a comma is inside brackets, braces or parentheses of a regular expression (`[0-9]{1,3}`). */
@@ -554,6 +574,9 @@ export function normalizeClearanceRules(raw: unknown): ClearanceRule[] {
  * Default or like an earlier class, is dropped; a size that is not a finite positive number is left out
  * (a clearance may be 0); nets and patterns are lists of non-empty text without repeats.
  */
+/** A class's colour as the project keeps it (`parseNetColor` in `netColors.ts` writes no other). */
+const CLASS_COLOR = /^#[0-9a-f]{6}$/i
+
 export function normalizeNetClasses(raw: unknown): NetClass[] {
   if (!Array.isArray(raw)) return []
   const out: NetClass[] = []
@@ -566,13 +589,18 @@ export function normalizeNetClasses(raw: unknown): NetClass[] {
     const cls: NetClass = { name: c.name, nets: Array.isArray(c.nets) ? [...new Set(c.nets.filter((n): n is string => typeof n === "string" && n !== ""))] : [] }
     if (typeof c.description === "string" && c.description) cls.description = c.description
     if (clean(c.clearance) && c.clearance >= 0) cls.clearance = c.clearance
-    for (const f of ["traceWidth", "viaDiameter", "viaDrill", "microViaDiameter", "microViaDrill", "diffPairWidth", "diffPairGap"] as const) if (positive(c[f])) cls[f] = c[f]
+    for (const f of ["traceWidth", "viaDiameter", "viaDrill", "microViaDiameter", "microViaDrill", "diffPairWidth", "diffPairGap", "diffPairMaxUncoupled"] as const) if (positive(c[f])) cls[f] = c[f]
+    // #433: length targets (a match tolerance of 0 asks for the same length to the micrometre)
+    for (const f of LENGTH_FIELDS) if (f === "matchTolerance" ? clean(c[f]) && c[f] >= 0 : positive(c[f])) cls[f] = c[f]
     const patterns = Array.isArray(c.patterns) ? [...new Set(c.patterns.filter((p): p is string => typeof p === "string" && p !== ""))] : []
     if (patterns.length) cls.patterns = patterns
     // S8: the nets a directive label puts in the class, and whether a label alone makes the class.
     const labelNets = Array.isArray(c.labelNets) ? [...new Set(c.labelNets.filter((n): n is string => typeof n === "string" && n !== ""))] : []
     if (labelNets.length) cls.labelNets = labelNets
     if (c.implicit === true) cls.implicit = true
+    // #434: the colour the board draws its nets in, and whether it hides their ratsnest (`model/netColors.ts`).
+    if (typeof c.color === "string" && CLASS_COLOR.test(c.color)) cls.color = c.color.toLowerCase()
+    if (c.hideRatsnest === true) cls.hideRatsnest = true
     out.push(cls)
   }
   return out
@@ -585,7 +613,7 @@ export function normalizeDefaultClass(raw: unknown): DefaultNetClass | undefined
   const out: DefaultNetClass = {}
   if (typeof d.name === "string" && d.name.trim() && d.name !== DEFAULT_CLASS_NAME) out.name = d.name
   if (typeof d.description === "string" && d.description) out.description = d.description
-  for (const f of ["microViaDiameter", "microViaDrill", "diffPairWidth", "diffPairGap"] as const) if (positive(d[f])) out[f] = d[f]
+  for (const f of ["microViaDiameter", "microViaDrill", "diffPairWidth", "diffPairGap", "diffPairMaxUncoupled"] as const) if (positive(d[f])) out[f] = d[f]
   return Object.keys(out).length ? out : undefined
 }
 

@@ -57,7 +57,8 @@ export interface NetLength {
   simple: boolean
 }
 
-const trackLength = (t: Project["traces"][number]): number => {
+/** A track's length along it, an arc's along the arc. */
+export const trackLength = (t: Project["traces"][number]): number => {
   if (isArcTrace(t)) return arcLength(arcOf(t.points))
   let sum = 0
   for (let i = 1; i < t.points.length; i++) sum += Math.hypot(t.points[i].x - t.points[i - 1].x, t.points[i].y - t.points[i - 1].y)

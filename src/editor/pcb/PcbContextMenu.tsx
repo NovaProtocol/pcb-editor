@@ -5,7 +5,14 @@ import {
   Check,
   ChevronRight,
   CircleDot,
+  ClipboardPaste,
+  Copy,
+  CopyPlus,
+  Eye,
+  EyeOff,
+  Fence,
   FlipHorizontal2,
+  Grid2x2Plus,
   Grid3x3,
   Hexagon,
   Highlighter,
@@ -13,22 +20,34 @@ import {
   LayoutGrid,
   Maximize,
   PaintBucket,
+  Palette,
   PanelRight,
+  Pencil,
   RotateCw,
+  Scissors,
   Search,
   Spline,
+  Stamp,
   Trash2,
   Waypoints,
 } from "lucide-react"
 import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from "react"
+import { selectedChannel } from "../../model/channelLayout"
 import { findPart } from "../../model/library"
 import { schematicBounds } from "../../model/instances"
+import { partEditorEntry } from "../../panels/partMenu"
 import type { PcbAnalysis } from "../../model/pcb"
 import { copperLayers, layerLabel } from "../../model/stack"
 import type { CopperLayer, Project } from "../../model/types"
+import type { FenceAlong } from "../../model/viaFence"
+import { takesCutout } from "../../model/zoneCutouts"
 import { updateZone } from "../../model/zoneOps"
 import { isWholeBoardPour } from "../../model/zones"
+import { NET_COLORS, netColorName, netColorSource, netLooks, setNetColor, setNetRatsnest } from "../../model/netColors"
 import { groundNetName, pourNetOnLayer } from "../../panels/copperActions"
+import { deleteZoneHoles, startZoneCutout, zoneWords } from "../../panels/cutoutActions"
+import { fenceAlongSelection, removeFence, selectFence } from "../../panels/fenceActions"
+import { openFenceDialog } from "../../store/fenceUi"
 import { projectApi } from "../../store/projectStore"
 import type { PourLook } from "../../store/settings"
 import { uiApi, useUi } from "../../store/uiStore"
@@ -37,22 +56,27 @@ import { useDismiss } from "../../ui/controls"
 import { onMenuKeyDown } from "../../ui/menuKeys"
 import { copperColor } from "../theme"
 import { netCopper } from "./hitIndex"
+import { copyBoardSelection, duplicateBoardSelection, hasBoardClip, layOutOtherChannels, openArrayDialog } from "./boardClipboard"
 import {
   ALIGN_CHOICES,
   alignSelected,
   deleteSelected,
   DISTRIBUTE_CHOICES,
   distributeSelected,
+  flipBoardView,
   flipSelected,
   gridChoices,
   gridLabel,
   PCB_GRIDS_MIL,
+  pcbGrid,
   rotateSelected,
   sameGrid,
   selectedParts,
   setPcbGrid,
 } from "./pcbActions"
 import { KEEPOUT_TOOL_KEY, ZONE_TOOL_KEY } from "./zoneEditing"
+import { MeanderIcon } from "../../panels/TuneOptions"
+import { tuneNetNow } from "./tuneTool"
 
 // The PCB canvas's right-click menu: what can be done with what is under the pointer, each row doing what its key or toolbar button does.
 
@@ -66,9 +90,13 @@ export type MenuEntry =
 /** What a right click was on: the board itself, parts, a track or a via, a zone, or anything else the Inspector shows. */
 export type MenuTarget =
   | { kind: "board" }
-  | { kind: "parts"; clicked: string }
-  | { kind: "copper"; what: "track" | "via"; netId: string | null }
+  /** `netId` is the net of the pad clicked, when the click was on a pad. */
+  | { kind: "parts"; clicked: string; netId?: string | null }
+  /** `id` is the track's or the via's own. */
+  | { kind: "copper"; what: "track" | "via"; netId: string | null; id?: string }
   | { kind: "zone"; id: string }
+  /** A hole cut in a zone (#428): its zone and ring. */
+  | { kind: "zoneHole"; zone: string; ring: number }
   | { kind: "other"; id: string }
 
 /** What the menu needs of the PCB view it is open on. */
@@ -82,12 +110,15 @@ export interface MenuEnv {
   fit: () => void
   note: (text: string) => void
   inspect: () => void
+  /** ⌘V where the menu was opened. */
+  paste?: () => void
 }
 
 const ICON = 13
 const item = (label: string, icon: ReactNode, run: () => void, more: Partial<Extract<MenuEntry, { kind: "item" }>> = {}): MenuEntry => ({ kind: "item", label, icon, run, ...more })
 const separator: MenuEntry = { kind: "separator" }
 const say = (text: string) => text && uiApi().showNotice(text, "info")
+const fenceItem = (label: string, along: FenceAlong) => item(label, <Fence size={ICON} />, () => openFenceDialog(along))
 
 /** The copper layers, the one drawn on checked: a pick makes it the active layer. */
 function layerItems(project: Project, active: CopperLayer): MenuEntry[] {
@@ -115,11 +146,58 @@ export function gridItems(): MenuEntry[] {
   return choices.flatMap((g, i) => [...(i === split ? [separator] : []), item(gridLabel(g), null, () => setPcbGrid(g), { checked: sameGrid(g, pcbGrid) })])
 }
 
+/** Copy, duplicate and repeat what is selected (`boardClipboard.ts`); a viewer can only copy. */
+function copyItems(viewer: boolean): MenuEntry[] {
+  return [
+    item("Copy", <Copy size={ICON} />, () => void copyBoardSelection(), { shortcut: "⌘C" }),
+    ...(viewer
+      ? []
+      : [
+          item("Duplicate", <CopyPlus size={ICON} />, () => void duplicateBoardSelection(pcbGrid()), { shortcut: "⌘D" }),
+          item("Array…", <Grid2x2Plus size={ICON} />, () => void openArrayDialog()),
+        ]),
+  ]
+}
+
 function arrangeItems(count: number): MenuEntry[] {
   if (count < 2) return []
   return [
     { kind: "sub", label: "Align", icon: <LayoutGrid size={ICON} />, items: ALIGN_CHOICES.map((a) => item(a.label, null, () => alignSelected(a.edge))) },
     ...(count >= 3 ? [{ kind: "sub" as const, label: "Distribute", icon: <Waypoints size={ICON} />, items: DISTRIBUTE_CHOICES.map((d) => item(d.label, null, () => distributeSelected(d.axis))) }] : []),
+  ]
+}
+
+/**
+ * What can be done with a net from the board (#434): its colour, which its copper and ratsnest are drawn in (a flyout of the colours, its own
+ * checked), and its ratsnest shown or hidden. Nothing for a viewer, who cannot change the project.
+ */
+function netLookItems(project: Project, name: string | null, viewer: boolean): MenuEntry[] {
+  if (!name || viewer) return []
+  const source = netColorSource(project.rules, name)
+  const own = source?.from === "net" ? source.color : null
+  const setColor = (hex: string | null) => projectApi().commit((p) => ({ ...p, rules: setNetColor(p.rules, name, hex), updatedAt: Date.now() }))
+  const dot = (hex: string) => <span className="block size-2 rounded-full" style={{ background: hex }} />
+  const shown = netLooks(project.rules).ratsnestShown(name)
+  const byClass = !shown && !project.rules.hiddenRatsnest?.includes(name)
+  return [
+    {
+      kind: "sub",
+      label: "Net colour",
+      icon: <Palette size={ICON} />,
+      detail: source ? netColorName(source.color) : undefined,
+      items: [
+        item(source?.from === "class" ? `Its class's (${source.className})` : "None", source?.from === "class" ? dot(source.color) : null, () => setColor(null), { checked: !own }),
+        separator,
+        ...NET_COLORS.map((c) => item(c.name, dot(c.hex), () => setColor(c.hex), { checked: own === c.hex })),
+        ...(own && !NET_COLORS.some((c) => c.hex === own) ? [item(own.toUpperCase(), dot(own), () => undefined, { checked: true })] : []),
+      ],
+    },
+    item(
+      shown ? "Hide ratsnest for this net" : byClass ? "Ratsnest hidden with its class" : "Show ratsnest for this net",
+      shown ? <EyeOff size={ICON} /> : <Eye size={ICON} />,
+      () => projectApi().commit((p) => ({ ...p, rules: setNetRatsnest(p.rules, name, !shown), updatedAt: Date.now() })),
+      { disabled: byClass },
+    ),
   ]
 }
 
@@ -141,6 +219,7 @@ export function menuEntries(target: MenuTarget, env: MenuEnv): MenuEntry[] {
   if (target.kind === "board") {
     const ground = groundNetName(project)
     const layer = env.layer
+    const pour = project.zones.find((z) => isWholeBoardPour(z) && !z.keepout && z.layer === layer)
     return [
       ...(viewer
         ? []
@@ -148,7 +227,10 @@ export function menuEntries(target: MenuTarget, env: MenuEnv): MenuEntry[] {
             item("Draw copper zone", <Hexagon size={ICON} />, () => uiApi().setPcbTool("zone"), { shortcut: ZONE_TOOL_KEY }),
             item("Draw keepout", <Ban size={ICON} />, () => uiApi().setPcbTool("keepout"), { shortcut: KEEPOUT_TOOL_KEY }),
             ...(ground && !project.zones.some((z) => isWholeBoardPour(z) && z.net === ground && z.layer === layer) ? [item(`Pour ${ground} on ${layerLabel(project.board, layer)}`, <PaintBucket size={ICON} />, () => say(pourNetOnLayer(ground, layer)))] : []),
+            ...(pour ? [item(`Add cutout to ${zoneWords(project, pour).replace(/^the /, "")}`, <Scissors size={ICON} />, () => startZoneCutout(pour.id))] : []),
             item("Place via", <CircleDot size={ICON} />, () => uiApi().setPcbTool("via"), { shortcut: "V" }),
+            ...(hasBoardClip() && env.paste ? [item("Paste", <ClipboardPaste size={ICON} />, env.paste, { shortcut: "⌘V" })] : []),
+            ...(project.zones.some((z) => !z.keepout && z.net) ? [fenceItem("Via fence along board edge…", { kind: "edge" })] : []),
             ...(selectedParts().length >= 2 ? [separator, ...arrangeItems(selectedParts().length)] : []),
             separator,
           ]),
@@ -157,6 +239,7 @@ export function menuEntries(target: MenuTarget, env: MenuEnv): MenuEntry[] {
       { kind: "sub", label: "Grid", icon: <Grid3x3 size={ICON} />, detail: gridLabel(uiApi().settings.pcbGrid), items: gridItems() },
       separator,
       item("Fit board", <Maximize size={ICON} />, env.fit, { shortcut: "F" }),
+      item(uiApi().boardFlipped ? "View from the top" : "View from the bottom", <FlipHorizontal2 size={ICON} />, () => flipBoardView(), { shortcut: "⇧F" }),
       item("Search commands", <Search size={ICON} />, () => uiApi().setPaletteOpen(true), { shortcut: "⌘K" }),
     ]
   }
@@ -173,6 +256,18 @@ export function menuEntries(target: MenuTarget, env: MenuEnv): MenuEntry[] {
       ui.focus("schematic", c.sch.x, c.sch.y, part ? schematicBounds(c, part) : undefined)
       ui.select([`c:${c.id}`])
     }
+    // A right click on a pad: its net, as a right click on a track offers it.
+    const padNet = target.netId ?? null
+    const padNetName = env.netName(padNet)
+    const lit = !!padNet && useUi.getState().highlightNet === padNet
+    const padNetItems: MenuEntry[] = padNet && padNetName
+      ? [
+          separator,
+          { kind: "header", label: `Net · ${padNetName}` },
+          item(lit ? "Clear highlight" : "Highlight net", <Highlighter size={ICON} />, () => uiApi().setHighlightNet(lit ? null : padNet)),
+          ...netLookItems(project, padNetName, viewer),
+        ]
+      : []
     return [
       { kind: "header", label: count > 1 ? `${count} parts` : (c?.ref ?? "Part") },
       ...(viewer
@@ -186,8 +281,16 @@ export function menuEntries(target: MenuTarget, env: MenuEnv): MenuEntry[] {
             ...arrangeItems(count),
             separator,
           ]),
+      ...copyItems(viewer),
+      ...(!viewer && selectedChannel(project, uiApi().selection)
+        ? [item("Copy layout to other channels", <Stamp size={ICON} />, () => void layOutOtherChannels(pcbGrid()))]
+        : []),
+      separator,
       inspect,
       ...(c ? [item("Show in schematic", <Spline size={ICON} />, showInSchematic)] : []),
+      // Its project part's editor: on its pins when Checks says its pinout is unverified (issue #230).
+      ...(c && count <= 1 ? partEditorEntry(project, c.partId, (label, run) => item(label, <Pencil size={ICON} />, run), viewer) : []),
+      ...padNetItems,
       ...(viewer ? [] : [separator, remove(count > 1 ? `Delete ${count} parts` : "Delete part")]),
     ]
   }
@@ -196,6 +299,15 @@ export function menuEntries(target: MenuTarget, env: MenuEnv): MenuEntry[] {
     const name = env.netName(target.netId)
     const net = target.netId
     const lit = !!net && useUi.getState().highlightNet === net
+    const fence = target.what === "via" ? project.vias.find((v) => v.id === target.id)?.fence : undefined
+    const along = target.what === "track" ? (fenceAlongSelection(project, uiApi().selection) ?? (target.id ? { kind: "traces" as const, ids: [target.id] } : null)) : null
+    const fenceRows: MenuEntry[] = viewer
+      ? []
+      : fence
+        ? [separator, item("Select via fence", <Fence size={ICON} />, () => selectFence(fence)), item("Remove via fence", <Trash2 size={ICON} />, () => say(removeFence(fence)), { danger: true })]
+        : along
+          ? [separator, fenceItem("Add via fence…", along)]
+          : []
     return [
       { kind: "header", label: `${target.what === "track" ? "Track" : "Via"}${name ? ` · ${name}` : ""}` },
       ...(net
@@ -205,10 +317,38 @@ export function menuEntries(target: MenuTarget, env: MenuEnv): MenuEntry[] {
               const copper = netCopper(project, env.pcb, net)
               if (copper) uiApi().select([...copper.traces.map((t) => `t:${t.id}`), ...copper.vias.map((v) => `v:${v.id}`)])
             }),
+            // #433: the net's meanders to its class's length target (or the tune tool's), and the tune tool to go on with.
+            ...(name && !viewer && target.what === "track"
+              ? [
+                  item("Tune length", <MeanderIcon size={ICON} />, () => {
+                    tuneNetNow(name)
+                    uiApi().setPcbTool("tune")
+                  }),
+                ]
+              : []),
+            ...netLookItems(project, name, viewer),
           ]
         : []),
+      ...copyItems(viewer),
       inspect,
+      ...fenceRows,
       ...(viewer ? [] : [separator, remove()]),
+    ]
+  }
+
+  if (target.kind === "zoneHole") {
+    const z = project.zones.find((x) => x.id === target.zone)
+    return [
+      { kind: "header", label: `Cutout${z ? ` · ${z.keepout ? "keepout" : z.net || "zone"}` : ""}` },
+      inspect,
+      ...(viewer || !z
+        ? []
+        : [
+            ...(z.keepout ? [] : [fenceItem("Add via fence around it…", { kind: "hole", zone: target.zone, ring: target.ring })]),
+            item("Add another cutout", <Scissors size={ICON} />, () => startZoneCutout(target.zone)),
+            separator,
+            item("Delete cutout", <Trash2 size={ICON} />, () => say(deleteZoneHoles([{ zone: target.zone, ring: target.ring }])), { danger: true, shortcut: "Del" }),
+          ]),
     ]
   }
 
@@ -219,18 +359,25 @@ export function menuEntries(target: MenuTarget, env: MenuEnv): MenuEntry[] {
     const copper = !!z && !z.keepout && !z.placement
     return [
       { kind: "header", label: z?.keepout ? "Keepout" : z?.placement ? "Placement area" : `Zone${z?.net ? ` · ${z.net}` : ""}` },
+      ...(z?.outline ? copyItems(viewer) : []),
       inspect,
+      ...(copper && z?.net ? netLookItems(project, z.net, viewer) : []),
       ...(copper && !viewer
         ? [
             item("Raise priority", <ArrowUpToLine size={ICON} />, () => setPriority(priority + 1), { shortcut: String(priority + 1) }),
             item("Lower priority", <ArrowDownToLine size={ICON} />, () => setPriority(priority - 1), { disabled: priority <= 0, ...(priority > 0 && { shortcut: String(priority - 1) }) }),
           ]
         : []),
+      ...(z && takesCutout(z) && !viewer ? [item("Add cutout", <Scissors size={ICON} />, () => startZoneCutout(z.id))] : []),
       ...(viewer ? [] : [separator, remove()]),
     ]
   }
 
-  return [inspect, ...(viewer ? [] : [separator, remove()])]
+  // A piece of the board's outline: a fence can follow it.
+  const edge = target.id.startsWith("o:") && !viewer ? fenceAlongSelection(project, uiApi().selection) : null
+  // Texts, drawings and dimensions copy as copper does; anything else (a pad, a piece of the outline) does not.
+  const copyable = /^[xgm]:/.test(target.id)
+  return [...(copyable ? copyItems(viewer) : []), inspect, ...(edge ? [fenceItem("Add via fence along edge…", edge)] : []), ...(viewer ? [] : [separator, remove()])]
 }
 
 /**

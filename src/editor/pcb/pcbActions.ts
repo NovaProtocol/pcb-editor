@@ -13,13 +13,14 @@ import { clampLayer } from "../../model/stack"
 import { removeBoardTexts, removePartText, updateBoardTexts, updatePartText } from "../../model/textOps"
 import { parseTextId, worldTexts } from "../../model/texts"
 import type { Project } from "../../model/types"
+import { removeZoneHoles } from "../../model/zoneCutouts"
 import { removeZones } from "../../model/zoneOps"
 import { projectApi } from "../../store/projectStore"
 import { commitFor } from "../../store/sheetScope"
 import { selectionIds, uiApi } from "../../store/uiStore"
 import { graphicIds } from "./shapeEditing"
 import { textIds } from "./textEditing"
-import { selectedZoneIds } from "./zoneEditing"
+import { selectedZoneHoles, selectedZoneIds } from "./zoneEditing"
 
 // What the PCB view does to its selection, one function each, so a key, the right-click menu and the command palette do the same thing.
 
@@ -36,20 +37,30 @@ export const selectedParts = (): string[] => {
   return p ? partsOf(p, selectionIds(uiApi().selection, "c")) : []
 }
 
-/** R: the selection a quarter turn counter-clockwise: one holding a group as one body, texts about their anchors, parts each about its own origin. What to say, if anything. */
-export function rotateSelected(): string | null {
+/**
+ * The quarter turn R makes, in the board's frame: counter-clockwise as the user sees it. Seen from below (`boardFlipped`) that is clockwise on the
+ * board, as KiCad turns the other way in its flipped view. `back` is Shift+R's, the other way.
+ */
+export const quarterTurn = (back = false): 90 | -90 => (uiApi().boardFlipped !== back ? -90 : 90)
+
+/**
+ * R: the selection a quarter turn counter-clockwise as seen (`quarterTurn`), Shift+R (`back`) clockwise: one holding a group as one body, texts
+ * about their anchors, parts each about its own origin. What to say, if anything.
+ */
+export function rotateSelected(back = false): string | null {
   const p = projectApi().project
   if (!p) return null
   const sel = uiApi().selection
+  const by = quarterTurn(back)
   if (touchesGroup(p, sel)) {
     // A selection with a group in it turns as one body about the middle of its box.
-    const turned = rotateObjects(p, sel)
+    const turned = rotateObjects(p, sel, by)
     if (!turned) return null
     projectApi().commit(() => turned.project)
     return turned.notes.length ? turned.notes.join(". ") : null
   }
   if (textIds(sel).length && !selectionIds(sel, "c").length) {
-    // Selected texts turn a quarter turn counter-clockwise about their own anchor.
+    // Selected texts turn a quarter turn about their own anchor.
     const ids = textIds(sel)
     projectApi().commit((x) => {
       const byId = new Map(worldTexts(x).map((t) => [t.id, t]))
@@ -57,7 +68,7 @@ export function rotateSelected(): string | null {
         const t = byId.get(id)
         const parsed = parseTextId(id)
         if (!t || !parsed) return acc
-        return parsed.kind === "board" ? updateBoardTexts(acc, [parsed.text], { rot: t.rot + 90 }) : updatePartText(acc, parsed.component, parsed.index, { rot: t.rot + 90 })
+        return parsed.kind === "board" ? updateBoardTexts(acc, [parsed.text], { rot: t.rot + by }) : updatePartText(acc, parsed.component, parsed.index, { rot: t.rot + by })
       }, x)
     })
     return null
@@ -67,13 +78,16 @@ export function rotateSelected(): string | null {
   projectApi().commit((x) =>
     comps.reduce((acc, id) => {
       const c = acc.components.find((q) => q.id === id)
-      return c ? updateComponent(acc, id, { pcb: { rot: normalizeAngle(c.pcb.rot + 90) } }) : acc
+      return c ? updateComponent(acc, id, { pcb: { rot: normalizeAngle(c.pcb.rot + by) } }) : acc
     }, x),
   )
   return null
 }
 
-/** F: the selected parts to the other side of the board. False when no part is selected (F then fits the board). */
+/**
+ * F: the selected parts to the other side of the board. False when no part is selected (F then fits the board). The same from below: a part turns
+ * over about its own origin, left to right, whichever side the board is seen from (as KiCad's Flip does).
+ */
 export function flipSelected(): boolean {
   const comps = selectedParts()
   if (!comps.length) return false
@@ -104,14 +118,17 @@ export function deleteSelected({ parts = false } = {}): { done: boolean; note?: 
   const images = selectionIds(sel, "i")
   const outlinePieces = sel.map(parseOutlineSelectionId).filter((x): x is { path: number; seg: number } => x !== null)
   const zoneIds = selectedZoneIds(sel)
+  // Holes cut in zones (#428) go from their zones; a zone that goes takes its holes with it.
+  const zoneHoles = selectedZoneHoles(sel).filter((h) => !zoneIds.includes(h.zone))
   // The corner holes go together: they are one setting of the board (the Board section's Mounting holes brings them back).
   const holes = selectedMountingHoles(sel).length > 0
-  if (!comps.length && !traces.length && !vias.length && !drawings.length && !texts.length && !dims.length && !images.length && !outlinePieces.length && !zoneIds.length && !holes) {
+  if (!comps.length && !traces.length && !vias.length && !drawings.length && !texts.length && !dims.length && !images.length && !outlinePieces.length && !zoneIds.length && !zoneHoles.length && !holes) {
     return sel.some((id) => parsePadSelectionId(id)) ? { done: false, note: "A pad is part of its part's land pattern: select the part to delete it" } : { done: false }
   }
   const rest = (current: Project): Project => {
     const p0 = holes ? { ...current, board: { ...current.board, mountingHoles: null } } : current
-    const p = zoneIds.length ? removeZones(p0, zoneIds) : p0
+    const p1 = zoneIds.length ? removeZones(p0, zoneIds) : p0
+    const p = [...new Set(zoneHoles.map((h) => h.zone))].reduce((acc, z) => removeZoneHoles(acc, z, zoneHoles.filter((h) => h.zone === z).map((h) => h.ring)), p1)
     // Shapes of the outline go last index first, so the others keep their numbers.
     const shapesOut = [...new Set(outlinePieces.map((x) => x.path))].sort((a, b) => b - a).reduce((acc, idx) => removeOutlinePath(acc, idx), p)
     const copper = traces.length || vias.length ? removeItems(shapesOut, { traces, vias }) : shapesOut
@@ -125,7 +142,7 @@ export function deleteSelected({ parts = false } = {}): { done: boolean; note?: 
     for (const q of parsed.filter((x): x is Extract<typeof x, { kind: "part" }> => x?.kind === "part").sort((a, b) => b.index - a.index)) out = removePartText(out, q.component, q.index)
     return out
   }
-  const others = traces.length + vias.length + drawings.length + texts.length + dims.length + images.length + outlinePieces.length + zoneIds.length + (holes ? 1 : 0)
+  const others = traces.length + vias.length + drawings.length + texts.length + dims.length + images.length + outlinePieces.length + zoneIds.length + zoneHoles.length + (holes ? 1 : 0)
   // One part alone goes from the use of its sheet, as the Inspector's Delete part takes it; with more, as its Delete selection does, in one step.
   if (comps.length === 1 && !others) commitFor(comps[0], (p) => removeItems(p, { components: comps }))
   else projectApi().commit((p) => rest(comps.length ? removeItems(p, { components: comps }) : p))
@@ -140,10 +157,14 @@ export function stepActiveLayer(step: 1 | -1) {
   uiApi().setActiveLayer(nextCopperLayer(p, clampLayer(p.board, uiApi().activeLayer), step))
 }
 
-/** The selected parts brought to one edge or centre line (`alignParts`): one undo step. */
+/**
+ * The selected parts brought to one edge or centre line (`alignParts`): one undo step. Left and right are as the user sees them: seen from below
+ * (`boardFlipped`) the board's left edge is on the right, so they swap (KiCad's AlignLeft aligns right in its flipped view).
+ */
 export function alignSelected(edge: AlignEdge) {
   const ids = selectedParts()
-  projectApi().commit((p) => alignParts(p, ids, edge))
+  const seen: AlignEdge = uiApi().boardFlipped && (edge === "left" || edge === "right") ? (edge === "left" ? "right" : "left") : edge
+  projectApi().commit((p) => alignParts(p, ids, seen))
 }
 
 /** The selected parts spread evenly along an axis (`distributeParts`): one undo step. */
@@ -203,3 +224,17 @@ export function registerBoardFit(fit: () => void): () => void {
 
 /** Fit the board in the PCB view, when one is open. */
 export const fitBoard = () => boardFit?.()
+
+/**
+ * ⇧F: the board seen from below (KiCad's Flip board view, Altium's View > Flip Board), or from above again: the view mirrored left to right about
+ * the middle of the canvas. The outer copper of the side turned to the user becomes the active layer, so its copper, silkscreen and parts are drawn
+ * in front; an inner layer stays active. Only this tab's view changes (`boardFlipped`): the board, its coordinates and every export are the same.
+ */
+export function flipBoardView(flipped = !uiApi().boardFlipped) {
+  const ui = uiApi()
+  if (flipped === ui.boardFlipped) return
+  const p = projectApi().project
+  const active = p ? clampLayer(p.board, ui.activeLayer) : ui.activeLayer
+  ui.setBoardFlipped(flipped)
+  if (active === (flipped ? "top" : "bottom")) ui.setActiveLayer(flipped ? "bottom" : "top")
+}

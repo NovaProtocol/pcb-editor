@@ -2,6 +2,8 @@ import { boxesOverlap, pointSegmentDistance, type Box } from "../../lib/geometry
 import { arcBox, arcOf, arcPolyline, isArcTrace } from "../arcTracks"
 import { fromKicad } from "../checkRules"
 import { classIndex, hasNetClasses, type ClassIndex } from "../netClasses"
+import { getConnectivity } from "../connectivityCache"
+import { pairGapClearance } from "../pairChecks"
 import { outlineState } from "../outline"
 import { slotEnds } from "../instances"
 import { withPartZones } from "../partZones"
@@ -213,6 +215,8 @@ export class ShoveWorld {
   readonly project: Project
   readonly classes: ClassIndex
   private readonly byClass: boolean
+  /** #436: a differential pair's two nets keep its gap from each other, as the checks have it (`pairGapClearance`). */
+  private readonly pairGap: ((a: string | null | undefined, b: string | null | undefined) => number | undefined) | null
   private readonly netName: (id: string | null) => string | null
   readonly traceNet: ReadonlyMap<string, string | null>
   readonly viaNet: ReadonlyMap<string, string | null>
@@ -246,6 +250,7 @@ export class ShoveWorld {
     this.project = project
     this.classes = classIndex(project.rules)
     this.byClass = hasNetClasses(project.rules) || this.classes.ruledAny
+    this.pairGap = fromKicad(project) ? null : pairGapClearance(project.rules, getConnectivity(project).nets, project.diffPairs, project.rules.minClearance ?? 0)
     this.netName = input.netName
     this.traceNet = input.traceNet
     this.viaNet = input.viaNet
@@ -273,7 +278,7 @@ export class ShoveWorld {
     }
     for (const v of project.vias) {
       this.vias.set(v.id, v)
-      if (v.locked || grouped.has(v.id)) this.fixed.add(`v:${v.id}`)
+      if (v.locked || v.fence || grouped.has(v.id)) this.fixed.add(`v:${v.id}`)
       this.base.push(viaSolid(project, v, input.viaNet.get(v.id) ?? null))
     }
     let padLocal = 0
@@ -306,6 +311,8 @@ export class ShoveWorld {
   /** The clearance two pieces of copper keep, as the checks ask it (`analyzePcb`). */
   clearance(a: Solid, b: Solid): number {
     let need = this.byClass ? this.classes.pair(this.netName(a.net), this.netName(b.net), a.part, b.part) : this.classes.worst
+    const gap = this.pairGap?.(this.netName(a.net), this.netName(b.net))
+    if (gap !== undefined) need = Math.min(need, gap)
     if (a.local || b.local) need = Math.max(need, a.local, b.local)
     return need
   }

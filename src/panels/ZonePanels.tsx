@@ -1,4 +1,8 @@
-import { Trash2 } from "lucide-react"
+import { Fence, Scissors, Trash2 } from "lucide-react"
+import { holeArea, takesCutout, zoneHoles } from "../model/zoneCutouts"
+import { zoneCorners } from "../model/zoneOps"
+import { openFenceDialog } from "../store/fenceUi"
+import { deleteZoneHoles, startZoneCutout, zoneWords } from "./cutoutActions"
 import { areaMm2OfZone, zoneFacts } from "./zoneInspector"
 import { getConnectivity, getLiveAnalysis, useFillTick } from "../store/analysis"
 import { updateZone, removeZones, setZoneSurface, type ZonePatch } from "../model/zoneOps"
@@ -18,6 +22,7 @@ import { isMadeTeardrop } from "../model/teardrops"
 import { Button, Field } from "../ui/controls"
 import { LengthInput, Row, Section, Switch, useLengthUnit } from "../ui/form"
 import { Select } from "../ui/select"
+import { NetLookFields } from "./NetLookFields"
 
 const CORNERS = [
   { value: "none", label: "Square" },
@@ -156,6 +161,7 @@ export function ZoneInspector({ project, zone }: { project: Project; zone: Zone 
           />
         </Field>
       )}
+      {!rule && !flat && !zone.teardrop && zone.net && <NetLookFields project={project} net={zone.net} />}
       <div className="flex flex-wrap items-center gap-x-4 gap-y-1">
         {copperLayers(project.board).map((l) => (
           <label key={l} className="flex items-center gap-1.5 text-[12.5px] text-ink-2">
@@ -333,7 +339,13 @@ export function ZoneInspector({ project, zone }: { project: Project; zone: Zone 
       {flat && <Row label="Filled" value={filledMm2 === 0 ? "nothing: the area is outside the board or thinner than the minimum" : `${filledMm2.toFixed(1)} mm²`} />}
       {flat && <p className="text-[12px] text-ink-3">{filledAreaHelp(others)}</p>}
       {!rule && !flat && <p className="text-[12px] text-ink-3">The copper is filled again as soon as the zone or the copper round it changes (as you let go of a drag): gap {fmt(set.clearance)}, thinnest copper {fmt(set.minWidth)}.</p>}
+      {zoneHoles(zone).length > 0 && <Row label="Cutouts" value={zoneHoles(zone).length} />}
       <p className="text-[12px] text-ink-3">Drag a square to move a corner, a dot on an edge to add one, the zone's edge to move the whole zone, right-click a corner to remove it. Delete removes the zone.</p>
+      {takesCutout(zone) && (
+        <Button onClick={() => startZoneCutout(zone.id)} title="Draw a hole into this zone: click its corners, Enter to finish">
+          <Scissors size={14} /> Add cutout
+        </Button>
+      )}
       <Button
         variant="danger"
         onClick={() => {
@@ -343,6 +355,31 @@ export function ZoneInspector({ project, zone }: { project: Project; zone: Zone 
       >
         <Trash2 size={14} /> Delete {rule ? "keepout" : flat ? "area" : "zone"}
       </Button>
+    </Section>
+  )
+}
+
+/** A hole cut in a zone (#428): what it is cut in, its size, and what can be done with it. */
+export function ZoneHoleInspector({ project, zone, ring }: { project: Project; zone: Zone; ring: number }) {
+  return (
+    <Section title="Cutout">
+      <Row label="In" value={zoneWords(project, zone).replace(/^the /, "")} />
+      <Row label="Corners" value={zoneCorners(zone, ring).length} />
+      <Row label="Area" value={`${holeArea(zone, ring).toFixed(1)} mm²`} mono />
+      <p className="text-[12px] text-ink-3">Nothing of the zone fills the cutout. Drag a square to move a corner, a dot on an edge to add one, the cutout's edge to move it, right-click a corner to remove it.</p>
+      <div className="flex flex-wrap gap-1.5">
+        {!zone.keepout && (
+          <Button onClick={() => openFenceDialog({ kind: "hole", zone: zone.id, ring })}>
+            <Fence size={14} /> Via fence…
+          </Button>
+        )}
+        <Button onClick={() => startZoneCutout(zone.id)}>
+          <Scissors size={14} /> Add another
+        </Button>
+        <Button variant="danger" onClick={() => uiApi().showNotice(deleteZoneHoles([{ zone: zone.id, ring }]), "info")}>
+          <Trash2 size={14} /> Delete cutout
+        </Button>
+      </div>
     </Section>
   )
 }

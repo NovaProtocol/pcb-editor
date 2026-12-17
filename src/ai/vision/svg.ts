@@ -67,14 +67,14 @@ export function text(x: number, y: number, value: string, o: TextOptions): strin
   )
 }
 
-/** The outer element: a viewBox over `box` (world, y up) drawn at `size` pixels. Content is in world space. */
-export function svgDocument(box: Box, size: PixelSize, background: string, body: string): string {
+/** The outer element: a viewBox over `box` (world, y up) drawn at `size` pixels, on `background` (none for a print, which is on white). Content is in world space. */
+export function svgDocument(box: Box, size: PixelSize, background: string | null, body: string): string {
   const w = box.maxX - box.minX
   const h = box.maxY - box.minY
   // The viewBox holds the world flipped: y runs down on the screen, so the content group flips it back.
   return (
     `<svg xmlns="http://www.w3.org/2000/svg" width="${size.width}" height="${size.height}" viewBox="${n(box.minX)} ${n(-box.maxY)} ${n(w)} ${n(h)}">` +
-    `<rect x="${n(box.minX)}" y="${n(-box.maxY)}" width="${n(w)}" height="${n(h)}" fill="${background}"/>` +
+    (background ? `<rect x="${n(box.minX)}" y="${n(-box.maxY)}" width="${n(w)}" height="${n(h)}" fill="${background}"/>` : "") +
     `<g transform="scale(1,-1)">${body}</g></svg>`
   )
 }

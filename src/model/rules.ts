@@ -1,4 +1,5 @@
 import { normalizeClearanceRules, normalizeDefaultClass, normalizeNetClasses } from "./netClasses"
+import { normalizeNetLooks } from "./netColors"
 import { defaultStackup } from "./stack"
 import { boardProtection, readProtection } from "./viaCodec"
 import type { BoardDef, DesignRules, DiffPairSize, Project, StackRow, TeardropRules, ThermalRelief, ViaSize } from "./types"
@@ -113,6 +114,7 @@ function normalizeNetClassRules(rules: DesignRules) {
   const def = normalizeDefaultClass(rules.defaultClass)
   if (def) rules.defaultClass = def
   else delete rules.defaultClass
+  normalizeNetLooks(rules)
   const ruled = normalizeClearanceRules(rules.clearanceRules)
   if (ruled.length) rules.clearanceRules = ruled
   else delete rules.clearanceRules

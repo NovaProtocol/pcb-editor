@@ -7,6 +7,7 @@
 // the GNU General Public License along with this program; if not, see <https://www.gnu.org/licenses/>.
 
 import { round, mm6 } from "../lib/geometry"
+import { arcPolyline, isArcTrace } from "../model/arcTracks"
 import { encodeBase64, imageFacts } from "../lib/imageFacts"
 import { dimensionDrawing } from "../model/dimensions"
 import { dimensionWorldText } from "../model/texts"
@@ -191,9 +192,11 @@ export function applyBoardObjects(pcb: string, project: Project, drawings: Map<s
   for (const t of project.traces) {
     const layer = t.layer === "top" ? "F.Cu" : "B.Cu"
     const found: string[] = []
-    for (let i = 1; i < t.points.length; i++) {
-      const a = toBoard(t.points[i - 1])
-      const b = toBoard(t.points[i])
+    // An arc track goes to the converter as the straight pieces `arcPolyline` makes of it (`circuitJson.ts`): it is those pieces in the file.
+    const points = isArcTrace(t) ? arcPolyline(t.points) : t.points
+    for (let i = 1; i < points.length; i++) {
+      const a = toBoard(points[i - 1])
+      const b = toBoard(points[i])
       const list = copper.segments.get(`${layer}|${key(a.x)},${key(a.y)}|${key(b.x)},${key(b.y)}`)
       const u = list?.shift()
       if (u) {
@@ -218,7 +221,10 @@ export function applyBoardObjects(pcb: string, project: Project, drawings: Map<s
   const groupBlocks = groups.flatMap((g) => {
     const uuids = g.members.flatMap((m) => members.get(m) ?? [])
     if (g.members.length && uuids.length < g.members.length) lost += g.members.length - uuids.length
-    return uuids.length ? [indent(groupBlock(g, groupUuid.get(g.id)!, uuids), "  ")] : []
+    if (!uuids.length) return []
+    // #433: a tuning pattern is KiCad 9's `generated`, as the native writer writes it (`kicadBoard.ts`), so KiCad can tune it again.
+    if (g.gen?.kind === "tuning_pattern") return [indent(generatorBlock(g, groupUuid.get(g.id)!, uuids, g.gen.layer === "bottom" ? "B.Cu" : "F.Cu", toBoard), "  ")]
+    return [indent(groupBlock(g, groupUuid.get(g.id)!, uuids), "  ")]
   })
   if (lost) notes.push(`${lost} group ${lost === 1 ? "member" : "members"} could not be found in the file the converter wrote, so ${lost === 1 ? "it is" : "they are"} not in ${lost === 1 ? "its" : "their"} group there.`)
   if (groups.some((g) => g.lib !== undefined)) notes.push("A group made from a design block keeps no link to it: KiCad 9's file has no node for one.")

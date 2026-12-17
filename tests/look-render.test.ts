@@ -327,6 +327,22 @@ describe("the schematic picture", () => {
     expect(schematicSvg(far, box, size, measureSchematic(far))).toContain(`fill="${SCH_LIGHT.outside}" fill-rule="evenodd"`)
   })
 
+  it("with no measure is a print, as the schematic PDF's pages are: the drawing on white, with no problems marked", () => {
+    const p = overlapR2(circuit())
+    const box = { minX: -8, maxX: 12, minY: -5, maxY: 10 }
+    const size = fitSize(20 / 15)
+    const screen = schematicSvg(p, box, size, measureSchematic(p))
+    const print = schematicSvg(p, box, size, null)
+    // the screen's picture: on paper, the tint outside the page, the overlap outlined and the open pins ringed
+    expect(screen).toContain(`fill="${SCH_LIGHT.paper}"/><g`)
+    expect(screen).toContain(`fill="${SCH_LIGHT.outside}" fill-rule="evenodd"`)
+    expect(screen).toContain("rgba(207,58,61,0.12)")
+    expect(screen).toContain(`fill="${SCH_LIGHT.paper}" stroke="${SCH_LIGHT.danger}"`)
+    for (const mark of [`fill="${SCH_LIGHT.paper}"/><g`, `fill="${SCH_LIGHT.outside}" fill-rule="evenodd"`, "rgba(207,58,61,0.12)", `fill="${SCH_LIGHT.paper}" stroke="${SCH_LIGHT.danger}"`]) expect(print).not.toContain(mark)
+    // the same drawing otherwise
+    for (const text of ["R1", "D1", "LED_K", "Title: look"]) expect(print).toContain(`>${text}<`)
+  })
+
   it("escapes what the user typed", () => {
     let p = circuit()
     p = step(p, "connect", { pins: ["R1.1"], net_name: "A<B&C" })

@@ -101,18 +101,19 @@ export interface TurnResult {
 }
 
 /**
- * Turns everything in a selection a quarter turn counter-clockwise about the middle of its box, as one body. An image is moved round the pivot but not
- * turned: the editor holds no angle for a picture.
+ * Turns everything in a selection a quarter turn counter-clockwise (`quarter` -90: clockwise) about the middle of its box, as one body. An image is
+ * moved round the pivot but not turned: the editor holds no angle for a picture.
  */
-export function rotateObjects(project: Project, selection: string[]): TurnResult | null {
+export function rotateObjects(project: Project, selection: string[], quarter: 90 | -90 = 90): TurnResult | null {
   const box = selectionBounds(project, selection)
   if (!box) return null
   const pivot = pivotOf(box)
   const by = split(selection)
   const turn = (p: Vec2): Vec2 => {
-    const r = rotate90({ x: p.x - pivot.x, y: p.y - pivot.y }, 90)
+    const r = rotate90({ x: p.x - pivot.x, y: p.y - pivot.y }, quarter)
     return { x: r6(pivot.x + r.x), y: r6(pivot.y + r.y) }
   }
+  const angle = (a: number) => (((a + quarter) % 360) + 360) % 360
   const c = new Set(by.c)
   const t = new Set(by.t)
   const v = new Set(by.v)
@@ -127,7 +128,7 @@ export function rotateObjects(project: Project, selection: string[]): TurnResult
     components: project.components.map((q) => {
       if (!c.has(q.id)) return q
       const p = turn({ x: q.pcb.x, y: q.pcb.y })
-      return { ...q, pcb: { ...q.pcb, x: round(p.x), y: round(p.y), rot: (((q.pcb.rot + 90) % 360) as Rotation) } }
+      return { ...q, pcb: { ...q.pcb, x: round(p.x), y: round(p.y), rot: angle(q.pcb.rot) as Rotation } }
     }),
     traces: project.traces.map((q) => (t.has(q.id) ? { ...q, points: q.points.map(turn) } : q)),
     vias: project.vias.map((q) => (v.has(q.id) ? { ...q, ...turn(q) } : q)),
@@ -135,9 +136,9 @@ export function rotateObjects(project: Project, selection: string[]): TurnResult
     texts: project.texts.map((q): BoardText => {
       if (!x.has(q.id)) return q
       const p = turn({ x: q.x, y: q.y })
-      return { ...q, x: p.x, y: p.y, rot: r6((q.rot + 90) % 360) }
+      return { ...q, x: p.x, y: p.y, rot: r6(angle(q.rot)) }
     }),
-    ...(project.dimensions ? { dimensions: project.dimensions.map((q) => (m.has(q.id) ? rotateDimension(q, pivot) : q)) } : {}),
+    ...(project.dimensions ? { dimensions: project.dimensions.map((q) => (m.has(q.id) ? rotateDimension(q, pivot, quarter) : q)) } : {}),
     ...(project.images ? { images: project.images.map((q) => (i.has(q.id) ? { ...q, ...turn({ x: q.x, y: q.y }) } : q)) } : {}),
   }
   const turned = carryGenerators(next, new Set([...c, ...t, ...v, ...g, ...x, ...m, ...i]), turn)

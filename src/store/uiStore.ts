@@ -12,7 +12,7 @@ export type SchTool = "select" | "wire" | "label" | "block" | "text" | "line" | 
 /** What the label tool places: a net label, a global label or a port (a hierarchical label, which needs a sheet above). */
 export type LabelChoice = "net" | "global" | "port"
 const LABEL_CHOICES: LabelChoice[] = ["net", "global", "port"]
-export type PcbTool = "select" | "route" | "via" | "line" | "arc" | "circle" | "rect" | "polygon" | "text" | "slot" | "dimension" | "zone" | "keepout" | "placement"
+export type PcbTool = "select" | "route" | "via" | "tune" | "line" | "arc" | "circle" | "rect" | "polygon" | "text" | "slot" | "dimension" | "zone" | "keepout" | "placement"
 /** The tool panels (Inspect, Parts, Rule checks, Version history), each a tab of the right panel's dock (`store/dock.ts`), opened from Tools, a group's +, I and P, or the clock beside Export. */
 export type ToolPanel = ToolPanelName
 
@@ -92,6 +92,11 @@ interface UiState {
   highlightNet: string | null
   activeLayer: CopperLayer
   layers: LayerVisibility
+  /**
+   * The PCB view seen from below (⇧F, KiCad's Flip board view): mirrored left to right (`ViewTransform.flip`). This tab's view only, as the layers
+   * shown are: not the project's, and not shown to anyone else on it. `flipBoardView` (`editor/pcb/pcbActions.ts`) switches it.
+   */
+  boardFlipped: boolean
   /** X5: what a via the route or the via tool places is: through the board, blind or buried (by the layers it joins), or micro. */
   viaKind: ViaChoice
   /** The layer a via that is not a through via goes to from the layer being routed on; null is the layer next to it. */
@@ -109,6 +114,8 @@ interface UiState {
   dimensionKind: DimensionKind
   /** A split plane armed from the Copper menu or the planes manager: the next zone the zone tool draws gets this net and priority. Cleared when the zone tool is left. */
   zoneDraft: { net: string; priority: number } | null
+  /** A cutout armed for a zone (#428), by its id: the next polygon the zone tool draws is cut out of that zone. Cleared when the zone tool is left. */
+  cutoutOf: string | null
   /**
    * The tool panels open in the right panel (parts library, Inspect, Checks, version history), shown or behind
    * another tab: a mirror of `store/dock.ts`, which holds where each is. A double click on an object opens Inspect.
@@ -122,6 +129,8 @@ interface UiState {
   shortcutsOpen: boolean
   /** The command palette (`panels/CommandPalette.tsx`): ⌘K, or Search in the top bar. */
   paletteOpen: boolean
+  /** Find on the board (`editor/pcb/FindBox.tsx`): ⌘F on the PCB. */
+  findOpen: boolean
   /** The Export dialog, from the top bar's Export or the command palette. */
   exportOpen: boolean
   /** The use of a sheet whose tab is being renamed (a new sheet's starts so), or null. */
@@ -134,10 +143,11 @@ interface UiState {
   focusRequest: { x: number; y: number; box?: Box; fit?: boolean; view: View; n: number } | null
   settings: Settings
   /**
-   * The project part open in the part editor (`panels/PartEditor.tsx`), by id, or null; `remove` opens it on the question whether to remove it.
-   * Opening one stops placing a part: a save gives the part a new id, and the one in hand would be placed under the old.
+   * The project part open in the part editor (`panels/PartEditor.tsx`), by id, or null; `remove` opens it on the question whether to remove it,
+   * `tab` on one of its tabs (Fix pinout opens it on its pins). Opening one stops placing a part: a save gives the part a new id, and the one
+   * in hand would be placed under the old.
    */
-  partEditor: { id: string; remove?: true } | null
+  partEditor: { id: string; remove?: true; tab?: "pins" | "footprint" } | null
   /** Inspector sections folded away, by id, for the session. */
   folded: Record<string, boolean>
   /** The page of the project's settings shown with nothing selected. */
@@ -158,7 +168,8 @@ interface UiState {
   cycleLabelKind: (back: boolean, port: boolean) => void
   setPcbTool: (t: PcbTool) => void
   startPlacing: (partId: string, preset?: PartPreset) => void
-  rotatePlacing: () => void
+  /** A quarter turn of the part being placed; `back` turns it the other way (Shift+R). */
+  rotatePlacing: (back?: boolean) => void
   mirrorPlacing: (axis: Mirror) => void
   stopPlacing: () => void
   select: (ids: string[]) => void
@@ -166,6 +177,7 @@ interface UiState {
   clearSelection: () => void
   setHighlightNet: (id: string | null) => void
   setActiveLayer: (l: CopperLayer) => void
+  setBoardFlipped: (flipped: boolean) => void
   toggleLayer: (l: keyof LayerVisibility) => void
   setViaKind: (k: ViaChoice) => void
   setViaTo: (l: CopperLayer | null) => void
@@ -177,6 +189,7 @@ interface UiState {
   setSlotWidth: (width: number) => void
   setDimensionKind: (k: DimensionKind) => void
   setZoneDraft: (draft: { net: string; priority: number } | null) => void
+  setCutoutOf: (zone: string | null) => void
   /** Open a tool panel in the dock, or bring it in front of the tabs of its group. */
   openPanel: (p: ToolPanel) => void
   closePanel: (p: ToolPanel) => void
@@ -186,12 +199,13 @@ interface UiState {
   setSheetMenu: (open: boolean) => void
   setShortcutsOpen: (open: boolean) => void
   setPaletteOpen: (open: boolean) => void
+  setFindOpen: (open: boolean) => void
   setExportOpen: (open: boolean) => void
   setRenamingSheet: (path: string | null) => void
   setCursor: (c: { x: number; y: number } | null) => void
   focus: (view: View, x: number, y: number, box?: Box, fit?: boolean) => void
   updateSettings: (s: Partial<Settings>) => void
-  openPartEditor: (partId: string | null, opts?: { remove?: boolean }) => void
+  openPartEditor: (partId: string | null, opts?: { remove?: boolean; tab?: "pins" | "footprint" }) => void
   toggleFolded: (id: string) => void
   setProjectPage: (page: ProjectPage) => void
   /** Show a page of the project's settings: nothing selected, Inspect open, and the section of that id (if any) unfolded, scrolled to and flashed. */
@@ -210,6 +224,7 @@ export const useUi = create<UiState>((set, get) => ({
   highlightNet: null,
   activeLayer: "top",
   layers: { top: true, bottom: true, silk: true, ratsnest: true, vias: true, stitchingVias: true, courtyard: false, board: true, labels: true },
+  boardFlipped: false,
   hiddenCopper: {},
   viaKind: "through",
   viaTo: null,
@@ -219,11 +234,13 @@ export const useUi = create<UiState>((set, get) => ({
   slotWidth: 2,
   dimensionKind: "aligned",
   zoneDraft: null,
+  cutoutOf: null,
   panels: openPanels(useDock.getState().root),
   copilotOpen: false,
   sheetMenuOpen: false,
   shortcutsOpen: false,
   paletteOpen: false,
+  findOpen: false,
   exportOpen: false,
   renamingSheet: null,
   cursor: null,
@@ -250,13 +267,13 @@ export const useUi = create<UiState>((set, get) => ({
     set({ labelKind: choices[(Math.max(at, 0) + (back ? choices.length - 1 : 1)) % choices.length] })
   },
   // Leaving the zone tool drops a split plane armed for it.
-  setPcbTool: (pcbTool) => set(pcbTool === "zone" ? { pcbTool } : { pcbTool, zoneDraft: null }),
+  setPcbTool: (pcbTool) => set(pcbTool === "zone" ? { pcbTool } : { pcbTool, zoneDraft: null, cutoutOf: null }),
   startPlacing: (partId, preset) => set({ placing: { partId, rot: 0, ...preset }, schTool: "select", view: "schematic", ...(get().view !== "schematic" && { selection: [] }) }),
-  rotatePlacing: () => {
+  rotatePlacing: (back = false) => {
     const p = get().placing
     if (!p) return
     // A mirrored part's own turn runs the other way: a quarter turn on screen is a step back in its placement.
-    set({ placing: { ...p, rot: composeOrientation({ rot: p.rot, mirror: p.mirror }, { kind: "turn", by: 90 }).rot } })
+    set({ placing: { ...p, rot: composeOrientation({ rot: p.rot, mirror: p.mirror }, { kind: "turn", by: back ? 270 : 90 }).rot } })
   },
   mirrorPlacing: (axis) => {
     const p = get().placing
@@ -274,6 +291,7 @@ export const useUi = create<UiState>((set, get) => ({
   clearSelection: () => set({ selection: [] }),
   setHighlightNet: (highlightNet) => set({ highlightNet }),
   setActiveLayer: (activeLayer) => set({ activeLayer }),
+  setBoardFlipped: (boardFlipped) => set({ boardFlipped }),
   toggleLayer: (l) => set({ layers: { ...get().layers, [l]: !get().layers[l] } }),
   setViaKind: (viaKind) => set({ viaKind }),
   setViaTo: (viaTo) => set({ viaTo }),
@@ -283,7 +301,8 @@ export const useUi = create<UiState>((set, get) => ({
   setDrawWidth: (drawWidth) => set({ drawWidth }),
   setSlotWidth: (slotWidth) => set({ slotWidth }),
   setDimensionKind: (dimensionKind) => set({ dimensionKind }),
-  setZoneDraft: (zoneDraft) => set({ zoneDraft }),
+  setZoneDraft: (zoneDraft) => set(zoneDraft ? { zoneDraft, cutoutOf: null } : { zoneDraft }),
+  setCutoutOf: (cutoutOf) => set({ cutoutOf }),
   openPanel: (p) => dockApi().reveal(p),
   closePanel: (p) => dockApi().close(p),
   // Shown, it closes; open behind another tab, it comes to the front.
@@ -293,6 +312,7 @@ export const useUi = create<UiState>((set, get) => ({
   setSheetMenu: (sheetMenuOpen) => set({ sheetMenuOpen }),
   setShortcutsOpen: (shortcutsOpen) => set({ shortcutsOpen }),
   setPaletteOpen: (paletteOpen) => set({ paletteOpen }),
+  setFindOpen: (findOpen) => set({ findOpen }),
   setExportOpen: (exportOpen) => set({ exportOpen }),
   setRenamingSheet: (renamingSheet) => set({ renamingSheet }),
   setCursor: (cursor) => set({ cursor }),
@@ -303,7 +323,8 @@ export const useUi = create<UiState>((set, get) => ({
     saveSettings(settings)
     set({ settings })
   },
-  openPartEditor: (id, opts) => set(id ? { partEditor: { id, ...(opts?.remove && { remove: true as const }) }, placing: null } : { partEditor: null }),
+  openPartEditor: (id, opts) =>
+    set(id ? { partEditor: { id, ...(opts?.remove && { remove: true as const }), ...(opts?.tab && { tab: opts.tab }) }, placing: null } : { partEditor: null }),
   toggleFolded: (id) => set({ folded: { ...get().folded, [id]: !get().folded[id] } }),
   setProjectPage: (projectPage) => set({ projectPage }),
   openProjectPage: (page, section) => {

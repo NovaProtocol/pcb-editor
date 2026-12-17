@@ -18,6 +18,9 @@ import type { ComponentInstance, CustomPartSpec, Project } from "./types"
 // editor, for the same reason (a part made from memory stays a warning however it is edited). Nor a
 // chip from the editor's own library, which a project placed before the library held basic parts
 // only: it was never reported while the library had it, and becoming the project's own changes nothing.
+// Nor, whatever it was built from, one the user checked against its datasheet and said so ("I
+// checked this", `PartSource.verified`): a supplier's record of a near part (a `-66` variant) can't
+// outvote the datasheet of the user's own (issue #230).
 
 export interface PartFinding {
   partId: string
@@ -25,6 +28,11 @@ export interface PartFinding {
   message: string
   /** The components that use the part, so the panel can step through them. */
   componentIds: string[]
+  /**
+   * About where the part's pinout or land came from (unverified, contradicted, disputed, an upload): a finding the user settles
+   * by fixing the pins in the part editor or by saying they checked the part against its datasheet (`PartSource.verified`).
+   */
+  trust?: true
 }
 
 /**
@@ -35,6 +43,7 @@ export interface PartFinding {
  */
 export const needsCheck = (spec: CustomPartSpec) =>
   !isBareHoles(spec) &&
+  !spec.source?.verified &&
   (!spec.source || spec.source.pins === "memory" || (spec.source.pins === "database" && spec.source.check?.verdict === "pending")) &&
   (!spec.source?.check || spec.source.check.verdict === "pending")
 
@@ -94,14 +103,17 @@ export function partFindings(project: Project): PartFinding[] {
     const refs = users.map((c) => c.ref).join(", ")
     const label = `${refs} (${spec.name})`
     const ids = users.map((c) => c.id)
-    const add = (severity: PartFinding["severity"], message: string) => out.push({ partId: spec.id, severity, message, componentIds: ids })
+    const add = (severity: PartFinding["severity"], message: string) => out.push({ partId: spec.id, severity, message, componentIds: ids, trust: true })
     const src = spec.source
     const check = src?.check
     // A part with no source whose every use is a footprint of the user's KiCad board (`fpid`) is one an import made before the board's own parts said so
     // (`pins: "import"`, a mounting hole only the board has): the user's footprint, nothing to check against a supplier.
     if (!src && fromKicad(project) && users.every((c) => c.fpid)) continue
 
-    if (check?.verdict === "contradicted") {
+    // The user checked it against its datasheet: their word for the part, as their own files are.
+    if (src?.verified) {
+      // nothing to say about its pinout or land
+    } else if (check?.verdict === "contradicted") {
       add("error", `${label} doesn't match LCSC ${check.lcsc ?? "the supplier"}. ${check.findings.slice(0, 2).join(" ")}`)
     } else if (!src || src.pins === "memory") {
       const verified = check?.verdict === "agrees" || check?.verdict === "renamed"

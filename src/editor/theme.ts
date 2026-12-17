@@ -236,5 +236,30 @@ export function copperLook(layer: string, active: boolean, others: OtherLayers):
   return { track: shade(c, 0.74, 0.78), pour: shade(c, 0.2, 0.5), pad: PCB.padBack, pourOpacity: 1 }
 }
 
+/** A colour taken toward white: `t` of the way (0 is the colour itself, 1 white). */
+export function lighten(hex: string, t: number): string {
+  return `#${[1, 3, 5].map((i) => Math.round(parseInt(hex.slice(i, i + 2), 16) + (255 - parseInt(hex.slice(i, i + 2), 16)) * t).toString(16).padStart(2, "0")).join("")}`
+}
+
+/**
+ * How the copper of a net that has a colour (#434, `model/netColors.ts`) is drawn on a layer: as `copperLook` draws the layer, with the net's colour
+ * in place of the layer's, so the layer in front still reads from those behind it. Its pads are a lighter shade of it, as the pads of a layer stand
+ * apart from its tracks.
+ */
+export function netCopperLook(color: string, active: boolean, others: OtherLayers): CopperLook {
+  if (active) return { track: color, pour: shade(color, 0.58, 0.92), pad: lighten(color, 0.4), pourOpacity: 0.84 }
+  if (others === "dim") return { track: shade(color, 0.4, 0.2), pour: shade(color, 0.15, 0.2), pad: shade(color, 0.5, 0.2), pourOpacity: 1 }
+  return { track: shade(color, 0.74, 0.78), pour: shade(color, 0.2, 0.5), pad: shade(lighten(color, 0.3), 0.74, 0.78), pourOpacity: 1 }
+}
+
+/** A through-hole pad of a net that has a colour, drawn alike on every layer as the others are (`PCB.pad`). */
+export const netPadColor = (color: string): string => lighten(color, 0.4)
+
+/** A via's ring for a net that has a colour, light as a via's ring is (`PCB.via`), and a stitching via's, dark as its ring is (`PCB.stitchVia`). */
+export const netViaColor = (color: string, stitching: boolean): string => (stitching ? shade(color, 0.3, 0.8) : lighten(color, 0.55))
+
+/** A net's ratsnest line in its colour: a touch lighter than its copper, so a line over a track of the net still reads. */
+export const netRatsnestColor = (color: string): string => lighten(color, 0.2)
+
 /** How strongly the other side's silkscreen, drawings and parts are drawn, by how the other layers are: 0 is not drawn. */
 export const otherSideOpacity = (others: OtherLayers): number => (others === "show" ? 0.55 : others === "dim" ? 0.3 : 0)

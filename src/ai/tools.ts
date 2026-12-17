@@ -24,7 +24,8 @@ import { clearanceRuleRows, copperRows, pcbToolLabel, pcbToolSpecs } from "./pcb
 import { batchCall, batchOutcome, MAX_BATCH, withBatch, type Batch } from "./batch"
 import { dimensionsReport, drawingsReport, groupsReport, imagesReport, textsReport } from "./shapeReport"
 import { padMachining, protectionWords, viaProtection } from "../model/machining"
-import { padDieTimes, tuningPatterns } from "../model/netLengths"
+import { netLengths, padDieTimes, tuningPatterns } from "../model/netLengths"
+import { lengthStatuses, standingWords, targetWords } from "../model/lengthTargets"
 import { stageGaps } from "../model/powerStage"
 import { projectPartDefs } from "../model/customParts"
 import { findPart } from "../model/library"
@@ -64,11 +65,12 @@ import { bodyStyleCount, fieldPlaceOf, fieldValue, symbolOf, unitCount } from ".
 import { SCH_GRID } from "../model/symbols"
 import { outlineGeometry, outlineState } from "../model/outline"
 import { outlineCrossingProblem } from "../model/outlineCrossing"
-import { addOutlinePaths, explicitPaths, joinPaths, resetOutline, setOutlinePaths } from "../model/outlineOps"
+import { addOutlinePaths, explicitPaths, joinPaths, resetOutline, scaleOutline, setOutlinePaths } from "../model/outlineOps"
 import { cutoutTexts, edgeText, parseOutlineText } from "../model/outlineText"
 import { flattenPath } from "../model/shapes"
 import { holesClearOfEdge, MOUNTING_HOLE_PRESETS, mountingHoles, SURFACE_FINISHES } from "../model/board"
 import { applyCapability, BOARD_THICKNESSES, FAB_CAPABILITIES, matchCapability, THERMAL_RELIEF_OPTIONS } from "../model/rules"
+import { addZoneCutout, removeZoneHoles, zoneHoles } from "../model/zoneCutouts"
 import { addZone, makeZone, outlinePoints, removeZones, updateZone } from "../model/zoneOps"
 import { withPartZones } from "../model/partZones"
 import { settleTeardrops, teardropCount, teardropSettings } from "../model/teardrops"
@@ -374,6 +376,8 @@ const getDesign: ToolSpec = {
     const conn = getConnectivity(project)
     const refOf = new Map(project.components.map((c) => [c.id, c.ref]))
     const pcb = getPcbAnalysis(project)
+    const lengths = new Map(netLengths(project, conn, pcb.traceNet, pcb.viaNet).map((l) => [l.net, l]))
+    const targets = lengthStatuses(project, conn, lengths)
     // A power or ground symbol is a drawing of a net, not a part on the board: counting it as a
     // component made one 19-part board read as 24, 45 and 47 components as symbols were drawn.
     const isSymbol = (c: ComponentInstance) => !!findPart(c.partId)?.powerNet
@@ -436,7 +440,16 @@ const getDesign: ToolSpec = {
         // Read for some parts, a net like GND lists their pins and counts the rest: its dozens of pins were most of a scoped answer.
         const mine = picked ? n.pins.filter((p) => picked!.has(p.componentId)) : n.pins
         const others = n.pins.length - mine.length
-        return { name: n.name, pins: mine.map((p) => `${refOf.get(p.componentId)}.${p.pin}`), ...(picked && others ? { other_pins: others } : {}) }
+        // #433: a routed net's length (tracks, vias and what its pads' packages add), and how it misses its class's length target when it does.
+        const length = lengths.get(n.name)
+        const status = targets.get(n.name)
+        return {
+          name: n.name,
+          pins: mine.map((p) => `${refOf.get(p.componentId)}.${p.pin}`),
+          ...(picked && others ? { other_pins: others } : {}),
+          ...(length && length.tracks > 0 ? { length_mm: round(length.total, 2) } : {}),
+          ...(status?.problem ? { length_off: `${standingWords(status)}: ${status.rule.cls} wants ${targetWords(status)}` } : {}),
+        }
       })
     const erc = splitIgnored(getErc(project), project.ignoredChecks)
     const frames = new Map(blockFrames(project).map((f) => [f.id, f.box]))
@@ -1671,6 +1684,8 @@ const runChecksTool: ToolSpec = {
     if (parts.length) {
       lines.push(`Parts (${parts.length}):`)
       for (const f of parts.slice(0, 12)) lines.push(`- ${f.severity}: ${f.message}`)
+      // What the user can do about a part nobody verified (issue #230), for the reply.
+      if (parts.some((f) => f.trust)) lines.push("The user can set each pin's pad in Edit part > Pins (Fix pinout on the finding) and clear a finding with I checked this once they compared the part with its datasheet.")
     }
     if (!lines.length) return ok(project, ["All checks pass.", ignoredNote].filter(Boolean).join(" "), "Checks pass")
     if (ignoredNote) lines.push(ignoredNote)
@@ -1902,7 +1917,7 @@ function layersReport(project: Project) {
 const setBoardTool: ToolSpec = {
   name: "set_board",
   description:
-    "Set the board: size in mm (width and height together), thickness, corner radius, copper weight, surface finish, mask and silkscreen colours, corner mounting holes, and the fab it is made for (its stackup, and its limits in the design rules). Only the fields given change. Any shape: outline and add_cutouts are text of shapes in mm, y up: M x y (start), L x y, A mx my x y (arc through mx my to the end), O cx cy r (circle), S x1 y1 x2 y2 width (slot), Z (close); a shape inside another is a cutout. outline \"rect\" restores the rectangle; remove_cutouts counts from 0 as get_design lists them.",
+    "Set the board: size in mm (one side keeps the other; on a board of its own shape, scales its outline and cutouts, one side keeping its proportions), thickness, corner radius, copper weight, surface finish, mask and silkscreen colours, corner mounting holes, and the fab it is made for (its stackup, and its limits in the design rules). Only the fields given change. Any shape: outline and add_cutouts are text of shapes in mm, y up: M x y (start), L x y, A mx my x y (arc through mx my to the end), O cx cy r (circle), S x1 y1 x2 y2 width (slot), Z (close); a shape inside another is a cutout. outline \"rect\" restores the rectangle; remove_cutouts counts from 0 as get_design lists them.",
   input_schema: {
     type: "object",
     properties: {
@@ -1930,10 +1945,17 @@ const setBoardTool: ToolSpec = {
     const changed: string[] = []
     const shaped = input.outline !== undefined || input.add_cutouts !== undefined || input.remove_cutouts !== undefined
     const ownOutline = !!project.board.outline?.paths.length
-    if (ownOutline && input.outline !== "rect" && (input.width !== undefined || input.height !== undefined || input.corner_radius !== undefined || (input.mounting_holes !== undefined && !project.board.outline?.seed))) {
-      return fail(project, "The board has an outline of its own, so its size follows it and it has no corner radius or corner holes: pass outline \"rect\" to go back to a rectangle first")
+    const toRect = typeof input.outline === "string" && input.outline.trim().toLowerCase() === "rect"
+    // A board of its own shape has no corners to round or to put holes in; its size is its outline's, which width and height scale (#298).
+    const cornered = [input.corner_radius !== undefined && "corner_radius", input.mounting_holes !== undefined && input.mounting_holes !== "none" && !project.board.outline?.seed && "mounting_holes"].filter(Boolean)
+    if (ownOutline && !toRect && cornered.length) {
+      return fail(project, `The board has an outline of its own, so it has no rectangle corners for ${cornered.join(" or ")}: round its corners with arcs in outline (A), put holes in as cutouts (add_cutouts O x y r) or mounting hole parts, or pass outline "rect" first. width and height alone scale the outline.`)
     }
-    if (input.width !== undefined || input.height !== undefined) {
+    // Width and height on a board of its own shape (or one given an outline here) scale that outline once it is set, below.
+    const scaling = (input.width !== undefined || input.height !== undefined) && !toRect && (ownOutline || input.outline !== undefined)
+    if (scaling) {
+      for (const v of [input.width, input.height]) if (v !== undefined && !(Number(v) >= 5 && Number(v) <= 500)) return fail(project, "Board width and height must be between 5 and 500 mm")
+    } else if (input.width !== undefined || input.height !== undefined) {
       // One side given keeps the other: "make it 60 mm wide" was refused for want of a height (14 times).
       const width = input.width === undefined ? b.width : Number(input.width)
       const height = input.height === undefined ? b.height : Number(input.height)
@@ -2030,6 +2052,21 @@ const setBoardTool: ToolSpec = {
       next = shapedTo.project
       changed.push(...shapedTo.changed)
     }
+    if (scaling) {
+      const size = { ...(input.width !== undefined && { width: Number(input.width) }), ...(input.height !== undefined && { height: Number(input.height) }) }
+      const scaled = scaleOutline(next, size)
+      if (scaled) {
+        const w = round(next.board.width * scaled.sx, 2)
+        const h = round(next.board.height * scaled.sy, 2)
+        if (!(w >= 5 && w <= 500 && h >= 5 && h <= 500)) return fail(project, `Scaled to keep its proportions the board would be ${w}x${h} mm: width and height must be between 5 and 500 mm. Give both.`)
+        next = scaled.project
+        const cuts = cutoutTexts(next.board).length
+        const by = Math.abs(scaled.sx - scaled.sy) < 1e-9 ? `x${round(scaled.sx, 4)}` : `x${round(scaled.sx, 4)} across, x${round(scaled.sy, 4)} up`
+        changed.push(
+          `outline scaled to ${next.board.width}x${next.board.height} mm (${by}, about its centre${cuts ? `, its ${cuts} cutout${cuts === 1 ? "" : "s"} with it` : ""}${scaled.curved ? `; ${scaled.curved} arc${scaled.curved === 1 ? "" : "s"} stretched into curves` : ""}; parts and copper stay where they are)`,
+        )
+      }
+    }
     if (!changed.length) return fail(project, "Give at least one board property to change")
     // A board of another size or shape, or with its holes elsewhere, under the old stitching grid left vias beside the new holes and
     // edge: each stitched net is stitched again on the new board, as layout_pcb's relayout_all does after a re-pack.
@@ -2116,6 +2153,10 @@ function netClassSummary(r: DesignRules) {
       ...(c.viaDrill !== undefined ? { via_drill: c.viaDrill } : {}),
       ...(c.diffPairWidth !== undefined ? { diff_pair_width: c.diffPairWidth } : {}),
       ...(c.diffPairGap !== undefined ? { diff_pair_gap: c.diffPairGap } : {}),
+      ...(c.diffPairMaxUncoupled !== undefined ? { max_uncoupled: c.diffPairMaxUncoupled } : {}),
+      ...(c.minLength !== undefined ? { min_length: c.minLength } : {}),
+      ...(c.maxLength !== undefined ? { max_length: c.maxLength } : {}),
+      ...(c.matchTolerance !== undefined ? { match_tolerance: c.matchTolerance } : {}),
       nets: c.nets.length > CLASS_NETS_SHOWN ? [...c.nets.slice(0, CLASS_NETS_SHOWN), `... ${c.nets.length - CLASS_NETS_SHOWN} more`] : c.nets,
       ...(c.patterns?.length ? { patterns: c.patterns } : {}),
     }))
@@ -2343,7 +2384,7 @@ const routePcbTool: ToolSpec = {
       const analysis = getPcbAnalysis(project)
       const want = (net: string | null | undefined) => !ids || (!!net && ids.includes(net))
       const traces = project.traces.filter((t) => !t.locked && want(analysis.traceNet.get(t.id)))
-      const vias = project.vias.filter((v) => !v.locked && !v.net && v.kind === undefined && want(analysis.viaNet.get(v.id)))
+      const vias = project.vias.filter((v) => !v.locked && !v.net && !v.fence && v.kind === undefined && want(analysis.viaNet.get(v.id)))
       if (traces.length || vias.length) {
         start = removeCopper(project, new Set(traces.map((t) => t.id)), new Set(vias.map((v) => v.id)))
         cleared = `Cleared ${traces.length} trace(s) and ${vias.length} via(s) first. `
@@ -2373,7 +2414,7 @@ const routePcbTool: ToolSpec = {
 const pourTool: ToolSpec = {
   name: "set_pour",
   description:
-    "Add or remove a copper pour (filled zone) for a net on a copper layer, usually GND on both layers. Pours connect same-net pads and keep clearance from other nets. With stitch, also tie the top and bottom pours of the net together with a grid of vias; route_pcb lifts them while it routes and lays them again after, so pour and stitch once, before routing. With polygon, the pour covers only that shape; with keepout, the shape keeps those things out and has no net. With places the shape is a placement area: those parts must sit inside it, and layout_pcb and place_parts keep them there. get_design lists zones by id.",
+    "Add or remove a copper pour (filled zone) for a net on a copper layer, usually GND on both layers. Pours connect same-net pads and keep clearance from other nets. With stitch, also tie the top and bottom pours of the net together with a grid of vias; route_pcb lifts them while it routes and lays them again after, so pour and stitch once, before routing. With polygon, the pour covers only that shape; with keepout, the shape keeps those things out and has no net. With places the shape is a placement area: those parts must sit inside it, and layout_pcb and place_parts keep them there. cutout cuts that hole out of the zone with id, or the whole-board pour of net on layer; remove_cutouts takes them out. get_design lists zones by id.",
   input_schema: {
     type: "object",
     properties: {
@@ -2386,10 +2427,13 @@ const pourTool: ToolSpec = {
       priority: { type: "integer", description: "Higher wins where polygons overlap" },
       places: { type: "string", description: "sheet:/Power/, class:NAME or group:NAME; empty removes" },
       id: { type: "string", description: "Change or remove the zone with this id" },
+      cutout: { type: "array", items: { type: "number" }, description: "x1, y1, x2, y2, ... mm" },
+      remove_cutouts: { type: "boolean" },
     },
     required: ["layer"],
   },
   run: (project, input) => {
+    if (input.cutout !== undefined || input.remove_cutouts === true) return pourCutout(project, input)
     if (input.polygon !== undefined || input.id !== undefined || input.keepout !== undefined || input.places !== undefined) return polygonZone(project, input)
     if (typeof input.net !== "string" || !input.net.trim()) return fail(project, "Say which net to pour")
     const net = String(input.net).trim()
@@ -2419,6 +2463,29 @@ const pourTool: ToolSpec = {
     }
     return ok(next, `${poured}.${pourMissNote(next, getPcbAnalysis(next), net)}`, poured)
   },
+}
+
+/** set_pour with cutout or remove_cutouts (#428): a hole cut out of a zone, by its id or as the whole-board pour of a net on a layer, or every hole taken out. */
+function pourCutout(project: Project, input: Record<string, unknown>): ToolOutcome {
+  const net = typeof input.net === "string" ? input.net.trim() : ""
+  const z =
+    typeof input.id === "string"
+      ? project.zones.find((x) => x.id === input.id)
+      : project.zones.find((x) => isWholeBoardPour(x) && !x.keepout && x.net === net && x.layer === input.layer)
+  if (!z) return fail(project, typeof input.id === "string" ? `There is no zone with id ${input.id}` : net ? `There is no whole-board ${net} pour on ${String(input.layer)}: give the zone's id` : "Give the zone's id, or net and layer for a whole-board pour")
+  const holes = zoneHoles(z).length
+  if (input.remove_cutouts === true) {
+    if (!holes) return fail(project, `Zone ${z.id} has no cutouts`)
+    return ok(removeZoneHoles(project, z.id, Array.from({ length: holes }, (_, i) => i + 1)), `Removed ${holes} cutout(s) from zone ${z.id}.`, "Removed cutouts")
+  }
+  const nums = Array.isArray(input.cutout) ? (input.cutout as unknown[]) : []
+  if (nums.length < 6 || nums.length % 2 || !nums.every((n) => typeof n === "number" && Number.isFinite(n))) return fail(project, "cutout needs x, y pairs: at least three corners")
+  const points = Array.from({ length: nums.length / 2 }, (_, i) => ({ x: nums[2 * i] as number, y: nums[2 * i + 1] as number }))
+  const r = addZoneCutout(project, z.id, points)
+  if ("error" in r) return fail(project, r.error)
+  const now = zoneHoles(r.zone).length
+  const how = r.ring === null ? "took a bite out of its edge" : `is cutout ${r.ring} of ${now}`
+  return ok(r.project, `Cut ${points.length} corners out of zone ${z.id}${z.net ? ` (${z.net})` : ""}: the hole ${how}.`, "Cut a hole in a zone")
 }
 
 /** set_pour with a polygon, a keepout or an id: a zone of its own shape, added, changed or removed. */
@@ -2515,7 +2582,7 @@ function variantsReport(project: Project) {
 /** What get_design says of the zones, only for a project that has a polygon or a keepout: nothing for the editor's own pours alone. */
 function zonesReport(project: Project) {
   // Teardrops are the tracks' copper, hundreds on a routed board: the rules say they are on and how many there are, and no zone lists them.
-  if (!project.zones.some((z) => z.outline && !z.teardrop) && !hasPartZones(project)) return undefined
+  if (!project.zones.some((z) => (z.outline && !z.teardrop) || z.cutouts?.length) && !hasPartZones(project)) return undefined
   const refOf = new Map(project.components.map((c) => [c.id, c.ref]))
   // The zones inside parts come last, each with the part it belongs to.
   return withPartZones(project).zones.filter((z) => !z.teardrop).map((z) => {
@@ -2530,6 +2597,7 @@ function zonesReport(project: Project) {
       ...(z.placement ? { places: `${z.placement.by}:${z.placement.name}${z.placement.off ? " (off)" : ""}`, ...(area!.outside.length ? { parts_outside: area!.outside } : {}) } : {}),
       ...(z.priority ? { priority: z.priority } : {}),
       ...(z.outline ? { polygon: outlinePoints(z).slice(0, 40).flatMap((p) => [Math.round(p.x * 1000) / 1000, Math.round(p.y * 1000) / 1000]) } : { whole_board: true }),
+      ...(zoneHoles(z).length ? { cutouts: zoneHoles(z).length } : {}),
     }
   })
 }
@@ -2704,8 +2772,8 @@ const BATCHES: Record<string, Batch> = {
   },
   edit_net: {
     field: "nets",
-    describe: "Several nets at once, each {net, rename_to, draw_as}, changed in order; instead of net",
-    sentence: "To rename or restyle several nets in one call, pass nets, a list of {net, rename_to, draw_as}: each is changed in turn and the reply answers each.",
+    describe: "Several nets at once, each {net, rename_to, draw_as, color, ratsnest}, changed in order; instead of net",
+    sentence: "To rename, restyle or colour several nets in one call, pass nets, a list of {net, rename_to, draw_as, color, ratsnest}: each is changed in turn and the reply answers each.",
   },
   remove_component: {
     field: "refs",
@@ -2855,7 +2923,7 @@ function runBatch(spec: ToolSpec, batch: Batch, project: Project, input: ToolInp
 function runOne(spec: ToolSpec, project: Project, input: ToolInput, prepared: unknown, ctx: ToolContext): ToolOutcome {
   if (spec.name === "connect") return onSheet(spec, project, input, prepared, ctx, (p) => sheetOfPins(p, input))
   // The blocks' own sheet when they name one, else the sheet the editor shows: it was refused for want of a sheet seven times in a
-  // week. With no editor (an assistant over MCP) and no blocks to go by, it still asks which sheet rather than tidy the root.
+  // week. With no editor (an assistant over MCP) and no blocks to go by, it tidies the root and says so (#298: it asked which sheet).
   if (spec.name === "tidy_schematic") {
     const out = onSheet(spec, project, input, prepared, ctx, (p) => {
       const named = Array.isArray(input.blocks) ? input.blocks.map(String) : []

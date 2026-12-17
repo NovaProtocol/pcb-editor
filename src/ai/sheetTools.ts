@@ -59,8 +59,8 @@ export function resolveSheet(project: Project, text: string): { use: SheetUse } 
 
 /**
  * Runs a tool on the sheet it is given, as that sheet alone, and puts the result back in the project (with the other uses of a reused sheet
- * made alike). With no sheet, `infer` may find it from the input (the sheet of the pins a connection names); a project with sheets and no
- * way to tell is an error that lists them.
+ * made alike). With no sheet, `infer` may find it from the input (the sheet of the pins a connection names); with no way to tell, it runs on
+ * the sheet the editor shows, else the root, and its answer says which: a project with sheets was refused for want of one (#298).
  */
 export function onSheet(
   spec: ToolSpec,
@@ -76,6 +76,7 @@ export function onSheet(
     return spec.run(project, input, prepared, ctx)
   }
   let path: string
+  let defaulted = ""
   if (given) {
     const r = resolveSheet(project, given)
     if ("error" in r) return fail(project, r.error)
@@ -83,12 +84,20 @@ export function onSheet(
   } else {
     const found = infer?.(project)
     if (typeof found === "object") return fail(project, found.error)
-    if (found === undefined) return fail(project, `This project has sheets: ${sheetList(project)}. Say which one with sheet.`)
-    path = found
+    if (found === undefined) {
+      const r = shownUse(project, ctx)
+      if ("error" in r) return fail(project, r.error)
+      path = r.use.path
+      defaulted = ctx.sheet
+        ? `No sheet given, so this was on ${r.use.human}, the sheet shown in the editor.`
+        : `No sheet given, so this was on the root sheet (${r.use.human}). This project's sheets: ${sheetList(project)}; give sheet for another.`
+    } else path = found
   }
   const view = sheetView(project, path)
   const start = ctx.start && isHierarchical(ctx.start) ? sheetView(ctx.start, path) : ctx.start
-  const out = spec.run(view, input, prepared, { ...ctx, ...(start ? { start } : {}) })
+  const ran = spec.run(view, input, prepared, { ...ctx, ...(start ? { start } : {}) })
+  // A JSON answer stays JSON; a sentence says which sheet it was on when none was given.
+  const out = defaulted && !/^\s*[[{]/.test(ran.result) ? { ...ran, result: `${ran.result} ${defaulted}` } : ran
   if (out.project === view) return { ...out, project }
   return { ...out, project: syncCopies(mergeSheetView(project, view, out.project), path) }
 }

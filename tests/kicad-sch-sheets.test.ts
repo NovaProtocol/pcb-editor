@@ -157,11 +157,25 @@ describe("S1: Sakura's tools take a sheet", () => {
     const r = runTool(project, "connect", { pins: ["R1.1", "R2.1"] })
     expect(r.isError).toBe(true)
     expect(r.result).toMatch(/different sheets/)
-    const tidy = runTool(project, "tidy_schematic", {})
-    expect(tidy.isError).toBe(true)
-    expect(tidy.result).toMatch(/sheets: \//)
     const ok = runTool(project, "tidy_schematic", { sheet: "Power", whole_sheet: true })
     expect(ok.project.components.find((c) => c.ref === "R1")).toEqual(project.components.find((c) => c.ref === "R1"))
+  })
+
+  it("with no sheet and nothing to tell it by, works on the sheet shown, else the root, and says which (#298)", () => {
+    const { project } = imp()
+    // Over MCP no sheet is shown: the root, said in the answer, where it once asked which sheet.
+    const tidy = runTool(project, "tidy_schematic", { whole_sheet: true })
+    expect(tidy.isError).toBe(false)
+    expect(tidy.result).toMatch(/No sheet given, so this was on the root sheet \(\/\)\. This project's sheets: \/, .*give sheet for another\.$/)
+    // In the editor, the sheet it shows: a connection of pins on no sheet is looked for there, and its refusal says so.
+    const power = sheetUses(project).find((u) => u.name === "Power")!
+    const ctx = { sheet: { shown: () => power.path, show: () => {} } }
+    const tidied = runTool(project, "tidy_schematic", { whole_sheet: true }, ctx)
+    expect(tidied.isError).toBe(false)
+    expect(tidied.project.components.find((c) => c.ref === "R1")).toEqual(project.components.find((c) => c.ref === "R1"))
+    const lost = runTool(project, "connect", { pins: ["X9.1", "X9.2"] }, ctx)
+    expect(lost.isError).toBe(true)
+    expect(lost.result).toContain(`No sheet given, so this was on ${power.human}, the sheet shown in the editor.`)
   })
 })
 

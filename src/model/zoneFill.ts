@@ -7,6 +7,7 @@ import { trackPoints } from "./arcTracks"
 import type { CopperItem } from "./pcb"
 import type { FillPolygon, PourInput, ZoneFill } from "./pour"
 import { regionTester } from "./regionTester"
+import { flattenPath } from "./shapes"
 import {
   ARC_MM,
   areaMm2,
@@ -295,11 +296,17 @@ const boxPath = (b: Bounds): Path64 => [
 
 /** The zone's outline with its holes, flattened, as paths that fill with the even-odd rule. */
 export function outlinePaths(project: Project, z: Zone): Paths64 {
-  if (!hasPolygon(z)) return boardLoops(project.board)
+  if (!hasPolygon(z)) {
+    // A whole-board pour's cutouts (#428) are taken out of the board, all of each, overlapping or not.
+    const loops = boardLoops(project.board)
+    return z.cutouts?.length ? difference(loops, union(z.cutouts.map((p) => upright(ring(flattenPath({ ...p, closed: true })))))) : loops
+  }
   const rings = zoneRings(z)
   if (!rings.length) return []
   // One even-odd union: the first ring is the outline, the rest are holes in it, and a ring that crosses itself is made simple.
-  return Clipper.union(rings.map(ring), [], FillRule.EvenOdd)
+  if (rings.length === 1) return Clipper.union(rings.map(ring), [], FillRule.EvenOdd)
+  // Holes are taken out whole, as KiCad subtracts them: one dragged past the outline, or two that overlap, leave no copper where they reach.
+  return difference(Clipper.union([ring(rings[0])], [], FillRule.EvenOdd), union(rings.slice(1).map((r) => upright(ring(r)))))
 }
 
 /** KiCad's corner smoothing (`SHAPE_POLY_SET::Chamfer` and `Fillet`): each convex corner cut off or rounded by the radius. Concave corners stay (a fillet there lies outside the zone and is trimmed). */

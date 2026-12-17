@@ -19,6 +19,7 @@ export const SECTION_TITLES: Record<string, string> = {
   fab: "Manufacturer",
   board: "Board",
   "copper-layers": "Copper layers",
+  impedance: "Impedance",
   rules: "Design rules",
   "rules-traces": "Design rules › Traces",
   "rules-clearance": "Design rules › Clearance",
@@ -30,6 +31,7 @@ export const SECTION_TITLES: Record<string, string> = {
   "pour-defaults": "Pour defaults",
   teardrops: "Teardrops",
   nets: "Nets",
+  "diff-pairs": "Differential pairs",
 }
 
 /** A setting of the project, found by its name or a word for it, and where it is: a page and a section of it. */
@@ -84,6 +86,7 @@ export const PROJECT_SETTINGS: SettingEntry[] = [
   entry("layers", "copper-layers", "Edge connector", "gold fingers, bevelled, chamfer"),
   entry("layers", "copper-layers", "Plated board edge", "edge plating, castellated"),
   entry("layers", "copper-layers", "Dielectric constraints", "fab constraints, dielectric thickness"),
+  entry("layers", "impedance", "Impedance calculator", "controlled impedance, 50 ohm, 90 ohm, 100 ohm, microstrip, stripline, trace width for impedance, diff pair width, usb"),
 
   entry("rules", "rules", "Fab capability", "class, limits, preset, design rule preset"),
   entry("rules", "rules-traces", "Default trace width", "track width, trace width, new traces"),
@@ -127,6 +130,7 @@ export const PROJECT_SETTINGS: SettingEntry[] = [
   entry("nets", "nets", "Net trace width", "width of a net, power trace, current"),
   entry("nets", "nets", "Net class of a net", "assign class"),
   entry("nets", "nets", "Net on the schematic", "labels, ports, power port, tidy"),
+  entry("nets", "diff-pairs", "Differential pair nets", "diff pair, pair, usb, d+ d-, _p _n, positive, negative, swap"),
 ]
 
 const words = (s: string) => s.toLowerCase().split(/[^\p{L}\p{N}.]+/u).filter(Boolean)

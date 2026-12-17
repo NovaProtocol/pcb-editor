@@ -15,13 +15,21 @@ export const csvRow = (fields: (string | number)[]) => fields.map(csvField).join
 
 const naturalCompare = (a: string, b: string) => a.localeCompare(b, undefined, { numeric: true })
 
-export function bomCsv(source: Project): string {
+/** One line of the bill of materials: a distinct part, with every reference that is one. */
+export interface BomLine {
+  refs: string[]
+  value: string
+  footprint: string
+  properties: string
+  mpn: string
+  description: string
+}
+
+/** The lines of the bill of materials in the order the CSV lists them, line 1 first: what the assembly drawing numbers parts by. */
+export function bomLines(source: Project): BomLine[] {
   // A flag on a sheet symbol is the flag of every part on the sheet, and one on a rule area of every part it touches.
   const project = withRuleAreaFlags(source)
-  const groups = new Map<
-    string,
-    { refs: string[]; value: string; footprint: string; properties: string; mpn: string; description: string }
-  >()
+  const groups = new Map<string, BomLine>()
   for (const c of project.components) {
     const part = findPart(c.partId)
     // The other units of a part are symbols of it, not parts: a part is one line however many units it has.
@@ -54,11 +62,12 @@ export function bomCsv(source: Project): string {
       description: part.description,
     })
   }
-  const rows = [...groups.values()]
-    .map((g) => ({ ...g, refs: g.refs.sort(naturalCompare) }))
-    .sort((a, b) => naturalCompare(a.refs[0], b.refs[0]))
+  return [...groups.values()].map((g) => ({ ...g, refs: g.refs.sort(naturalCompare) })).sort((a, b) => naturalCompare(a.refs[0], b.refs[0]))
+}
+
+export function bomCsv(source: Project): string {
   const lines = [csvRow(["Designators", "Quantity", "Value", "Footprint", "Properties", "MPN", "Description"])]
-  for (const g of rows) {
+  for (const g of bomLines(source)) {
     lines.push(csvRow([g.refs.join(", "), g.refs.length, g.value, g.footprint, g.properties, g.mpn, g.description]))
   }
   return lines.join("\n") + "\n"

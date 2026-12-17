@@ -68,11 +68,12 @@ const HOW: Record<keyof Project, "item" | "value" | "never"> = {
   importMarks: "value",
   points: "value",
   netChains: "item",
+  diffPairs: "item",
   fonts: "value",
   kicad: "value",
   netStyles: "value",
 }
-const KEYS: Partial<Record<keyof Project, string>> = { footprints: "name", properties: "key", netChains: "name" }
+const KEYS: Partial<Record<keyof Project, string>> = { footprints: "name", properties: "key", netChains: "name", diffPairs: "p" }
 
 /** The KiCad half of a project, every field set. Shapes are only as real as sync needs: sync reads ids and values, never the model. */
 function rich(): Project {
@@ -106,6 +107,7 @@ function rich(): Project {
     importMarks: { checks: ["bare-led:c_1"], noConnect: { c_1: ["1"] } },
     points: [{ x: 1, y: 2, size: 0.5, layer: "F.Fab" }],
     netChains: [{ name: "Chain", nets: ["A", "B"] }],
+    diffPairs: [{ name: "USB", p: "USB_DP", n: "USB_DM" }],
     fonts: { board: true, files: [] },
     kicad: { paper: '"A4"' },
     netStyles: { VBUS: "label" },

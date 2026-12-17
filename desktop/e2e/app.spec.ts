@@ -90,6 +90,13 @@ test("tools that need a page run in the hidden window: look draws a picture, the
   const exported = textOf(await mcp.callTool({ name: "export_files", arguments: { project_id: id, format: "fabrication" } }))
   expect(exported).toContain(dirs().downloads)
   expect((await readdir(dirs().downloads)).some((f) => f.endsWith(".zip"))).toBe(true)
+  // The PDF's fonts load from the app's own pages: the assembly drawing goes in the zip, and comes on its own.
+  expect(exported).not.toContain("assembly drawing isn't in it")
+  const assembly = await mcp.callTool({ name: "export_files", arguments: { project_id: id, format: "assembly" } })
+  expect(assembly.isError, textOf(assembly)).toBeFalsy()
+  const pdf = (await readdir(dirs().downloads)).find((f) => f.endsWith(".assembly.pdf"))
+  expect(pdf).toBeTruthy()
+  expect((await readFile(path.join(dirs().downloads, pdf!))).subarray(0, 5).toString()).toBe("%PDF-")
 })
 
 test("the stdio bridge passes an assistant's calls on to the app", async () => {

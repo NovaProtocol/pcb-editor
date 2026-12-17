@@ -1,14 +1,17 @@
 import { DIMENSION_TOOL_KEY } from "../editor/pcb/boardObjectEditing"
+import { copyBoardSelection, duplicateBoardSelection, hasBoardClip, layOutOtherChannels, openArrayDialog, pasteOnOpenBoard } from "../editor/pcb/boardClipboard"
 import {
   ALIGN_CHOICES,
   alignSelected,
   DISTRIBUTE_CHOICES,
   distributeSelected,
   fitBoard,
+  flipBoardView,
   flipSelected,
   gridChoices,
   gridLabel,
   partsOf,
+  pcbGrid,
   rotateSelected,
   sameGrid,
   setPcbGrid,
@@ -19,6 +22,7 @@ import { DRAW_TOOL_KEYS, DRAW_TOOL_NAMES, DRAW_TOOLS } from "../editor/pcb/shape
 import { TEXT_TOOL_KEY } from "../editor/pcb/textEditing"
 import { KEEPOUT_TOOL_KEY, PLACEMENT_TOOL_KEY, ZONE_TOOL_KEY } from "../editor/pcb/zoneEditing"
 import { startTidy } from "../editor/schematic/tidyAction"
+import { selectedChannel } from "../model/channelLayout"
 import { repackCopper, repackPcb } from "../model/ops"
 import { LAYER_TEMPLATES, mainSupplyNet } from "../model/planeOps"
 import { planeLayers } from "../model/planes"
@@ -31,6 +35,9 @@ import type { OtherLayers, PourLook } from "../store/settings"
 import { selectionIds, uiApi, type LayerVisibility, type PcbTool, type SchTool, type View } from "../store/uiStore"
 import { boardTeardropsOn } from "../model/teardrops"
 import { applyLayerTemplateAction, groundNetName, pourGroundEverywhere, pourNetOnLayer, removeWholeBoardPours, startSplitPlane, stitchNet, switchTeardrops } from "./copperActions"
+import { cutoutZoneFor, startZoneCutout, zoneWords } from "./cutoutActions"
+import { fenceAlongSelection, removeFence, selectedFence } from "./fenceActions"
+import { openFenceDialog } from "../store/fenceUi"
 import { PROJECT_SETTINGS } from "./projectSettingsIndex"
 import { ROUTE_MODE_LABEL, ROUTE_MODES } from "../model/shove/modes"
 
@@ -81,6 +88,8 @@ const editing = (ctx: CommandContext) => !ctx.viewer
 const onPcb = (ctx: CommandContext) => ctx.view === "pcb"
 const editingPcb = (ctx: CommandContext) => onPcb(ctx) && !ctx.viewer
 const onSchematic = (ctx: CommandContext) => ctx.view === "schematic"
+/** Something selected on the board that a copy takes: a part, a track, a via, a zone, a text, a drawing or a dimension. */
+const copyable = (ctx: CommandContext) => onPcb(ctx) && ctx.selection.some((s) => /^[ctvzxgm]:/.test(s))
 
 /** A tool picked as its key picks it, in the view it belongs to. */
 function pcbTool(tool: PcbTool, label: string, shortcut: string | undefined, keywords: string[] = []): Command {
@@ -137,6 +146,7 @@ export function buildCommands(ctx: CommandContext): Command[] {
     pcbTool("select", "Select and move", "S", ["pointer", "pick"]),
     pcbTool("route", "Route trace", "W", ["track", "wire", "copper"]),
     pcbTool("via", "Place via", "V", ["hole", "layer change"]),
+    pcbTool("tune", "Tune length", undefined, ["meander", "trombone", "serpentine", "length matching", "skew"]),
     pcbTool("zone", "Draw copper zone", ZONE_TOOL_KEY, ["pour", "polygon", "plane", "fill", "area"]),
     pcbTool("keepout", "Draw keepout", KEEPOUT_TOOL_KEY, ["rule area", "no copper", "restrict"]),
     pcbTool("placement", "Draw placement area", PLACEMENT_TOOL_KEY, ["room", "rule area", "sheet"]),
@@ -173,6 +183,25 @@ export function buildCommands(ctx: CommandContext): Command[] {
     ...DISTRIBUTE_CHOICES.map(
       (d): Command => ({ id: `pcb-distribute-${d.axis}`, label: d.label, group: "Selection", keywords: ["distribute", "arrange", ...d.keywords], when: (c) => editingPcb(c) && c.parts.length >= 3, run: () => distributeSelected(d.axis) }),
     ),
+    { id: "pcb-copy", label: "Copy", group: "Selection", shortcut: "⌘C", keywords: ["clipboard"], when: copyable, run: () => void copyBoardSelection() },
+    { id: "pcb-duplicate", label: "Duplicate", group: "Selection", shortcut: "⌘D", keywords: ["copy", "clone", "repeat"], when: (c) => copyable(c) && !c.viewer, run: () => void duplicateBoardSelection(pcbGrid()) },
+    {
+      id: "pcb-array",
+      label: "Array…",
+      group: "Selection",
+      keywords: ["repeat", "grid", "circle", "circular", "polar", "pattern", "step and repeat", "matrix", "row", "copies"],
+      when: (c) => copyable(c) && !c.viewer,
+      run: () => void openArrayDialog(),
+    },
+    {
+      id: "pcb-channel-layout",
+      label: "Copy layout to other channels",
+      group: "Selection",
+      keywords: ["channel", "room", "copy room format", "replicate", "multichannel", "reused sheet", "repeat", "same layout"],
+      when: (c) => editingPcb(c) && !!c.project && c.parts.length > 0 && !!selectedChannel(c.project, c.selection),
+      run: () => void layOutOtherChannels(pcbGrid()),
+    },
+    { id: "pcb-paste", label: "Paste", group: "Edit", shortcut: "⌘V", keywords: ["clipboard"], when: (c) => editingPcb(c) && hasBoardClip(), run: () => pasteOnOpenBoard() },
   )
 
   // ---------- copper layers ----------
@@ -200,6 +229,15 @@ export function buildCommands(ctx: CommandContext): Command[] {
   )
 
   // ---------- what the board shows ----------
+  out.push({
+    id: "pcb-flip-view",
+    label: ui.boardFlipped ? "View from the top" : "View from the bottom",
+    group: "Show",
+    shortcut: "⇧F",
+    keywords: ["flip board", "flip view", "bottom view", "top view", "mirror", "underside", "back side", "other side", "solder side"],
+    when: onPcb,
+    run: () => flipBoardView(),
+  })
   for (const look of Object.keys(OTHER_LAYER_NAMES) as OtherLayers[]) {
     out.push({ id: `pcb-other-${look}`, label: OTHER_LAYER_NAMES[look], group: "Show", shortcut: "⇧S", keywords: ["other layers", "inactive layers", "single layer mode", "contrast"], checked: ui.settings.otherLayers === look, when: onPcb, run: () => uiApi().updateSettings({ otherLayers: look }) })
   }
@@ -218,12 +256,13 @@ export function buildCommands(ctx: CommandContext): Command[] {
 
   // ---------- how a track drawn or dragged meets other copper ----------
   for (const m of ROUTE_MODES) {
-    out.push({ id: `pcb-route-${m}`, label: `Routing: ${ROUTE_MODE_LABEL[m]}`, group: "Routing", shortcut: "⇧R", keywords: ["push and shove", "shove", "walkaround", "walk around", "hug", "interactive router", "conflict", "drc"], checked: ui.settings.routeMode === m, when: editingPcb, run: () => uiApi().updateSettings({ routeMode: m }) })
+    out.push({ id: `pcb-route-${m}`, label: `Routing: ${ROUTE_MODE_LABEL[m]}`, group: "Routing", keywords: ["push and shove", "shove", "walkaround", "walk around", "hug", "interactive router", "conflict", "drc"], checked: ui.settings.routeMode === m, when: editingPcb, run: () => uiApi().updateSettings({ routeMode: m }) })
   }
 
   // ---------- the whole board ----------
   out.push(
     { id: "pcb-fit", label: "Fit board", group: "Board", shortcut: "F", keywords: ["zoom", "view all", "zoom to fit"], when: onPcb, run: () => fitBoard() },
+    { id: "pcb-find", label: "Find on board", group: "Board", shortcut: "⌘F", keywords: ["search", "locate", "part", "reference", "designator", "value", "net", "pad"], when: onPcb, run: () => uiApi().setFindOpen(true) },
     { id: "pcb-autoroute", label: "Autoroute", group: "Board", keywords: ["route all", "auto route", "traces", "router"], when: editingPcb, run: autoroute },
     { id: "pcb-repack", label: "Re-pack parts", group: "Board", keywords: ["auto place", "placement", "arrange", "layout"], when: editingPcb, run: repack },
   )
@@ -253,6 +292,15 @@ export function buildCommands(ctx: CommandContext): Command[] {
       when: editingPcb,
       run: () => say(switchTeardrops(!drops)),
     })
+  }
+  if (p) {
+    // A cutout in the selected zone, or in the pour on the layer shown (#428); a via fence along the selection, or the board's edge (#437).
+    const cut = cutoutZoneFor(p, ui.selection, clampLayer(p.board, ui.activeLayer))
+    if (cut) out.push({ id: "copper-cutout", label: `Add cutout to ${zoneWords(p, cut).replace(/^the /, "")}`, group: "Copper", keywords: ["cutout", "hole", "void", "zone", "pour", "keep copper out"], when: editingPcb, run: () => startZoneCutout(cut.id) })
+    const along = fenceAlongSelection(p, ui.selection)
+    out.push({ id: "copper-fence", label: along ? "Add via fence along the selection…" : "Add via fence along the board edge…", group: "Copper", keywords: ["via fence", "shielding", "rf", "guard vias", "edge stitching"], when: editingPcb, run: () => openFenceDialog(along ?? { kind: "edge" }) })
+    const fence = selectedFence(p, ui.selection)
+    if (fence) out.push({ id: "copper-fence-remove", label: "Remove via fence", group: "Copper", keywords: ["via fence", "delete fence"], when: editingPcb, run: () => say(removeFence(fence)) })
   }
   if (p) {
     // A split is offered on each plane, with the main supply (or ground) when that isn't the plane's own net.

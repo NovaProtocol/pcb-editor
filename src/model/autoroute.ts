@@ -12,6 +12,7 @@ import { analyzePcb, edgeDistance, pointPadDistance, type CopperItem, type PcbAn
 import { fromKicad, kicadHoleClearance } from "./checkRules"
 import type { ZoneFill } from "./pour"
 import { classIndex, hasClearanceRules, hasNetClasses, type ClassIndex } from "./netClasses"
+import { pairsOf } from "./diffPairs"
 import { copperLayers } from "./stack"
 import { bgaFanout, pruneFanout } from "./fanout"
 import { planeLayers } from "./planes"
@@ -2207,6 +2208,12 @@ function attempt(
   const rr = new RouteRules(project, new Map(sch.nets.map((n) => [n.id, n.name])), opts.throughPlanes ? new Set() : planeLayers(project))
   const classes = classIndex(project.rules)
   const classWidth = (name: string | undefined): number | undefined => (rr.classed && name !== undefined ? classes.classOf(name)?.traceWidth : undefined)
+  // #436: the nets of a differential pair go at the pair's width where its class sets one (each on its own: the router does not route a pair side by side).
+  const pairWidths = new Map<string, number>()
+  for (const pair of pairsOf(sch.nets.filter((n) => n.pins.length > 0), project.diffPairs ?? [])) {
+    const w = pair.stale ? undefined : classes.values(pair.p).diffPairWidth
+    if (w !== undefined) pairWidths.set(pair.p, w).set(pair.n, w)
+  }
   // In fine-pitch mode, narrower widths down to the board's minimum are tried last.
   const ladder = mode.fine ? widthLadder(project) : []
   // Outside fine-pitch mode, the nets of the sealed pads (`AttemptMode.sealed`) may go down the same widths: two 0.25 mm traces 0.2 mm apart
@@ -2220,7 +2227,7 @@ function attempt(
    */
   const narrowerSteps = (own: number, floor: number) =>
     [...new Set([round(own / 2, 2), round(own / 4, 2), ...project.rules.preferredWidths].filter((w) => w < own - 1e-9 && w > floor + 1e-9))].sort((a, b) => b - a)
-  const ownWidths = [...Object.values(netWidths), ...(rr.classed ? (project.rules.netClasses ?? []).flatMap((c) => (c.traceWidth !== undefined ? [c.traceWidth] : [])) : [])]
+  const ownWidths = [...Object.values(netWidths), ...pairWidths.values(), ...(rr.classed ? (project.rules.netClasses ?? []).flatMap((c) => (c.traceWidth !== undefined ? [c.traceWidth] : [])) : [])]
   // Every width `widthsFor` can give a net, so a router built for every net (fine-pitch mode, the repair) has the keepouts of each.
   const widths = [...new Set([signalW, powerW, ...ownWidths, ...ownWidths.flatMap((w) => narrowerSteps(w, signalW)), ...ladder, ...sealedLadder])]
   // Widths to try for a net, widest first: its own width, the power width, then the default.
@@ -2228,10 +2235,10 @@ function attempt(
   // fine-pitch mode adds widths down to the board's minimum, but only for a signal net with no width of
   // its own: supply nets and nets the user gave a width keep it away from the pads.
   const nameOf = (netId: string) => sch.nets.find((n) => n.id === netId)?.name
-  /** The width the net was given: by name, which wins over its class's, else its class's. A net with neither has none of its own. */
+  /** The width the net was given: by name, which wins over its class's, else its pair's, else its class's. A net with none of them has none of its own. */
   const ownWidth = (netId: string) => {
     const name = nameOf(netId)
-    return name !== undefined ? (netWidths[name] ?? classWidth(name)) : undefined
+    return name !== undefined ? (netWidths[name] ?? pairWidths.get(name) ?? classWidth(name)) : undefined
   }
   const widthsFor = (netId: string) => {
     const own = ownWidth(netId)

@@ -1,7 +1,9 @@
 import { emptyBox, expandBox, pointOnSegment, round, samePoint, snap, type Box } from "../../lib/geometry"
 import { renameChainNets } from "../netChains"
+import { renamePairNets } from "../diffPairs"
 import { renameStoredNets } from "../copperNets"
 import { renameClassNets } from "../netClasses"
+import { renameNetLooks } from "../netColors"
 import { blockFrames, blocksWithout, componentTextBoxes, drawnIslands, uniqueBlockName } from "../blocks"
 import { blockPorts, readingOrder } from "../blockPorts"
 import { bareName, computeConnectivity, pinKey } from "../connectivity"
@@ -1430,15 +1432,15 @@ function stowLoose(project: Project, given: Island[], area: Box, out: Map<string
 
 // ---------- Names ----------
 
-/** Pours, stitching vias, trace widths and the net of imported traces and vias that named a net by its old name follow it to the new one. */
+/** Pours, stitching vias, trace widths, net colours and the net of imported traces and vias that named a net by its old name follow it to the new one. */
 export function renameNets(project: Project, renamed: Record<string, string>): Project {
   const zones = project.zones.map((z) => (renamed[z.net] ? { ...z, net: renamed[z.net] } : z))
   const vias = project.vias.map((v) => (v.net && renamed[v.net] ? { ...v, net: renamed[v.net] } : v))
   const widths = project.rules.netWidths
   const netWidths = widths ? Object.fromEntries(Object.entries(widths).map(([k, v]) => [renamed[k] ?? k, v])) : undefined
   // a net class lists its nets by name too, so it follows a net that was renamed
-  const rules = renameClassNets(netWidths ? { ...project.rules, netWidths } : project.rules, renamed)
-  return renameChainNets(renameStoredNets({ ...project, zones, vias, rules }, renamed), renamed)
+  const rules = renameNetLooks(renameClassNets(netWidths ? { ...project.rules, netWidths } : project.rules, renamed), renamed)
+  return renamePairNets(renameChainNets(renameStoredNets({ ...project, zones, vias, rules }, renamed), renamed), renamed)
 }
 
 /**

@@ -9,7 +9,7 @@ import { libraryModel } from "../model/libraryModels"
 import { modelAssignment } from "../model/models3d"
 import { partSourceLine } from "../model/partSource"
 import { hasFieldPlaces, symbolOf } from "../model/symbolDrawing"
-import { draftChanged, editPart, normalizeDraft, partUsers, sameModel, type PartDraft } from "../model/projectParts"
+import { draftChanged, draftOf, editPart, normalizeDraft, partUsers, physicalChanges, sameModel, type PartDraft } from "../model/projectParts"
 import { useOf } from "../model/sheets"
 import type { CustomPartSpec, FootprintDef, Model3D, PadDef, PartCategory, PartDef, PinDef, PinSide } from "../model/types"
 import { getConnectivity } from "../store/analysis"
@@ -18,8 +18,10 @@ import { uiApi, useUi } from "../store/uiStore"
 import { Button, Field, IconButton, Segmented } from "../ui/controls"
 import { dropdownOpen } from "../ui/keys"
 import { Select } from "../ui/select"
+import { movePinToPad } from "../model/padPins"
 import { lcscNumber, ModelControls } from "./ModelSection"
 import { listed, removeProjectParts } from "./partActions"
+import { PinoutTrust } from "./PinoutTrust"
 
 // three.js loads with the first 3D preview, as with the 3D view.
 const PartPreview3D = lazy(() => import("../editor/three/PartPreview3D").then((m) => ({ default: m.PartPreview3D })))
@@ -123,7 +125,7 @@ export function PartEditor() {
   const spec = useProjectStore((s) => (open ? s.project?.parts?.find((p) => p.id === open.id) : undefined))
   if (!open) return null
   // Keyed by the part: another part opened starts from its own spec, not this one's draft.
-  return spec ? <PartEditorBody key={spec.id} spec={spec} askRemove={!!open.remove} /> : <PartGone />
+  return spec ? <PartEditorBody key={spec.id} spec={spec} askRemove={!!open.remove} startTab={open.tab} /> : <PartGone />
 }
 
 const close = () => uiApi().openPartEditor(null)
@@ -195,11 +197,11 @@ function PartGone() {
   )
 }
 
-function PartEditorBody({ spec, askRemove }: { spec: CustomPartSpec; askRemove: boolean }) {
+function PartEditorBody({ spec, askRemove, startTab }: { spec: CustomPartSpec; askRemove: boolean; startTab?: Tab }) {
   const project = useProjectStore((s) => s.project)!
   const readOnly = useProjectStore((s) => s.role === "viewer")
   const [form, setForm] = useState<Form>(() => formOf(spec))
-  const [tab, setTab] = useState<Tab>("general")
+  const [tab, setTab] = useState<Tab>(startTab ?? "general")
   const [refused, setRefused] = useState<string[] | null>(null)
   const [removing, setRemoving] = useState(askRemove && !readOnly)
   /** The 3D model chosen in the draft; undefined while the user hasn't chosen, and the part keeps what it has. */
@@ -237,6 +239,11 @@ function PartEditorBody({ spec, askRemove }: { spec: CustomPartSpec; askRemove: 
     }
   }, [normalized, project.symbols, spec.id])
   const users = partUsers(project, spec.id)
+  // Pins or land changed in the draft: a check of the part as saved wouldn't be of these.
+  const pinsEdited = useMemo(() => {
+    const d = physicalChanges(draftOf(spec), normalized)
+    return d.pins || d.land
+  }, [spec, normalized])
   const refs = [...new Set(users.map((c) => c.ref))]
   const source = partSourceLine(spec)
   const modelLost = normalized.footprint !== spec.footprint && !!savedModel && chosenModel === undefined && !keptModel
@@ -258,7 +265,10 @@ function PartEditorBody({ spec, askRemove }: { spec: CustomPartSpec; askRemove: 
       if (projectApi().project === live) return
     }
     close()
-    if (res.moved.length) uiApi().showNotice(`${normalized.name} saved. The pins of ${listed(res.moved)} moved with its symbol: check their wires.`)
+    // Pins put on other pads (Fix pinout): the board's traces on those pads were drawn for the pins that were there.
+    const pads = res.repadded?.length ? ` On the board, ${listed(res.repadded.map((r) => `${r.ref}'s pads ${listed(r.pads)}`))} carry other pins now: check their traces.` : ""
+    if (res.moved.length) uiApi().showNotice(`${normalized.name} saved. The pins of ${listed(res.moved)} moved with its symbol: check their wires.${pads}`)
+    else if (pads) uiApi().showNotice(`${normalized.name} saved.${pads}`, "info")
   }
   const remove = () => {
     close()
@@ -293,6 +303,12 @@ function PartEditorBody({ spec, askRemove }: { spec: CustomPartSpec; askRemove: 
               {source.credit && <span className="mt-0.5 block text-[11px]">{source.credit}</span>}
             </p>
           )}
+          <PinoutTrust
+            spec={spec}
+            className="mt-1"
+            onFix={() => setTab("pins")}
+            holdCheck={pinsEdited ? "Save your changes to its pins and footprint first: the check is of the part as saved" : undefined}
+          />
         </div>
         <IconButton label="Close" onClick={close}>
           <X size={16} />
@@ -355,7 +371,7 @@ function PartEditorBody({ spec, askRemove }: { spec: CustomPartSpec; askRemove: 
               ) : (
                 <PinsTab pins={form.pins} boxed={!form.symbol} onChange={(pins) => set({ pins })} />
               ))}
-            {tab === "footprint" && <FootprintTab form={form} set={set} footprints={(project.footprints ?? []).map((f) => f.name)} drawn={drawn} modelLost={modelLost} />}
+            {tab === "footprint" && <FootprintTab form={form} set={set} footprints={(project.footprints ?? []).map((f) => f.name)} drawn={drawn} modelLost={modelLost} readOnly={readOnly} />}
             {tab === "model" && footprintFound && (
               <ModelTab
                 footprint={normalized.footprint}
@@ -633,7 +649,7 @@ function DrawnPins({ pins }: { pins: PinDef[] }) {
   )
 }
 
-function FootprintTab({ form, set, footprints, drawn, modelLost }: { form: Form; set: (patch: Partial<Form>) => void; footprints: string[]; drawn: boolean; modelLost: boolean }) {
+function FootprintTab({ form, set, footprints, drawn, modelLost, readOnly }: { form: Form; set: (patch: Partial<Form>) => void; footprints: string[]; drawn: boolean; modelLost: boolean; readOnly: boolean }) {
   return (
     <>
       <Field label="Footprint" hint="A footprint generator name (soic8, sot23_5, pinrow4_p2.54mm, 0603) or one of the project's own land patterns">
@@ -650,10 +666,22 @@ function FootprintTab({ form, set, footprints, drawn, modelLost }: { form: Form;
           <input className="field mono h-8" value={form.alias} onChange={(e) => set({ alias: e.target.value })} aria-label="Shared pads" placeholder="none" />
         </Field>
       )}
-      <PadTable name={form.footprint.trim()} pins={form.pins} alias={parseAlias(form.alias).alias} />
+      <PadTable
+        name={form.footprint.trim()}
+        pins={form.pins}
+        alias={parseAlias(form.alias).alias}
+        // A part drawn from a KiCad symbol takes its pins from the drawing: its pads are read here, not reassigned.
+        onChange={drawn || readOnly ? undefined : (patch) => set({ ...(patch.pins && { pins: patch.pins }), ...(patch.alias && { alias: aliasText(patch.alias) }) })}
+      />
     </>
   )
 }
+
+/** Pads shared between pins as the Shared pads field writes them: `9=4, 10=4`. */
+const aliasText = (alias: Record<string, string>) =>
+  Object.entries(alias)
+    .map(([pad, pin]) => `${pad}=${pin}`)
+    .join(", ")
 
 /** The part's 3D model on its footprint: chosen and placed as in the Inspector, kept in the draft until Save. */
 function ModelTab({
@@ -698,41 +726,89 @@ function ModelTab({
   )
 }
 
-/** The footprint's pads, each with the pin it carries. */
-function PadTable({ name, pins, alias }: { name: string; pins: EditPin[]; alias: Record<string, string> }) {
+/** The footprint's pads, each with the pin it carries; with `onChange`, a pad's pin is picked there (issue #230: no working out pad numbers in the Pins tab). */
+function PadTable({
+  name,
+  pins,
+  alias,
+  onChange,
+}: {
+  name: string
+  pins: EditPin[]
+  alias: Record<string, string>
+  onChange?: (patch: { pins?: EditPin[]; alias?: Record<string, string> }) => void
+}) {
   const fp = useMemo(() => (name && isValidFootprint(name) ? getFootprint(name) : null), [name])
   if (!fp) return null
   const numbered = fp.pads.filter((p) => p.pin)
   if (!numbered.length) return <p className="text-[12px] text-ink-3">This footprint has no numbered pads.</p>
   const pinName = (pad: string) => pins.find((p) => p.number === (alias[pad] ?? pad))?.name
+  const own = new Set(pins.map((p) => p.number))
+  const label = (p: EditPin) => `${p.number}  ${p.name || "(no name)"}`
+  // A pin moved onto a pad swaps with the one there; a pad with no pin of its own (an exposed pad) can share another's instead.
+  const choose = (pad: string, value: string) => {
+    if (!onChange) return
+    const [how, pin] = [value.slice(0, value.indexOf(":")), value.slice(value.indexOf(":") + 1)]
+    const { [pad]: _was, ...rest } = alias
+    if (value === "none") onChange({ alias: rest })
+    else if (how === "share") onChange({ alias: { ...rest, [pad]: pin } })
+    else if (how === "move") onChange({ pins: movePinToPad(pins, pad, pin), ...(pad in alias && { alias: rest }) })
+  }
   return (
-    <table className="w-full text-[12.5px]">
-      <thead>
-        <tr className="text-left text-[11.5px] text-ink-3">
-          <th className="w-[18%] pb-1 font-normal">Pad</th>
-          <th className="pb-1 font-normal">Pin</th>
-          <th className="w-[38%] pb-1 font-normal">Size</th>
-        </tr>
-      </thead>
-      <tbody>
-        {numbered.map((pad, i) => {
-          const pin = alias[pad.pin!] ?? pad.pin!
-          const named = pinName(pad.pin!)
-          return (
-            <tr key={`${pad.pin}:${i}`} className="border-b border-chrome-2 last:border-0">
-              <td className="mono py-1 text-ink-3">{pad.pin}</td>
-              <td className={`mono py-1 ${named === undefined && !pad.exposed ? "text-danger" : "text-ink"}`}>
-                {named === undefined ? (pad.exposed ? "Exposed pad, no pin" : "No pin") : `${pin} ${named}`}
-              </td>
-              <td className="mono py-1 text-ink-2">
-                {fmt(pad.width)} × {fmt(pad.height)}
-                {pad.holeDiameter ? `, ⌀${fmt(pad.holeDiameter)}` : ""}
-              </td>
-            </tr>
-          )
-        })}
-      </tbody>
-    </table>
+    <>
+      {onChange && <p className="text-[11.5px] text-ink-3">Pick the pin each pad carries. A pin moved onto a pad swaps with the pin that was there.</p>}
+      <table className="w-full text-[12.5px]">
+        <thead>
+          <tr className="text-left text-[11.5px] text-ink-3">
+            <th className="w-[18%] pb-1 font-normal">Pad</th>
+            <th className="pb-1 font-normal">Pin</th>
+            <th className="w-[32%] pb-1 font-normal">Size</th>
+          </tr>
+        </thead>
+        <tbody>
+          {numbered.map((pad, i) => {
+            const number = pad.pin!
+            const pin = alias[number] ?? number
+            const named = pinName(number)
+            const missing = named === undefined && !pad.exposed
+            const sharing = !own.has(number)
+            return (
+              <tr key={`${number}:${i}`} className="border-b border-chrome-2 last:border-0">
+                <td className="mono py-1 text-ink-3">{number}</td>
+                <td className={`mono py-0.5 pr-2 ${missing ? "text-danger" : "text-ink"}`}>
+                  {onChange ? (
+                    <Select
+                      className={`h-7 ${missing ? "text-danger" : ""}`}
+                      mono
+                      aria-label={`Pin on pad ${number}`}
+                      value={named === undefined ? "" : alias[number] !== undefined ? `share:${alias[number]}` : `move:${number}`}
+                      placeholder={pad.exposed ? "Exposed pad, no pin" : "No pin"}
+                      options={[
+                        { label: "Pin", options: pins.map((p) => ({ value: `move:${p.number}`, label: label(p) })) },
+                        ...(sharing ? [{ label: "Shared with the pad of", options: [...pins.map((p) => ({ value: `share:${p.number}`, label: label(p) })), { value: "none", label: "No pin" }] }] : []),
+                      ]}
+                      onValueChange={(v) => choose(number, v)}
+                    />
+                  ) : named === undefined ? (
+                    pad.exposed ? (
+                      "Exposed pad, no pin"
+                    ) : (
+                      "No pin"
+                    )
+                  ) : (
+                    `${pin} ${named}`
+                  )}
+                </td>
+                <td className="mono py-1 text-ink-2">
+                  {fmt(pad.width)} × {fmt(pad.height)}
+                  {pad.holeDiameter ? `, ⌀${fmt(pad.holeDiameter)}` : ""}
+                </td>
+              </tr>
+            )
+          })}
+        </tbody>
+      </table>
+    </>
   )
 }
 

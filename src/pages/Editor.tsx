@@ -23,6 +23,7 @@ import { SakuraPill } from "../panels/SakuraPill"
 import { SaveNotice } from "../panels/SaveNotice"
 import { SheetTabs } from "../panels/SheetTabs"
 import { ShortcutsDialog } from "../panels/ShortcutsDialog"
+import { ViaFenceDialog } from "../panels/ViaFenceDialog"
 import { panelForKey, toolTitle } from "../panels/ToolsMenu"
 import { TopBar } from "../panels/TopBar"
 import { useEditorAccount } from "../store/account"
@@ -339,6 +340,7 @@ export function Editor() {
             <FollowFrame />
             <CollabNotices />
             <CanvasNotice />
+            {view === "pcb" && <ViaFenceDialog />}
             <ImportedNote />
             <PreviewBanner />
             {!copilotOpen && (

@@ -28,7 +28,7 @@ export function removeCopper(project: Project, traceIds: Set<string>, viaIds: Se
   const touches = (t: Project["traces"][number], v: Project["vias"][number]) =>
     t.points.some((pt, i) => (i === 0 ? pointSegmentDistance(v, pt, pt) : pointSegmentDistance(v, t.points[i - 1], pt)) <= t.width / 2 + v.diameter / 2 + 1e-6)
   const orphan = (v: Project["vias"][number]) =>
-    !v.net && !v.locked && gone.some((t) => touches(t, v)) && !traces.some((t) => touches(t, v)) && !pads.some((pad) => pointPadDistance(v, pad) <= v.diameter / 2 + 1e-6)
+    !v.net && !v.locked && !v.fence && gone.some((t) => touches(t, v)) && !traces.some((t) => touches(t, v)) && !pads.some((pad) => pointPadDistance(v, pad) <= v.diameter / 2 + 1e-6)
   const vias = project.vias.filter((v) => !viaIds.has(v.id) && !orphan(v))
   return { ...project, updatedAt: Date.now(), traces, vias, zones: withoutStaleTeardrops(project.zones, gone, traces) }
 }

@@ -70,6 +70,23 @@ function pts(path: ShapePath, to: ToFile): string {
   return `(pts ${out.join(" ")})`
 }
 
+/**
+ * A whole-board pour's polygon: the board's box, then its cutouts (#428) as holes in it, as KiCad stores a zone's holes. With cutouts the box is written a millimetre
+ * wider all round, so a cutout that reaches the board's edge stays inside the outline; KiCad keeps the fill off the edge either way.
+ */
+function wholeBoardRings(z: Zone, boardRings: ShapePath[] | null): ShapePath[] {
+  if (!boardRings) return []
+  if (!z.cutouts?.length) return boardRings
+  const grown = boardRings.map((r) => {
+    const pts = r.segs.map((s) => (s.kind === "line" ? s.a : { x: 0, y: 0 }))
+    const cx = pts.reduce((a, p) => a + p.x, 0) / pts.length
+    const cy = pts.reduce((a, p) => a + p.y, 0) / pts.length
+    const out = pts.map((p) => ({ x: p.x + Math.sign(p.x - cx), y: p.y + Math.sign(p.y - cy) }))
+    return { closed: true, segs: out.map((a, i) => ({ kind: "line" as const, a, b: out[(i + 1) % out.length] })) }
+  })
+  return [...grown, ...z.cutouts]
+}
+
 /** The zone as one `(zone ...)` list of KiCad 9. */
 export function zoneText(project: Project, z: Zone, fills: ZoneFill[], netNumber: (name: string) => number, boardRings: ShapePath[] | null, fallbackUuid?: () => string, to: ToFile = toPage, netName: (name: string) => string = (n) => n): string {
   const xy = xyOf(to)
@@ -126,7 +143,7 @@ export function zoneText(project: Project, z: Zone, fills: ZoneFill[], netNumber
     fill.push(` (hatch_border_algorithm ${h.thinBorder ? "min_thickness" : "hatch_thickness"}) (hatch_min_hole_area ${mm6(h.minHole ?? DEFAULT_MIN_HOLE)})`)
   }
   o.push(`    (fill${fill.join("")})`)
-  for (const ring of z.outline ?? boardRings ?? []) o.push(`    (polygon ${pts(ring, to)})`)
+  for (const ring of z.outline ?? wholeBoardRings(z, boardRings)) o.push(`    (polygon ${pts(ring, to)})`)
   if (!rule) {
     for (const f of otherFills) {
       for (const polygon of f.polygons) {

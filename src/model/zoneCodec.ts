@@ -125,7 +125,15 @@ const legacyKeys = new Set(["id", "net", "layer", "clearance"])
  * or takes off whole. Written before, they were `ol` and `ff`, which a live edit of either (by its own key) did not reach; both are still read.
  */
 export function packZones(zones: Zone[]): unknown[] {
-  return zones.map((z) => (z.outline || z.kept ? { ...z, ...(z.outline ? { outline: packRings(z.outline) } : {}), ...(z.kept ? { kept: packKept(z.kept) } : {}) } : z))
+  return zones.map((z) =>
+    z.outline || z.kept || z.cutouts ? { ...z, ...(z.outline ? { outline: packRings(z.outline) } : {}), ...(z.cutouts ? { cutouts: packRings(z.cutouts) } : {}), ...(z.kept ? { kept: packKept(z.kept) } : {}) } : z,
+  )
+}
+
+/** Rings stored under one key: compact (`packRings`), or the paths an edit wrote there (`[{ closed, segs }]`). Null when there are none that read. */
+function readRings(raw: unknown): ShapePath[] | null {
+  if (!Array.isArray(raw)) return null
+  return Array.isArray(raw[0]) ? unpackRings(raw) : (normalizeOutline({ paths: raw })?.paths.map((p) => ({ ...p, closed: true })) ?? null)
 }
 
 /** A zone's kept fill as stored: compact (`packKept`), or an object an edit wrote (read through the compact form, so it is checked the same way). */
@@ -172,17 +180,13 @@ export function normalizeZones(raw: unknown): Zone[] {
     const oh = item.outlineHatch
     if (isObject(oh) && (oh.style === "none" || oh.style === "edge" || oh.style === "full") && finite(oh.pitch) && oh.pitch > 0) z.outlineHatch = { style: oh.style, pitch: oh.pitch }
     // The polygon: compact under its own key (`packRings`), or the paths an edit wrote there (`[{ closed, segs }]`); or `ol`, where it was written before, which either replaces.
-    const outline = item.outline
-    const rings = Array.isArray(outline)
-      ? Array.isArray(outline[0])
-        ? unpackRings(outline)
-        : (normalizeOutline({ paths: outline })?.paths.map((p) => ({ ...p, closed: true })) ?? null)
-      : item.ol !== undefined
-        ? unpackRings(item.ol)
-        : null
+    const rings = Array.isArray(item.outline) ? readRings(item.outline) : item.ol !== undefined ? unpackRings(item.ol) : null
     // A polygon that was stored and does not read is a zone lost, not a zone over the whole board.
     if ((item.ol !== undefined || item.outline !== undefined) && !rings?.length) continue
     if (rings?.length) z.outline = rings
+    // The holes of a whole-board pour (#428); a zone with a polygon keeps its holes in it. Holes that do not read are no holes: the pour is still the board's.
+    const cutouts = !z.outline && Array.isArray(item.cutouts) ? readRings(item.cutouts) : null
+    if (cutouts?.length) z.cutouts = cutouts
     const layers = Array.isArray(item.layers) ? item.layers.map(layerOf).filter((l): l is CopperLayer => l !== null) : []
     if (layers.length > 1 && layers[0] === layer && new Set(layers).size === layers.length) z.layers = layers
     // X29: the layers that are not copper, each once and in the table's order; a zone with them and no copper layer says `layers: []`. A pour is on one kind or the other, so a pour that

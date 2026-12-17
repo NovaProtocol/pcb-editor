@@ -142,7 +142,7 @@ export function TopBar() {
         )}
         {/* Relative: the line saying what was exported hangs under this button. */}
         <div className="relative shrink-0">
-          <IconButton label="Export" hint="Fabrication files, BOM, KiCad, Altium, STEP and more" onClick={() => uiApi().setExportOpen(true)}>
+          <IconButton label="Export" hint="Fabrication files, BOM, schematic PDF, KiCad, Altium, STEP and more" onClick={() => uiApi().setExportOpen(true)}>
             <Download size={17} />
           </IconButton>
           <ExportDialogHost open={exporting} onClose={() => uiApi().setExportOpen(false)} />

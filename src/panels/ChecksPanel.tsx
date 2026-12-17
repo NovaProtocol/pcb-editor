@@ -10,6 +10,7 @@ import type { Project } from "../model/types"
 import { useConnectivity, useErc, usePcbAnalysis } from "../store/analysis"
 import { projectApi, useProjectStore } from "../store/projectStore"
 import { uiApi } from "../store/uiStore"
+import { TrustActions } from "./PinoutTrust"
 
 export interface CheckItem {
   id: string
@@ -24,6 +25,8 @@ export interface CheckItem {
   select?: string[]
   /** Set on electrical checks, which can be ignored (`Project.ignoredChecks`). */
   ignoreKey?: string
+  /** Set on a finding about where a project part's pinout came from: the part it is about, which Fix pinout opens and I checked this marks. */
+  trustPart?: string
 }
 
 /** An electrical check finding as a row of the list: a warning, unless a project from KiCad sets its rule to an error. */
@@ -116,7 +119,7 @@ export function useChecks(): CheckItem[] {
     // them. First among their severity: one unverified part outweighs its unconnected pins.
     const parts: CheckItem[] = partFindings(project).map((f) => {
       const ats = project.components.filter((c) => f.componentIds.includes(c.id)).map((c) => ({ x: c.sch.x, y: c.sch.y }))
-      return { id: `part:${f.partId}:${f.message}`, severity: f.severity, message: f.message, where: "schematic", at: ats[0] ?? null, ats, count: 1 }
+      return { id: `part:${f.partId}:${f.message}`, severity: f.severity, message: f.message, where: "schematic", at: ats[0] ?? null, ats, count: 1, ...(f.trust && { trustPart: f.partId }) }
     })
     return [...parts, ...items].sort((a, b) => (a.severity === b.severity ? 0 : a.severity === "error" ? -1 : 1))
   }, [project, conn, pcb, erc])
@@ -174,6 +177,9 @@ export const checkTotals = (checks: CheckItem[]) => {
 export function ChecksPanel() {
   const checks = useChecks()
   const ignored = useIgnoredChecks()
+  const viewer = useProjectStore((s) => s.role === "viewer")
+  const parts = useProjectStore((s) => s.project?.parts)
+  const partsById = useMemo(() => new Map((parts ?? []).map((p) => [p.id, p])), [parts])
   const { errors } = checkTotals(checks)
   // Which occurrence of each grouped finding the next click goes to.
   const [step, setStep] = useState<Record<string, number>>({})
@@ -241,7 +247,7 @@ export function ChecksPanel() {
       </p>
       <ul>
         {checks.map((c) => (
-          <li key={c.id} className="flex items-start border-b border-chrome-2 hover:bg-chrome">
+          <li key={c.id} className="flex flex-wrap items-start border-b border-chrome-2 hover:bg-chrome">
             <button
               className="flex min-w-0 flex-1 items-start gap-2.5 px-4 py-2.5 text-left disabled:cursor-default"
               disabled={!c.ats.length}
@@ -266,6 +272,12 @@ export function ChecksPanel() {
               >
                 Ignore
               </button>
+            )}
+            {/* A part's pinout nobody checked: the part editor's pins, or the user's word for it (issue #230). */}
+            {c.trustPart && !viewer && partsById.get(c.trustPart) && (
+              <div className="-mt-1 w-full pb-2.5 pl-[38px] pr-4">
+                <TrustActions spec={partsById.get(c.trustPart)!} quiet onFix={() => uiApi().openPartEditor(c.trustPart!, { tab: "pins" })} />
+              </div>
             )}
           </li>
         ))}

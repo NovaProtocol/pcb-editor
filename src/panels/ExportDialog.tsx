@@ -1,11 +1,13 @@
-import { AlertTriangle, Box, Braces, CheckCircle2, CircuitBoard, Download, FileJson, FileSpreadsheet, Loader2, Package, X } from "lucide-react"
+import { AlertTriangle, Box, Braces, CheckCircle2, CircuitBoard, ClipboardList, Download, FileJson, FileSpreadsheet, FileText, Loader2, Package, X } from "lucide-react"
 import { useEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from "react"
 import { isTyping } from "../ui/keys"
-import { buildFabricationZip, downloadBlob, downloadProjectFile, downloadText, projectFileName } from "../export/bundle"
+import { buildFabricationZip, downloadBlob, downloadProjectFile, downloadText, fabricationAssembly, projectFileName } from "../export/bundle"
 import { circuitJsonFile } from "../export/circuitJson"
 import { outlineWarning } from "../export/outlineGuard"
 import { bomCsv } from "../export/bom"
+import type { PdfFace } from "../export/pdfFaces"
 import { pnpCsv } from "../export/pnp"
+import { pagesPastEdge } from "../export/schematicPages"
 import { placedParts } from "../export/placedModels"
 import type { ModelProgress } from "../export/placedModels"
 import { componentModel } from "../model/models3d"
@@ -14,6 +16,7 @@ import { ensureTextFont } from "../model/textFont"
 import { onBoard } from "../model/partFlags"
 import { autoPlacePcb } from "../model/ops"
 import { resolvedComponents } from "../model/ruleAreas"
+import { sheetUses } from "../model/sheets"
 import type { Project } from "../model/types"
 import { getLiveAnalysis, getPcbAnalysis, useFillTick } from "../store/analysis"
 import { projectApi, useProjectStore } from "../store/projectStore"
@@ -26,7 +29,7 @@ import { FabOrders } from "./FabOrders"
 // options it has (the KiCad and Altium projects' 3D models). It was a menu of eight rows until the exports began to have options.
 // What each export writes is `src/export`; this only asks for it, and remembers the format and the options for the browser.
 
-type Group = "Manufacturing" | "Other tools" | "Mechanical" | "Project"
+type Group = "Manufacturing" | "Documents" | "Other tools" | "Mechanical" | "Project"
 
 interface FormatInfo {
   id: ExportFormat
@@ -52,7 +55,13 @@ const FORMATS: FormatInfo[] = [
     icon: <Package size={16} />,
     short: "Gerbers, drill, BOM and pick-and-place",
     detail: "Everything a board house needs to make and assemble the board, in one .zip to upload as it is.",
-    contents: ["Gerbers (RS-274X): copper, solder mask, paste, silkscreen and the outline", "Excellon drill files, plated and non-plated", "Bill of materials and pick-and-place (CSV)", "Fabrication notes: the board, the smallest features and the rules"],
+    contents: [
+      "Gerbers (RS-274X): copper, solder mask, paste, silkscreen and the outline",
+      "Excellon drill files, plated and non-plated",
+      "Bill of materials and pick-and-place (CSV)",
+      "Assembly drawing (PDF): each side's parts by reference, with pin 1 and polarity",
+      "Fabrication notes: the board, the smallest features and the rules",
+    ],
     ext: ".zip",
   },
   {
@@ -74,6 +83,30 @@ const FORMATS: FormatInfo[] = [
     detail: "Where each part sits for an assembly machine: designator, position, rotation and side.",
     contents: ["One CSV file"],
     ext: ".csv",
+  },
+  {
+    id: "assembly",
+    group: "Manufacturing",
+    title: "Assembly drawing",
+    icon: <ClipboardList size={16} />,
+    short: "PDF of each side's parts, pin 1 and polarity",
+    detail: "A drawing to build the board from, by hand or at an assembly house: a page for each side that has parts, the bottom seen from below.",
+    contents: [
+      "The board's outline and cutouts, and every part's outline with its reference",
+      "Pin 1, diode cathodes and the plus of polarised capacitors",
+      "A title block with the project, revision, date, side and scale",
+    ],
+    ext: ".pdf",
+  },
+  {
+    id: "schematic-pdf",
+    group: "Documents",
+    title: "Schematic PDF",
+    icon: <FileText size={16} />,
+    short: "Every sheet as a page, with its border and title block",
+    detail: "The whole schematic to review or print: every use of every sheet is a page at its own size, in the order of the sheet tree. Lines stay sharp at any zoom, and the text can be selected and searched for a reference or a net.",
+    contents: ["One PDF: a page for each use of each sheet, with its border, zones and title block", "A bookmark for each page"],
+    ext: ".pdf",
   },
   {
     id: "kicad",
@@ -129,7 +162,7 @@ const FORMATS: FormatInfo[] = [
   },
 ]
 
-const GROUPS: Group[] = ["Manufacturing", "Other tools", "Mechanical", "Project"]
+const GROUPS: Group[] = ["Manufacturing", "Documents", "Other tools", "Mechanical", "Project"]
 const formatOf = (id: ExportFormat) => FORMATS.find((f) => f.id === id) ?? FORMATS[0]
 
 /**
@@ -246,6 +279,7 @@ export function ExportDialog({ onClose, onDone }: { onClose: () => void; onDone:
   }
 
   const onProgress = ({ done, total }: ModelProgress) => setProgress(total > 0 && done < total ? `Reading 3D models: ${done} of ${total}` : null)
+  const assemblyBom = settings.assemblyBomNumbers
 
   async function run() {
     if (busy || !projectApi().project) return
@@ -259,7 +293,7 @@ export function ExportDialog({ onClose, onDone }: { onClose: () => void; onDone:
     try {
       // KiCad text is laid out with KiCad's font, which is fetched when a project with such text opens; an export waits for it.
       await ensureTextFont(projectApi().project!)
-      const done = await exportFormat(format, models, { onProgress, signal })
+      const done = await exportFormat(format, models, { onProgress, onStatus: setProgress, signal, assemblyBom })
       if (!signal.aborted) onDone(done)
     } catch (e) {
       if (!signal.aborted) setFailure(`The export failed: ${e instanceof Error ? e.message : String(e)}`)
@@ -339,6 +373,17 @@ export function ExportDialog({ onClose, onDone }: { onClose: () => void; onDone:
               ))}
             </ul>
             <Options format={format} models={models} setModels={setModels} disabled={busy} />
+            {format === "assembly" && (
+              <fieldset disabled={busy} className="mt-4">
+                <legend className="text-[11px] font-[600] uppercase tracking-[0.04em] text-ink-3">Options</legend>
+                <Check
+                  checked={assemblyBom}
+                  onChange={(assemblyBomNumbers) => updateSettings({ assemblyBomNumbers })}
+                  label="Number parts by BOM line"
+                  hint="Each part is labelled with its line in the bill of materials instead of its reference, and each page lists its lines. The fabrication files' drawing keeps the references."
+                />
+              </fieldset>
+            )}
             {format === "fabrication" && <FabOrders placed={placedProject} disabled={busy} />}
             <BoardStatus format={format} models={models} />
           </div>
@@ -419,7 +464,13 @@ function BoardStatus({ format, models }: { format: ExportFormat; models: ExportM
     if (!project) return []
     const out: { tone: "warn" | "ok" | "wait"; text: string }[] = []
     const unplaced = resolvedComponents(project).filter((c) => !c.pcb.placed && onBoard(c)).length
-    const board = format === "fabrication" || format === "bom" || format === "pnp" || format === "kicad" || format === "altium" || format === "step" || format === "circuit-json"
+    const board = format === "fabrication" || format === "bom" || format === "pnp" || format === "assembly" || format === "kicad" || format === "altium" || format === "step" || format === "circuit-json"
+    if (format === "schematic-pdf") {
+      const pages = sheetUses(project).length
+      const cut = pagesPastEdge(project)
+      out.push({ tone: "ok", text: pages === 1 ? "One page: the schematic has one sheet." : `${pages} pages, one for each use of each sheet.` })
+      if (cut.length) out.push({ tone: "warn", text: `Drawn past the page's edge, so cut off in the PDF: ${cut.join(", ")}. Fit their pages in the Inspector.` })
+    }
     if (board && unplaced) out.push({ tone: "warn", text: `${plural(unplaced, "part isn't", "parts aren't")} on the board yet; ${unplaced === 1 ? "it is" : "they are"} placed when you export.` })
     if (format === "fabrication") {
       const warning = outlineWarning(project)
@@ -460,22 +511,62 @@ function BoardStatus({ format, models }: { format: ExportFormat; models: ExportM
   )
 }
 
+/** The PDF faces, fetched with the font module when a PDF is first made. */
+const pdfFace = async (face: PdfFace) => (await import("../export/pdfFonts")).fetchPdfFace(face)
+
 /** Make and download one export of the open project; resolves to the line said after it. */
-async function exportFormat(format: ExportFormat, models: ExportModelSettings, o: { onProgress: (p: ModelProgress) => void; signal: AbortSignal }): Promise<string> {
+async function exportFormat(
+  format: ExportFormat,
+  models: ExportModelSettings,
+  o: { onProgress: (p: ModelProgress) => void; onStatus: (text: string | null) => void; signal: AbortSignal; assemblyBom: boolean },
+): Promise<string> {
+  if (format === "schematic-pdf") {
+    // The schematic as it is: nothing is placed on the board for it, so a viewer's export and an editor's change nothing.
+    const p = projectApi().project!
+    // The PDF writer, its SVG reader and the fonts are fetched when a PDF is first asked for.
+    const { schematicPdf } = await import("../export/schematicPdf")
+    const { bytes, pages, cut } = await schematicPdf(p, { face: pdfFace, signal: o.signal, onProgress: (done, total) => o.onStatus(done < total ? `Drawing page ${done + 1} of ${total}` : null) })
+    o.signal.throwIfAborted()
+    downloadBlob(new Blob([bytes as BlobPart], { type: "application/pdf" }), projectFileName(p, "schematic.pdf"))
+    const said = `Exported the schematic as a PDF of ${plural(pages, "page")}.`
+    return cut.length ? `${said} Cut off at the page's edge: ${cut.join(", ")}. Fit their pages in the Inspector.` : said
+  }
   const p = placedProject()
   const reader = async () => (await import("../editor/three/files/library")).browserModelReader
   switch (format) {
     case "fabrication": {
-      const blob = await buildFabricationZip(p)
+      // The assembly drawing goes in with the files; a font that doesn't load leaves it out rather than the whole export.
+      let assembly: Awaited<ReturnType<typeof fabricationAssembly>> | null = null
+      let missed: string | null = null
+      try {
+        o.onStatus("Drawing the assembly drawing…")
+        assembly = await fabricationAssembly(p, pdfFace)
+      } catch (e) {
+        missed = e instanceof Error ? e.message : String(e)
+      } finally {
+        o.onStatus(null)
+      }
+      const blob = await buildFabricationZip(p, { assembly })
       o.signal.throwIfAborted()
       downloadBlob(blob, projectFileName(p, "zip"))
       const warning = outlineWarning(p)
       const analysis = getPcbAnalysis(p)
       const errors = analysis.violations.filter((v) => v.severity === "error" && v.kind !== "unrouted").length
       const unrouted = analysis.ratsnest.length
-      if (warning) return `Exported, but: ${warning}`
-      if (errors || unrouted) return `Exported with ${[errors && plural(errors, "DRC error"), unrouted && plural(unrouted, "unrouted connection")].filter(Boolean).join(" and ")}. Check before ordering.`
-      return "Exported Gerbers, drill file, BOM and pick-and-place."
+      // A drawing left out is said whatever else is.
+      const without = missed ? ` The assembly drawing isn't in it: ${missed}.` : ""
+      if (warning) return `Exported, but: ${warning}${without}`
+      if (errors || unrouted) return `Exported with ${[errors && plural(errors, "DRC error"), unrouted && plural(unrouted, "unrouted connection")].filter(Boolean).join(" and ")}. Check before ordering.${without}`
+      if (missed) return `Exported Gerbers, drill file, BOM and pick-and-place, without the assembly drawing: ${missed}.`
+      return "Exported Gerbers, drill file, BOM, pick-and-place and the assembly drawing."
+    }
+    case "assembly": {
+      const { assemblyPdf } = await import("../export/assemblyPdf")
+      const { bytes, sides } = await assemblyPdf(p, { face: pdfFace, labels: o.assemblyBom ? "bom" : "reference" })
+      o.signal.throwIfAborted()
+      downloadBlob(new Blob([bytes as BlobPart], { type: "application/pdf" }), projectFileName(p, "assembly.pdf"))
+      const which = sides.length === 2 ? "the top and the bottom" : `the ${sides[0] ?? "top"}`
+      return `Exported the assembly drawing of ${which}${o.assemblyBom ? ", parts numbered by BOM line" : ""}.`
     }
     case "bom":
       downloadText(bomCsv(p), projectFileName(p, "bom.csv"), "text/csv")

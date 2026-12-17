@@ -708,6 +708,10 @@ export function writePcbDoc(ctx: PcbContext): PcbDocResult {
           regionCount++
         }
       }
+      // The zone's holes (#428), which an Altium polygon has no place for: polygon pour cutouts on its layer, so a repour leaves them empty too.
+      for (const hole of z.outline ? rings.slice(1) : (z.cutouts ?? []).map((p) => flattenPath({ ...p, closed: true }))) {
+        if (hole.length >= 3) freeRegion({ layer: copperLayerNumber(layer), net: NONE, comp: NONE, outline: hole, holes: [], x: X, y: Y, polygonCutout: true })
+      }
     }
   }
   if (pourZones.length) notes.push("Pours are Altium polygons with their outline, net, layer and priority, filled as Cherry Blossom filled them; repour them in Altium (Tools, Polygon Pours, Repour All) to fill them by its rules.")
@@ -909,6 +913,8 @@ interface RegionSpec {
   /** A keep-out of what these restrictions say. */
   keepout?: number
   cutout?: boolean
+  /** A polygon pour cutout (`KIND` 1): no polygon on its layer pours there. */
+  polygonCutout?: boolean
 }
 
 /**
@@ -925,7 +931,7 @@ function writeRegion(w: Bytes, o: RegionSpec, shapeBased = false) {
       [
         ["V7_LAYER", layerName(o.layer)],
         ["NAME", " "],
-        ["KIND", 0],
+        ["KIND", o.polygonCutout ? 1 : 0],
         ["SUBPOLYINDEX", o.polygon !== undefined ? 0 : -1],
         ["UNIONINDEX", 0],
         ["ARCRESOLUTION", "0.5mil"],

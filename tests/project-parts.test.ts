@@ -1,11 +1,13 @@
 import { describe, expect, it } from "vitest"
 import { describeSource } from "../src/ai/partTools"
 import { createBlock } from "../src/model/blocks"
+import { computeConnectivity } from "../src/model/connectivity"
 import { customPartId, registerProjectParts } from "../src/model/customParts"
 import { schematicPins } from "../src/model/instances"
 import { findPart } from "../src/model/library"
 import { fileModel, modelAssignment, setModel } from "../src/model/models3d"
 import { addComponent, addWire, createProject } from "../src/model/ops"
+import { movePinToPad } from "../src/model/padPins"
 import { needsCheck, partFindings } from "../src/model/partChecks"
 import { partSourceLine } from "../src/model/partSource"
 import { parseProjectFile, serializeProject } from "../src/model/projectFile"
@@ -262,6 +264,30 @@ describe("editing a part", () => {
     const res = editPart(p, ldo.id, edit(ldo, { pins }))
     expect(res.ok).toBe(false)
     expect(!res.ok && res.problems[0]).toMatch(/^With its new symbol, it would join U1\.NC and ENABLE/)
+  })
+
+  it("keeps each pin's wiring and no-connect mark when pins swap pads where they stand, as Fix pinout does (#230)", () => {
+    const ldo = spec(LDO)
+    let p = place(projectWith(ldo), ldo.id)
+    // IN and OUT on nets of their own, NC marked as left open on purpose.
+    const at = (name: string) => schematicPins(p.components[0]).find((w) => w.name === name)!.pos
+    p = { ...p, labels: [{ id: "l1", name: "VIN", ...at("IN"), rot: 0 }, { id: "l2", name: "VOUT", ...at("OUT"), rot: 0 }] }
+    p = { ...p, components: p.components.map((c) => ({ ...c, nc: ["4"], pcb: { ...c.pcb, placed: true } })) }
+    // The pad table: IN onto pad 5 (OUT takes pad 1), then NC onto pad 3 (EN takes pad 4).
+    const pins = movePinToPad(movePinToPad(LDO.pins, "5", "1"), "3", "4")
+    const res = editPart(p, ldo.id, edit(ldo, { pins }))
+    if (!res.ok) throw new Error(res.problems.join("; "))
+    expect(res.moved).toEqual([])
+    const c = res.project.components[0]
+    const conn = computeConnectivity(res.project)
+    const net = (pin: string) => conn.nets.find((n) => n.id === conn.pinNet.get(`${c.id}:${pin}`))?.name
+    expect([net("5"), net("1")]).toEqual(["VIN", "VOUT"])
+    expect(c.nc).toEqual(["3"])
+    // On the board those pads carry other pins now, which the save says.
+    expect(res.repadded).toEqual([{ ref: "U1", pads: ["1", "3", "4", "5"] }])
+    // A pin that moves to where another net's pin stood is still refused: EN put on the right lands on OUT's place.
+    const moved = editPart(p, ldo.id, edit(ldo, { pins: LDO.pins.map((pin) => (pin.name === "EN" ? { ...pin, side: "right" as const } : pin)) }))
+    expect(!moved.ok && moved.problems[0]).toMatch(/would join U1\.EN and VOUT/)
   })
 
   it("comes out as a part the project already has when it is drawn the same, and switches to it", () => {

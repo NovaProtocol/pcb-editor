@@ -18,6 +18,7 @@ import { pinsLeft, switchPart } from "../model/ops"
 import { setModel, modelAssignment } from "../model/models3d"
 import { landForSupplierPart, landPads, supplierDrawnSymbol, supplierLandPads, supplierPins, type LandedPart } from "../model/supplier/build"
 import { supplierModelOn } from "../model/supplier/model"
+import { cleanPartQuery } from "../model/supplier/query"
 import { DRAWN_LAND_ADVICE, footprintNameProblem, footprintOptionProblem } from "../model/supplier/footprintGuard"
 import { describeLand, summarizeLand } from "../model/supplier/land"
 import { comparePins, pinMapText } from "../model/supplier/pinmap"
@@ -402,17 +403,10 @@ function landOf(input: ToolInput, partName: string): { land: FootprintDef; from:
 }
 
 /**
- * A search phrase the parts routes take: letters, digits, spaces and . , + - / # ( ) _, 2 to 64 of
- * them. Anything else is a space rather than a refusal: "10k 1%" and "VCC=3.3V" were refused, and the
- * error named the route's `q`, a field the tool doesn't have.
+ * A search phrase the parts routes take (`cleanPartQuery`, which the routes and their client use too): anything else is a space rather
+ * than a refusal. "10k 1%" and "VCC=3.3V" were refused, and the error named the route's `q`, a field the tool doesn't have.
  */
-export const searchQuery = (raw: unknown) =>
-  String(raw ?? "")
-    .replace(/[^\p{L}\p{N} .,+\-/#()_]/gu, " ")
-    .replace(/\s+/g, " ")
-    .trim()
-    .slice(0, 64)
-    .trim()
+export const searchQuery = (raw: unknown) => cleanPartQuery(raw)
 
 /** Words a part's description or name uses, and the category they put it in; the first that matches wins. */
 const CATEGORY_WORDS: [RegExp, PartCategory][] = [
@@ -547,7 +541,16 @@ async function prepareStored(id: string, drawn: DrawnPinInput[] | null, asked: s
   return { kind: "database", part, asName, ...kicadCheckNote(part, verdict) }
 }
 
-export const createPartTool: ToolSpec<CreatePrepared> = {
+/** What the user can do about a part nobody verified (issue #230): its pins are theirs to set, and their check clears the finding. */
+const USER_FIX = "They can set each pin's pad themselves in Edit part > Pins (Fix pinout on its finding in Rule checks), and I checked this marks it checked once they compared it with the datasheet."
+
+/** Said with a refusal of the copilot's pins: the user's way out, and the copilot's if they insist. */
+const USER_WAY = `If the user is sure of their pinout (their part's own datasheet, a variant the record isn't), tell them they can set each pin's pad in Edit part > Pins, and offer to build it their way: if they ask, call create_part with as_given true and their pins and footprint or land.`
+
+/** The note of a part built with `as_given`: the user's pinout over the supplier's or the database's. */
+const AS_GIVEN_NOTE = "built as the user gave it, over what the supplier or the parts database says"
+
+const createPartSpec: ToolSpec<CreatePrepared> = {
   name: "create_part",
   description: `Make a part the library doesn't have (an IC, sensor, regulator, connector, discrete...), store it in this project and return its part_id for add_component. Use it only when search_parts has nothing suitable.
 
@@ -592,6 +595,11 @@ From memory (no supplier record):
         },
       },
       from_memory: { type: "boolean", description: "Only for a part the supplier has nothing to compare with: make it from your own pins and footprint when the supplier's parts numbered like the name have another pin count (they are other parts) or there are none. Refused if supplier parts that could be it exist. It is marked unverified" },
+      as_given: {
+        type: "boolean",
+        description:
+          "Only when the user, told why their pinout was refused or unverified, asks for it their way (their part's datasheet, a maker's footprint file, a variant like -66 the supplier's record isn't): built from your pins and footprint or land, nothing compared, unverified until they check it. Never on your own",
+      },
       symbol: { type: "string", enum: Object.keys(CUSTOM_SYMBOLS) },
       ref_prefix: { type: "string", description: "Designator prefix, e.g. U, J, Q; defaults by category and symbol" },
       props: {
@@ -610,6 +618,11 @@ From memory (no supplier record):
   },
   async prepare(_project, input, ctx): Promise<CreatePrepared> {
     const databaseId = String(input.database_id ?? "").trim()
+    // The user's own pinout, asked for over what the supplier or the database says (issue #230): built as given, unverified until they check it.
+    if (input.as_given === true) {
+      if (databaseId || normalizeLcsc(input.lcsc)) return { kind: "refused", text: "as_given builds from your pins and footprint (or land) alone: leave lcsc and database_id out." }
+      return { kind: "memory", note: AS_GIVEN_NOTE }
+    }
     if (databaseId && normalizeLcsc(input.lcsc)) return { kind: "refused", text: "Pass lcsc or database_id, not both: they are different records." }
     if (databaseId) return prepareStored(databaseId, drawnPinsOf(input), String(stringProps(input.props)?.mpn || input.name || "").trim(), ctx)
     const lcsc = normalizeLcsc(input.lcsc)
@@ -843,6 +856,7 @@ From memory (no supplier record):
       // asked for four NPTH holes at given points was refused for want of a pin (December 2026).
       const holesOnly = !drawn && !!given?.land.pads.length && given.land.pads.every((p) => p.plated === false)
       if ((!drawn && !holesOnly) || !footprintIn) {
+        if (note === AS_GIVEN_NOTE) return fail(project, `as_given builds ${name} from the user's pins and footprint (or land, pad by pad): pass them all.`)
         return fail(project, `No supplier record to build ${name} from (${note}). Pass pins and footprint (or land, pad by pad) from the datasheet; the part will be marked unverified, so tell the user.`)
       }
       const named = footprintNameProblem(footprintIn)
@@ -930,7 +944,7 @@ From memory (no supplier record):
     const memory = bareHoles
       ? ""
       : source.pins === "memory"
-        ? ` Its pinout and footprint are UNVERIFIED (${source.note ?? "made from memory"}): tell the user to check them against the datasheet.${recheck}`
+        ? ` Its pinout and footprint are UNVERIFIED (${source.note ?? "made from memory"}): tell the user to check them against the datasheet. ${USER_FIX}${recheck}`
         : source.pins === "database" && recheck
           ? " Its comparison with the supplier is pending: call verify_parts when the supplier lookup is back."
           : ""
@@ -987,9 +1001,24 @@ From memory (no supplier record):
   },
 }
 
+/**
+ * create_part, whose refusals of the copilot's pinout ("Can't make X as given") say what the user can do about it: set each
+ * pin's pad in the part editor, or have it built their way (issue #230: a user whose variant the supplier's record wasn't
+ * was refused, and never found the part editor's Pins tab).
+ */
+export const createPartTool: ToolSpec<CreatePrepared> = {
+  ...createPartSpec,
+  run(project, input, prepared, ctx) {
+    const out = createPartSpec.run(project, input, prepared, ctx)
+    return out.isError && /^Error: Can't make .+ as given\./.test(out.result) ? { ...out, result: `${out.result} ${USER_WAY}` } : out
+  },
+}
+
 /** How a part was made, in a phrase: "from LCSC C1852149, 2 supplier drawings agree". */
 export function describeSource(spec: Pick<CustomPartSpec, "source">): string {
   const s = spec.source
+  // Checked by the user against its datasheet (issue #230): their word for the part, whatever it was built from.
+  if (s?.verified) return `${describeSource({ source: { ...s, verified: undefined } })}; the user checked it against its datasheet${s.verified.by ? ` (${s.verified.by})` : ""} and stands by it`
   // Changed by hand in the part editor: the user's word for the part, whatever it was built from.
   const edited = [s?.pins === "user" && "pins", s?.land === "user" && "land"].filter(Boolean)
   if (s && edited.length) {

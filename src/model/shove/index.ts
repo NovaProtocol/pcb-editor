@@ -18,7 +18,7 @@ import { routeSolid, routeViaSolid, ShoveState, ShoveWorld, type Solid } from ".
 
 export { ShoveState, ShoveWorld, type ShoveInput, type Solid } from "./world"
 
-export { nextRouteMode, ROUTE_MODE_HINT, ROUTE_MODE_LABEL, ROUTE_MODES, type RouteMode } from "./modes"
+export { ROUTE_MODE_HINT, ROUTE_MODE_LABEL, ROUTE_MODES, type RouteMode } from "./modes"
 
 /** The world of a board on its own (its analysis made here): for tests and the server. The editor builds it from the analysis it has. */
 export function shoveWorldOf(project: Project): ShoveWorld {
@@ -101,7 +101,7 @@ function clearOfBoard(state: ShoveState, spec: RouteSpec, path: readonly Vec2[])
  * is tried first, and the search goes on from there: what can be pushed is not always shorter the shorter the piece (halving from scratch made
  * the piece jump between two lengths), and each try is a whole push.
  */
-function longestStart(path: readonly Vec2[], ok: (p: Vec2[]) => boolean, prefer?: number): Vec2[] {
+export function longestStart(path: readonly Vec2[], ok: (p: Vec2[]) => boolean, prefer?: number): Vec2[] {
   const total = pathLength(path)
   let lo = 0
   let hi = total

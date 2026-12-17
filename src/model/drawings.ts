@@ -202,8 +202,9 @@ export function moveDrawing(d: SchematicDrawing, by: Vec2): SchematicDrawing {
   return { ...d, ...shiftPoint(d, by, digits) }
 }
 
-/** A quarter turn anticlockwise about the drawing's own middle, kept on the grid. */
-export function rotateDrawing(d: SchematicDrawing): SchematicDrawing {
+/** A quarter turn anticlockwise about the drawing's own middle, kept on the grid; `quarter` -90 (Shift+R) is three of them, clockwise. */
+export function rotateDrawing(d: SchematicDrawing, quarter: 90 | -90 = 90): SchematicDrawing {
+  if (quarter === -90) return rotateDrawing(rotateDrawing(rotateDrawing(d)))
   if (d.type === "text") return clean({ ...d, rot: d.rot === 90 ? 0 : 90 })
   // What KiCad draws turns where it is for the shapes that have points; a text box turns its text, and a picture, a circle, a dot and a table stay.
   if (d.type === "textbox") return { ...d, rot: d.rot === 90 || d.rot === 270 ? 0 : 90 }

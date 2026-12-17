@@ -53,6 +53,17 @@ describe("turning", () => {
     expect(res.project.components.find((c) => c.id === r1)!.sch.rot).toBe(90)
   })
 
+  it("turns the other way with Shift+R, and back undoes forward", () => {
+    const { p, r1 } = sheet()
+    const back = rotateSelection(p, { components: [r1], labels: [] }, {}, true)
+    expect(back.ok).toBe(true)
+    if (!back.ok) return
+    expect(back.project.components.find((c) => c.id === r1)!.sch.rot).toBe(270)
+    expect(netlistDiff(netlist(p), netlist(back.project))).toEqual([])
+    const forward = rotateSelection(back.project, { components: [r1], labels: [] })
+    expect(forward.ok && forward.project.components.find((c) => c.id === r1)!.sch.rot).toBe(0)
+  })
+
   /** R1 with a wire of net B ending exactly where its pin 2 goes in a quarter turn: (0.3, 0) to (0, 0.3). */
   function blocked() {
     const { p, r1 } = sheet()

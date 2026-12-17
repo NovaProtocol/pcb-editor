@@ -534,8 +534,37 @@ describe("Sakura draws the same board from scratch", () => {
     expect(err({ add_cutouts: "O15 15 1" })).toMatch(/wholly inside the board/)
     expect(err({ add_cutouts: "M0 0 L1 0" })).toMatch(/closed shape/)
     expect(err({ remove_cutouts: [9] })).toMatch(/counts from 0 to 1/)
-    expect(err({ width: 60, height: 40 })).toMatch(/has an outline of its own/)
+    expect(err({ corner_radius: 2 })).toMatch(/no rectangle corners for corner_radius: round its corners with arcs in outline .* width and height alone scale the outline/)
+    expect(err({ mounting_holes: "m3" })).toMatch(/no rectangle corners for mounting_holes/)
+    expect(runTool(made(), "set_board", { mounting_holes: "none" }).isError).toBe(false)
+    expect(err({ width: 4 })).toMatch(/between 5 and 500 mm/)
+    expect(err({ height: 400 })).toMatch(/would be 733\.33x400 mm/)
     expect(err({ remove_cutouts: [0] }, start())).toMatch(/no cutouts/)
+  })
+
+  it("scales its own outline and cutouts to a new size rather than refusing it (#298)", () => {
+    const p = made()
+    expect([p.board.width, p.board.height]).toEqual([55, 30])
+    const kindsOf = (q: Project) => q.board.outline!.paths.flatMap((path) => path.segs.map((s) => s.kind))
+    // One side keeps its proportions: everything doubles, arcs stay arcs.
+    const twice = runTool(p, "set_board", { width: 110 })
+    expect(twice.isError).toBe(false)
+    expect(twice.result).toMatch(/outline scaled to 110x60 mm \(x2, about its centre, its 2 cutouts with it; parts and copper stay where they are\)/)
+    expect([twice.project.board.width, twice.project.board.height, twice.project.board.x, twice.project.board.y]).toEqual([110, 60, p.board.x, p.board.y])
+    expect(kindsOf(twice.project)).toEqual(kindsOf(p))
+    expect(boardAreaMm2(twice.project.board)).toBeCloseTo(4 * boardAreaMm2(p.board), 1)
+    // Stretched one way only, its arcs become the curves they stretch into, and its area grows by as much.
+    const wide = runTool(p, "set_board", { width: 66, height: 30 })
+    expect(wide.isError).toBe(false)
+    expect(wide.result).toMatch(/outline scaled to 66x30 mm \(x1\.2 across, x1 up, .*arcs? stretched into curves/)
+    expect([wide.project.board.width, wide.project.board.height]).toEqual([66, 30])
+    expect(kindsOf(wide.project)).toContain("bezier")
+    expect(boardAreaMm2(wide.project.board) / boardAreaMm2(p.board)).toBeCloseTo(1.2, 3)
+    expect(kinds(populated(wide.project), "outline")).toEqual([])
+    expect(parseProjectFile(serializeProject(wide.project), { id: "x" }).board).toEqual(wide.project.board)
+    // Given with a new outline, the size scales that one.
+    const drawnAt = runTool(start(), "set_board", { outline: "M0 0 L20 0 L20 10 L0 10 Z", height: 20 })
+    expect([drawnAt.project.board.width, drawnAt.project.board.height]).toEqual([40, 20])
   })
 
   it("then everything the drawing was checked for holds: checks, files, solid", () => {

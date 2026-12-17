@@ -38,6 +38,8 @@ export const PROJECT_SHAPE: DocumentShape = {
     properties: "key",
     // X21: KiCad's net chains, each named. (`points` and `fonts` have no ids: each is one value, the later edit wins.)
     netChains: "name",
+    // #436: differential pairs set by hand, by their positive net (a net is in one at most).
+    diffPairs: "p",
     // A list inside an object: the schematic variants (`variants.active` is a value beside it).
     "variants.list": "name",
   },

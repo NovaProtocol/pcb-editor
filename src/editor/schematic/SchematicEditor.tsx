@@ -54,6 +54,9 @@ import { commitHere, dragHere, dropHere, shownPath, shownProject } from "../../s
 import { projectApi, useProjectStore } from "../../store/projectStore"
 import { PART_MIME, readPreset, selectionIds, uiApi, useUi, type LabelChoice, type SchTool } from "../../store/uiStore"
 import { PeerCursors, PeerSelections } from "../PeerLayer"
+import { PcbContextMenu, type MenuEntry } from "../pcb/PcbContextMenu"
+import { partEditorEntry } from "../../panels/partMenu"
+import { PanelRight, Pencil } from "lucide-react"
 import { useSch } from "../theme"
 import { hasTextSelection, toScreen, Viewport, WorldText, type ViewTransform, type ViewportHandle, type ViewportPointerEvent } from "../viewport"
 import { isTyping } from "../../ui/keys"
@@ -893,6 +896,28 @@ export function SchematicEditor() {
     }
   }
 
+  // A right click on a part: what can be done with it (issue #230: its project part's pins, from where the user is looking).
+  const [menu, setMenu] = useState<{ at: Vec2; entries: MenuEntry[] } | null>(null)
+  const closeMenu = useCallback(() => setMenu(null), [])
+  const onContextMenu = (e: ViewportPointerEvent) => {
+    if (modeRef.current.kind !== "idle") return
+    const { tol, pinTol } = tolerances()
+    const h = hitTest(project, e.world, tol, pinTol * 0.5)
+    const id = h?.type === "component" || h?.type === "field" ? h.id : h?.type === "pin" ? h.pin.componentId : null
+    const c = id ? project.components.find((x) => x.id === id) : undefined
+    if (!c) return
+    uiApi().select([`c:${c.id}`])
+    const row = (label: string, run: () => void): MenuEntry => ({ kind: "item", label, icon: <Pencil size={13} />, run })
+    setMenu({
+      at: e.screen,
+      entries: [
+        { kind: "header", label: c.ref },
+        { kind: "item", label: "Inspect", icon: <PanelRight size={13} />, run: () => uiApi().openPanel("inspect") },
+        ...partEditorEntry(whole, c.partId, row, projectApi().role === "viewer"),
+      ],
+    })
+  }
+
   const onDrop = (world: Vec2, data: DataTransfer) => {
     const partId = data.getData(PART_MIME)
     if (!partId || !findPart(partId)) return
@@ -1016,27 +1041,27 @@ export function SchematicEditor() {
       }
       if (mod) return
 
-      // While placing, Shift is "place several" and R still turns the part.
-      if (key === "r" && e.shiftKey && !uiApi().placing) {
-        if (projectApi().role !== "viewer") uiApi().setSchTool("rect")
-        return
-      }
+      // R turns what is placed or selected, Shift+R the other way; with nothing to turn, Shift+R is the rectangle.
       if (key === "r") {
+        const back = e.shiftKey
         if (uiApi().placing) {
-          uiApi().rotatePlacing()
+          uiApi().rotatePlacing(back)
           return
         }
         const comps = selectionIds(sel, "c")
         const labels = selectionIds(sel, "l")
         const drawn = selectionIds(sel, "d")
-        if (!comps.length && !labels.length && !drawn.length) return
+        if (!comps.length && !labels.length && !drawn.length) {
+          if (back && projectApi().role !== "viewer") uiApi().setSchTool("rect")
+          return
+        }
         // Turning moves pins, not connections: labels and wires follow them, or the turn is
         // refused with the reason on the canvas and nothing changes. Drawings just turn.
         uiApi().clearNotice()
         const base = shownProject()
-        const res = comps.length || labels.length ? rotateSelection(base, { components: comps, labels }, { conn: getConnectivity }) : { ok: true as const, project: base }
+        const res = comps.length || labels.length ? rotateSelection(base, { components: comps, labels }, { conn: getConnectivity }, back) : { ok: true as const, project: base }
         if (res.ok) {
-          commitHere(() => updateDrawings(res.project, drawn, rotateDrawing))
+          commitHere(() => updateDrawings(res.project, drawn, (d) => rotateDrawing(d, back ? -90 : 90)))
           if ("note" in res && res.note) uiApi().showNotice(res.note)
         } else uiApi().showNotice(res.message)
         return
@@ -1148,6 +1173,7 @@ export function SchematicEditor() {
         onPointerMove={onPointerMove}
         onPointerUp={onPointerUp}
         onDoubleClick={onDoubleClick}
+        onContextMenu={onContextMenu}
         onLeave={() => {
           setHover(null)
           setHoverHandle(null)
@@ -1183,6 +1209,7 @@ export function SchematicEditor() {
               />
             )}
             <PeerCursors view="schematic" project={project} t={t} />
+            {menu && <PcbContextMenu at={menu.at} entries={menu.entries} onClose={closeMenu} />}
           </>
         )}
       >
@@ -1636,7 +1663,7 @@ function SchematicHint({ mode, tool, placing, editing, labelKind }: { mode: Mode
   let items: [string, string][] | null = null
   if (editing?.kind === "text") items = [["Enter", "done"], ["Shift+Enter", "new line"], ["Esc", "cancel"]]
   else if (editing) items = [["Enter", "rename"], ["Esc", "cancel"]]
-  else if (placing) items = [["Click", "place"], ["R", "rotate"], ["X / Y", "mirror"], ["Shift", "place several"], ["Esc", "cancel"]]
+  else if (placing) items = [["Click", "place"], ["R / ⇧R", "rotate"], ["X / Y", "mirror"], ["Shift", "place several"], ["Esc", "cancel"]]
   else if (mode.kind === "wire") items = [["Click", "add a corner"], ["Pin", "finish"], ["/", "flip bend"], ["Backspace", "undo corner"], ["Esc", "done"]]
   else if (mode.kind === "entry") items = [["Drag", "along the edges and round the corners"], ["Esc", "cancel"]]
   else if (mode.kind === "line") items = [["Click", "add a corner"], ["Shift", "45°"], ["First corner", "close"], ["Double-click", "finish"], ["Backspace", "undo corner"]]
@@ -1655,16 +1682,17 @@ function SchematicHint({ mode, tool, placing, editing, labelKind }: { mode: Mode
   return <CanvasHint items={items} />
 }
 
-export function CanvasHint({ items, dark = false }: { items: [string, string][]; dark?: boolean }) {
+/** The hint line at the canvas's foot. `wrap`: a sentence (what a tool did, which may run long) wraps within a narrow box, clear of the readouts in the corners. */
+export function CanvasHint({ items, dark = false, wrap = false }: { items: [string, string][]; dark?: boolean; wrap?: boolean }) {
   return (
     <div
-      className={`pointer-events-none absolute bottom-3 ${AT_MIDDLE} flex -translate-x-1/2 items-center gap-3 rounded-[8px] px-3 py-1.5 text-[12px] shadow-float ${
+      className={`pointer-events-none absolute bottom-3 ${AT_MIDDLE} flex -translate-x-1/2 items-center gap-3 rounded-[8px] px-3 py-1.5 text-[12px] shadow-float ${wrap ? "w-max max-w-[400px]" : ""} ${
         dark ? "bg-[#2c2140] text-silk" : "bg-surface text-ink-2"
       }`}
     >
       {items.map(([k, label]) => (
-        <span key={k + label} className="flex items-center gap-1.5 whitespace-nowrap">
-          <kbd className={`mono rounded-[4px] px-1.5 text-[11px] ${dark ? "bg-white/10 text-silk" : "bg-chrome text-ink"}`}>{k}</kbd>
+        <span key={k + label} className={`flex gap-1.5 ${wrap ? "items-baseline" : "items-center whitespace-nowrap"}`}>
+          <kbd className={`mono shrink-0 rounded-[4px] px-1.5 text-[11px] ${dark ? "bg-white/10 text-silk" : "bg-chrome text-ink"}`}>{k}</kbd>
           {label}
         </span>
       ))}

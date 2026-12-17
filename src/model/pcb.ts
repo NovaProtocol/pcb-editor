@@ -35,6 +35,8 @@ import { isClosedShape, pointInRings, segEnd, shapeCopper, shapeInkBox, shapePol
 import { layerText, worldTexts } from "./texts"
 import type { BoardDef, BoardShape, ComponentInstance, CopperLayer, Project, Vec2, Via } from "./types"
 import { lengthFindings } from "./netLengths"
+import { pairFindings, pairGapClearance } from "./pairChecks"
+import { hasLengthTargets, lengthTargetFindings } from "./lengthTargets"
 import { silkOverCopper } from "./silkCheck"
 import { courtyardAllowance } from "./courtyardRules"
 import { holeCuts, padInBoardFrame } from "./machining"
@@ -150,6 +152,7 @@ export interface DrcViolation {
     | "mask-bridge"
     | "floating-copper"
     | "tuning"
+    | "length"
     | "decoupling"
     | "keepout"
     | "placement-area"
@@ -157,6 +160,8 @@ export interface DrcViolation {
     | "pour-split"
     | "dangling-via"
     | "dangling-track"
+    | "diff-pair-gap"
+    | "diff-pair-uncoupled"
   message: string
   at: Vec2
   /**
@@ -1369,6 +1374,8 @@ export function analyzePcb(
   const clearance = Math.max(classes.worst, padOverride)
   const netNames = new Map(sch.nets.map((n) => [n.id, n.name]))
   const nameOfNet = (id: string | null | undefined) => (id && id !== "short" ? (netNames.get(id) ?? null) : null)
+  // #436: a differential pair's two nets keep its gap from each other where the class's gap is under their clearance (a board drawn here: KiCad's DRC holds them to the clearance).
+  const pairGap = kicad ? null : pairGapClearance(project.rules, sch.nets, project.diffPairs, project.rules.minClearance ?? 0)
   const reported = new Set<string>()
   const padPart = (it: CopperItem) => (it.kind === "pad" ? it.pad.componentId : null)
   const refOfPart = new Map(project.components.map((c) => [c.id, c.ref]))
@@ -1461,6 +1468,8 @@ export function analyzePcb(
     }
     // A clearance rule for a pad's part, or for the two nets, replaces the classes' (`ClassIndex.pair`); a board with neither is the rules' one.
     let need = hasNetClasses(project.rules) || classes.ruledAny ? classes.pair(nameOfNet(ni), nameOfNet(nj), padPart(x), padPart(y)) : classes.worst
+    const gap = pairGap?.(nameOfNet(ni), nameOfNet(nj))
+    if (gap !== undefined) need = Math.min(need, gap)
     // A pad's own clearance raises the classes' and never lowers it: `DRC_ENGINE::EvalRules` max's each item's local clearance with the class value
     // (drc_engine.cpp 9.0 :1451-1540, 10.0 :1982-2063) and then holds the result to the board's minimum, which `classes.worst` and `pair` already do.
     const ox = x.kind === "pad" ? x.pad.clearance : undefined
@@ -1618,6 +1627,14 @@ export function analyzePcb(
     for (const f of lengthFindings(project, sch, traceNet, viaNet)) {
       push({ severity: "warning", kind: "tuning", message: `Net ${f.net} is ${f.total.toFixed(3)} mm (${f.detail}); its tuning pattern wants ${f.min.toFixed(3)} to ${f.max.toFixed(3)} mm`, at: f.at })
     }
+  }
+
+  // #436: a differential pair's gap where it runs coupled, and the length it runs apart past its class's limit (`pairChecks.ts`). The gap is the editor's own check.
+  if (project.traces.length) for (const f of pairFindings(project, sch.nets, traceNet, { gap: !kicad })) push({ severity: f.kind === "diff-pair-gap" ? "warning" : "error", kind: f.kind, message: f.message, at: f.at, items: f.items })
+  // #433: the length targets of the net classes (shortest, longest, and how close the class's nets match), KiCad's length and skew constraints.
+  if (hasLengthTargets(project.rules)) {
+    const open = new Set([...ratsnest.map((r) => r.netId), ...unfilled])
+    for (const f of lengthTargetFindings(project, sch, traceNet, viaNet, open)) push({ severity: "error", kind: "length", message: f.message, at: f.at, items: f.items })
   }
 
   // A pour cut in pieces that only traces join (`splitPours`): the editor's own finding, which KiCad has no rule for.

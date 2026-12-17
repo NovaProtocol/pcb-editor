@@ -439,6 +439,79 @@ export function translateOutlinePath(project: Project, pathIndex: number, dx: nu
   return withPaths(project, paths.map((q, i) => (i === pathIndex ? { ...p, segs } : q)), keepsSeed(project, pathIndex))
 }
 
+/**
+ * Béziers along the stretched image of a unit-circle arc from angle `a0` through `sweep` (signed, radians): `map` takes a point of the
+ * unit circle to the board. At most a quarter turn each, so each is within 0.03 % of the radius; its ends are `from` and `to` exactly.
+ */
+function stretchedArc(a0: number, sweep: number, map: (u: Vec2) => Vec2, from: Vec2, to: Vec2): PathSeg[] {
+  const n = Math.max(1, Math.ceil(Math.abs(sweep) / (Math.PI / 2) - 1e-9))
+  const d = sweep / n
+  const k = (4 / 3) * Math.tan(d / 4)
+  const out: PathSeg[] = []
+  for (let i = 0; i < n; i++) {
+    const a = a0 + d * i
+    const u0 = { x: Math.cos(a), y: Math.sin(a) }
+    const u1 = { x: Math.cos(a + d), y: Math.sin(a + d) }
+    out.push({
+      kind: "bezier",
+      p0: i === 0 ? from : map(u0),
+      c1: map({ x: u0.x - k * u0.y, y: u0.y + k * u0.x }),
+      c2: map({ x: u1.x + k * u1.y, y: u1.y - k * u1.x }),
+      p1: i === n - 1 ? to : map(u1),
+    })
+  }
+  return out
+}
+
+/**
+ * The board's own outline scaled about its centre to `width` by `height` mm, cutouts with it: set_board's size on a board of its own
+ * shape (#298), which it once refused. One side given keeps the outline's proportions. Lines and curves scale exactly, and arcs and
+ * ellipses too when the scale is the same both ways; stretched more one way than the other, an arc or a turned ellipse is no longer
+ * one, and becomes the Béziers of its stretched curve. Null when the board has no outline of its own.
+ */
+export function scaleOutline(project: Project, size: { width?: number; height?: number }): { project: Project; sx: number; sy: number; curved: number } | null {
+  const b = project.board
+  const paths = b.outline?.paths
+  if (!paths?.length || (size.width === undefined && size.height === undefined)) return null
+  const sx = size.width !== undefined ? size.width / b.width : size.height! / b.height
+  const sy = size.height !== undefined ? size.height / b.height : sx
+  const uniform = Math.abs(sx - sy) < 1e-12
+  const at = (q: Vec2): Vec2 => ({ x: round(b.x + (q.x - b.x) * sx, 6), y: round(b.y + (q.y - b.y) * sy, 6) })
+  const raw = (q: Vec2): Vec2 => ({ x: b.x + (q.x - b.x) * sx, y: b.y + (q.y - b.y) * sy })
+  let curved = 0
+  const scaleSeg = (s: PathSeg): PathSeg[] => {
+    switch (s.kind) {
+      case "line":
+        return [{ kind: "line", a: at(s.a), b: at(s.b) }]
+      case "bezier":
+        return [{ kind: "bezier", p0: at(s.p0), c1: at(s.c1), c2: at(s.c2), p1: at(s.p1) }]
+      case "arc": {
+        const circle = uniform ? null : arcCircle(s.start, s.mid, s.end)
+        if (!circle) return [{ kind: "arc", start: at(s.start), mid: at(s.mid), end: at(s.end) }]
+        curved++
+        const { c, r } = circle
+        return stretchedArc(circle.a0, circle.sweep, (u) => raw({ x: c.x + r * u.x, y: c.y + r * u.y }), at(s.start), at(s.end))
+      }
+      case "ellipse": {
+        // Turned a whole number of quarter turns, an ellipse stretched along its axes is still one; a quarter turn swaps them.
+        const quarters = Math.round(s.rot / (Math.PI / 2))
+        const square = Math.abs(s.rot - (quarters * Math.PI) / 2) < 1e-9
+        if (uniform || square) {
+          const swap = !uniform && quarters % 2 !== 0
+          return [{ ...s, c: at(s.c), rx: round(s.rx * (swap ? sy : sx), 6), ry: round(s.ry * (swap ? sx : sy), 6) }]
+        }
+        curved++
+        const [cos, sin] = [Math.cos(s.rot), Math.sin(s.rot)]
+        const on = (t: number) => ({ x: s.c.x + s.rx * Math.cos(t) * cos - s.ry * Math.sin(t) * sin, y: s.c.y + s.rx * Math.cos(t) * sin + s.ry * Math.sin(t) * cos })
+        const map = (u: Vec2) => raw({ x: s.c.x + s.rx * u.x * cos - s.ry * u.y * sin, y: s.c.y + s.rx * u.x * sin + s.ry * u.y * cos })
+        return stretchedArc(s.t0, s.t1 - s.t0, map, at(on(s.t0)), at(on(s.t1)))
+      }
+    }
+  }
+  const scaled = paths.map((p) => ({ ...p, segs: p.segs.flatMap(scaleSeg) }))
+  return { project: withPaths(project, scaled, !!b.outline?.seed), sx, sy, curved }
+}
+
 /** The selection id of a piece of the outline: `o:<path>:<piece>`. */
 export const outlineSelectionId = (path: number, seg: number) => `o:${path}:${seg}`
 

@@ -134,6 +134,26 @@ export function padPaths(pads: { opacity: number; pad: WorldPad; id: string; col
 }
 
 /**
+ * The ratsnest as few paths: one for each colour, a net's own (`colorOf`, #434) or the plain one, and the lit net's (`lit`) white and wider over
+ * the rest. A line of its own for each connection was an element each, and a big board has thousands.
+ */
+export function ratsnestPaths(lines: readonly { a: Vec2; b: Vec2; netId: string }[], px: number, colorOf: (netId: string) => string | null, lit: string | null): ReactNode[] {
+  const plain: PathPiece[] = []
+  const over: PathPiece[] = []
+  const dash = `${5 * px} ${3 * px}`
+  for (const rl of lines) {
+    const on = lit !== null && rl.netId === lit
+    const color = on ? PCB.select : (colorOf(rl.netId) ?? PCB.ratsnest)
+    ;(on ? over : plain).push({
+      style: `rats|${color}|${on}`,
+      props: { fill: "none", stroke: color, strokeWidth: (on ? 1.6 : 1) * px, strokeDasharray: dash },
+      d: `M${n(rl.a.x)},${n(rl.a.y)}L${n(rl.b.x)},${n(rl.b.y)}`,
+    })
+  }
+  return mergedPaths([...plain, ...over])
+}
+
+/**
  * Vias as few paths, as the board drew each: its ring (a via that does not run the whole stack in the colour `ringColor` gives it, with a dashed
  * edge), its drill, and a micro via's inner ring. A stitching via (`stitching`) is drawn the other way round: a dark ring with a thin light edge and
  * a light drill.

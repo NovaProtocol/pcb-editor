@@ -121,7 +121,7 @@ repository's latest release.
   `MAC_CERTIFICATE_PASSWORD`, `APPLE_API_KEY`, `APPLE_API_KEY_ID` and
   `APPLE_API_ISSUER` secrets set, the Desktop workflow signs the Mac app with
   the Developer ID, notarizes it, and ships the zip it updates from
-  (`electron-builder.js`).
+  (`electron-builder.config.js`).
 
 ## Usage data
 

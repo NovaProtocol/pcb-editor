@@ -73,7 +73,7 @@ cd desktop        # install the root first: it builds from ../src using the root
 npm start         # production build + launch (npm run dev for a development build)
 npm run check     # tsc + vitest (desktop/tests) + build
 npm run test:e2e  # Playwright's Electron driver
-npm run dist      # installers into desktop/release/ (electron-builder.js)
+npm run dist      # installers into desktop/release/ (electron-builder.config.js)
 ```
 
 - Desktop code goes in `desktop/` only, never in `src/` or `tests/`. It is the editor's host, as the hosted app is.
@@ -103,7 +103,7 @@ npm run dist      # installers into desktop/release/ (electron-builder.js)
   - The chat file's header says who the chat was last carried on with (`ChatConversation.agent`), and opening the chat picks them again.
 - Updates (`main/updater.ts`, electron-updater): installed builds only, off under `CHERRYBLOSSOM_DISABLE_UPDATES`.
   - They read the feeds electron-builder writes beside the installers (`latest*.yml`) from the latest GitHub release. Keep `artifactName` without a version (the README links `releases/latest/download/<name>`), and upload the feeds after the files they name (`desktop.yml` checks they match).
-  - Windows and the Linux AppImage install on quit. On macOS, Squirrel.Mac only accepts a new version signed with the running one's certificate. A Mac build signed with a certificate (the Developer ID, from the workflow's `MAC_CERTIFICATE` and notarization secrets, `electron-builder.js`) ships a `zip` and updates in place. Without the secrets it is signed ad hoc, ships no zip, and is offered the DMG.
+  - Windows and the Linux AppImage install on quit. On macOS, Squirrel.Mac only accepts a new version signed with the running one's certificate. A Mac build signed with a certificate (the Developer ID, from the workflow's `MAC_CERTIFICATE` and notarization secrets, `electron-builder.config.js`) ships a `zip` and updates in place. Without the secrets it is signed ad hoc, ships no zip, and is offered the DMG.
   - The pages show it in the Settings menu (the editor's `updates` prop, `AppUpdates`): Check for updates there looks with no dialog, the row shows checking, the download's percent, up to date or failed, and a downloaded update gets Restart to update in the menu and as a pill beside the gear. The app menu's item keeps its dialogs.
   - Never restart without the user's say. A restart quits as the user would, so each page saves first.
 - The account's projects (`renderer/cloud/`, `renderer/main.tsx`):

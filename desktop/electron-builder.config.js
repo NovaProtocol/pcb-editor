@@ -1,4 +1,6 @@
 // How the app is packaged: `npm run dist` here, and the Desktop workflow on each release.
+// Never `electron-builder.js`: on Windows, cmd.exe looks in the current folder first and runs a `.js` there with
+// Windows Script Host, so the `electron-builder` command in `npm run dist` would run this file instead and build nothing.
 
 /**
  * A Developer ID to sign the Mac app with: the workflow's (`CSC_LINK`, the certificate, with `CSC_KEY_PASSWORD`), or one

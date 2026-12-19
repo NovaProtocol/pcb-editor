@@ -13,7 +13,7 @@ import type { AppUpdateStatus } from "../../src/store/appUpdates"
 //   one's designated requirement, and an ad hoc signature's requirement is its own hash, which no
 //   new version meets. So a Mac signed ad hoc is told a new version is out and given the DMG. A
 //   build signed with a certificate (a Developer ID, as the Desktop workflow signs with once it has
-//   one: `electron-builder.js`) updates in place, from the release's `zip`, as Windows does.
+//   one: `electron-builder.config.js`) updates in place, from the release's `zip`, as Windows does.
 //
 // Where it stands shows in the pages' Settings menu (`status`, the editor's `AppUpdates`): Check
 // for updates there looks without a dialog, and once an update is downloaded, Restart to update

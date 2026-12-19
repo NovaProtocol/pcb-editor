@@ -87,7 +87,7 @@ jobs:
         working-directory: desktop
 
       # macOS: with a Developer ID in the repository's secrets, the app is signed with it, notarized, and ships the
-      # zip Squirrel.Mac installs in place (`desktop/electron-builder.js`); without one, it is signed ad hoc and offered
+      # zip Squirrel.Mac installs in place (`desktop/electron-builder.config.js`); without one, it is signed ad hoc and offered
       # the DMG to update. Never on the other systems: electron-builder would take an Apple certificate for Windows'.
       #   MAC_CERTIFICATE           the "Developer ID Application" certificate and its key, a .p12, base64
       #   MAC_CERTIFICATE_PASSWORD  the .p12's password
@@ -119,9 +119,13 @@ jobs:
           echo "CSC_LINK=$RUNNER_TEMP/developer-id.p12" >> "$GITHUB_ENV"
           echo "APPLE_API_KEY=$RUNNER_TEMP/apple-api-key.p8" >> "$GITHUB_ENV"
 
+      # Bash on every system, so a build that dies fails the step (PowerShell let one on Windows pass).
       - run: npm run dist
         working-directory: desktop
+        shell: bash
         env:
+          # The renderer's build needs about 3.5 GB; Node's default heap on the 7 GB macOS runner is about 2 GB.
+          NODE_OPTIONS: --max-old-space-size=6144
           # The analytics project's public key: only these builds send usage data (`desktop/main/telemetry.ts`).
           CHERRYBLOSSOM_POSTHOG_TOKEN: ${{ vars.POSTHOG_PROJECT_TOKEN }}
           # Read only with the Developer ID above (CSC_LINK), so empty elsewhere.

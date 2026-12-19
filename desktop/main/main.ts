@@ -30,7 +30,7 @@ const SCHEME = "app"
 const ORIGIN = `${SCHEME}://cherryblossom`
 /** Links that open a project in the app: `cherryblossom://p/<id>`, given to assistants and the user. */
 const LINK_SCHEME = "cherryblossom"
-/** `appId` in electron-builder.js: on Windows, the id the installer gives the Start menu shortcut, which notifications need. */
+/** `appId` in electron-builder.config.js: on Windows, the id the installer gives the Start menu shortcut, which notifications need. */
 const APP_ID = "com.trycherryblossom.desktop"
 const DEFAULT_MCP_PORT = 47821
 const RENDERER = path.join(__dirname, "renderer")

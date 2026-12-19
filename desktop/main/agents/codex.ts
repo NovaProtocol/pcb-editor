@@ -1,17 +1,16 @@
-import type { AgentInfo, AgentModel } from "../../../src/ai/agents"
+import type { AgentAccess, AgentAnswer, AgentAsk, AgentInfo, AgentModel } from "../../../src/ai/agents"
 import { BRIDGE_SERVER } from "./bridge"
-import { RpcError, rpcPeer, within, type RpcPeer } from "./jsonRpc"
+import { RpcError, rpcPeer, within, type Id, type RpcPeer } from "./jsonRpc"
 import { ask, endCommand, startCommand } from "./process"
-import { firstLine, lastLines, missing, namedEfforts, type AgentDriver, type AgentRun } from "./types"
+import { firstLine, lastLines, missing, namedEfforts, oneLine, said, type AgentDriver, type AgentRun } from "./types"
 
 // Codex, the user's own `codex`, on their ChatGPT plan or API key, through its app server
 // (`codex app-server`, JSON-RPC over stdio, what OpenAI's own apps and T3 Code drive). One server
-// a request, carrying the chat's thread on with `thread/resume`. The thread gets Sakura's tools as
-// an MCP server whose calls need no approval, Codex's web search, and nothing else: no shell, no
-// file edits, no apps, plugins, hooks or the user's own MCP servers, which are made for coding.
-
-/** Codex's own features a design chat doesn't use: its tools that reach the computer, and what loads the user's coding setup. */
-const OFF = ["shell_tool", "apps", "plugins", "hooks", "browser_use", "in_app_browser", "computer_use", "image_generation", "multi_agent", "multi_agent_v2", "memories"]
+// a request, carrying the chat's thread on with `thread/resume`. The thread runs as the user set
+// Codex up (their MCP servers, skills and plugins), with Sakura's tools added as an MCP server
+// whose calls need no approval, and Codex's web search on, for datasheets. The access the user
+// picked is one of Codex's own presets of sandbox and approval policy (`ACCESS`). What Codex asks
+// approval for, the app asks the user in the panel.
 
 const CLIENT = { name: "cherry_blossom", title: "Cherry Blossom" }
 const START_MS = 30_000
@@ -96,15 +95,22 @@ export function codexModel(m: Model): AgentModel {
   }
 }
 
-/** The thread's settings, the same on a new thread and one carried on. */
-function threadSettings(run: AgentRun, others: string[]) {
+/**
+ * Each access as Codex's own presets set it (Read Only, Full Access): asking first, its commands
+ * sandboxed read-only; and with neither sandbox nor approvals. Every thread is given one, as one
+ * carried on keeps its last otherwise.
+ */
+export const ACCESS: Record<AgentAccess, { sandbox: string; approvalPolicy: string }> = {
+  ask: { sandbox: "read-only", approvalPolicy: "on-request" },
+  full: { sandbox: "danger-full-access", approvalPolicy: "never" },
+}
+
+/** The thread's settings, the same on a new thread and one carried on: the user's own, with Sakura's tools and the web added, and the access picked. */
+export function threadSettings(run: AgentRun) {
   const config: Record<string, unknown> = { [`mcp_servers.${BRIDGE_SERVER}`]: { url: run.mcpUrl, default_tools_approval_mode: "approve", tool_timeout_sec: 3_900, startup_timeout_sec: 30 }, web_search: "live" }
-  for (const feature of OFF) config[`features.${feature}`] = false
-  for (const name of others) config[`mcp_servers.${name}.enabled`] = false
   return {
     cwd: run.cwd,
-    approvalPolicy: "never",
-    sandbox: "read-only",
+    ...ACCESS[run.request.access ?? "ask"],
     config,
     developerInstructions: run.request.instructions,
     ...(run.request.model && { model: run.request.model }),
@@ -122,9 +128,66 @@ function turnMessage(error: TurnError | null | undefined): string {
 function itemLabel(item: ThreadItem): [running: string, done: string] | null {
   if (item.type === "webSearch") return item.query ? [`Searching the web for "${item.query}"`, `Searched the web for "${item.query}"`] : ["Searching the web", "Searched the web"]
   if (item.type === "mcpToolCall" && item.server !== BRIDGE_SERVER) return [`Using ${item.server}: ${item.tool}`, `Used ${item.server}: ${item.tool}`]
-  if (item.type === "commandExecution") return ["Running a command", "Ran a command"]
+  if (item.type === "commandExecution") {
+    const command = shownCommand(item.command)
+    return command ? [`Running ${oneLine(command)}`, `Ran ${oneLine(command)}`] : ["Running a command", "Ran a command"]
+  }
   if (item.type === "fileChange") return ["Changing files", "Changed files"]
   return null
+}
+
+/** A command as the user would type it, out of the shell Codex runs it in (`/bin/zsh -lc 'make flash'`). */
+export function shownCommand(command: unknown): string | undefined {
+  const line = said(command)
+  const wrapped = line ? /^\S*\b(?:ba|z)?sh -l?c '(.*)'$/s.exec(line) : null
+  return wrapped ? wrapped[1].replaceAll(`'\\''`, "'") : line
+}
+
+const DECLINE_FORM = { action: "decline", content: null, _meta: null }
+
+/**
+ * Codex's requests to the app while a turn runs, answered: its approvals asked of the user (`ask`), as Codex would ask
+ * in a terminal, "always" kept for the rest of the thread. An MCP server's form the panel can't show is declined.
+ */
+export async function codexAnswer(method: string, params: any, ask: (question: AgentAsk) => Promise<AgentAnswer>): Promise<unknown> {
+  const p = params ?? {}
+  const detail = (...parts: unknown[]) => parts.map(said).filter(Boolean).join("\n\n") || undefined
+  switch (method) {
+    case "mcpServer/elicitation/request": {
+      // Sakura's tools need no approval (`default_tools_approval_mode`); one that asks anyway is ours to allow.
+      if (p.serverName === BRIDGE_SERVER) return { action: "accept", content: {}, _meta: null }
+      const fields = p.requestedSchema && typeof p.requestedSchema === "object" && Array.isArray(p.requestedSchema.required) ? p.requestedSchema.required.length : 0
+      if (p.mode === "url" || fields) return DECLINE_FORM
+      const answer = await ask({ title: `Use ${said(p.serverName) ?? "an MCP server"}`, ...(said(p.message) && { detail: said(p.message) }) })
+      return answer === "deny" ? DECLINE_FORM : { action: "accept", content: {}, _meta: null }
+    }
+    case "item/commandExecution/requestApproval": {
+      // "Always allow" where Codex takes it for this command (it lists what it takes, where it says).
+      const always = !Array.isArray(p.availableDecisions) || p.availableDecisions.includes("acceptForSession")
+      const answer = await ask({ title: "Run a command", detail: detail(shownCommand(p.command), p.reason), always })
+      return { decision: answer === "always" ? "acceptForSession" : answer === "allow" ? "accept" : "decline" }
+    }
+    case "item/fileChange/requestApproval": {
+      const answer = await ask({ title: "Change files", detail: detail(p.reason, p.grantRoot), always: true })
+      return { decision: answer === "always" ? "acceptForSession" : answer === "allow" ? "accept" : "decline" }
+    }
+    case "item/permissions/requestApproval": {
+      const answer = await ask({ title: "Give it more access", detail: detail(p.reason, p.permissions ? JSON.stringify(p.permissions, null, 2) : undefined), always: true })
+      return answer === "deny" ? { permissions: {}, scope: "turn" } : { permissions: p.permissions ?? {}, scope: answer === "always" ? "session" : "turn" }
+    }
+    // The older API's approvals, for a Codex that still sends them.
+    case "execCommandApproval": {
+      const answer = await ask({ title: "Run a command", detail: detail(Array.isArray(p.command) ? p.command.join(" ") : p.command, p.reason), always: true })
+      return { decision: answer === "always" ? "approved_for_session" : answer === "allow" ? "approved" : "denied" }
+    }
+    case "applyPatchApproval": {
+      const answer = await ask({ title: "Change files", detail: detail(Object.keys(p.fileChanges ?? {}).join("\n"), p.reason), always: true })
+      return { decision: answer === "always" ? "approved_for_session" : answer === "allow" ? "approved" : "denied" }
+    }
+    case "item/tool/requestUserInput":
+      return { answers: {} }
+  }
+  throw new RpcError(`Cherry Blossom doesn't answer ${method}.`, -32601)
 }
 
 export const codex: AgentDriver = {
@@ -181,18 +244,26 @@ export const codex: AgentDriver = {
       run.emit({ type: "error", message })
     }
 
-    peer.onRequest((method, params: { serverName?: string }) => {
-      // Sakura's tools need no approval (`default_tools_approval_mode`); one that asks anyway is ours to allow.
-      if (method === "mcpServer/elicitation/request") return params.serverName === BRIDGE_SERVER ? { action: "accept", content: {}, _meta: null } : { action: "decline", content: null, _meta: null }
-      if (method === "item/commandExecution/requestApproval" || method === "item/fileChange/requestApproval") return { decision: "decline" }
-      if (method === "execCommandApproval" || method === "applyPatchApproval") return { decision: "denied" }
-      if (method === "item/tool/requestUserInput") return { answers: {} }
-      throw new RpcError(`Cherry Blossom doesn't answer ${method}.`, -32601)
-    })
+    /** Codex's approvals still waiting for the user, by Codex's request id. */
+    const waiting = new Map<string, AbortController>()
+    const asked = async (id: Id, question: AgentAsk): Promise<AgentAnswer> => {
+      const controller = new AbortController()
+      waiting.set(String(id), controller)
+      try {
+        return await run.ask(question, controller.signal)
+      } finally {
+        waiting.delete(String(id))
+      }
+    }
+    peer.onRequest((method, params: any, id) => codexAnswer(method, params, (question) => asked(id, question)))
 
     peer.onNotification((method, params: any) => {
       if (params?.threadId && threadId && params.threadId !== threadId) return
       switch (method) {
+        // An approval Codex no longer waits for (the turn moved on, or was stopped).
+        case "serverRequest/resolved":
+          waiting.get(String(params.requestId))?.abort()
+          break
         case "item/agentMessage/delta":
           if (params.delta) run.emit({ type: "text", delta: params.delta })
           break
@@ -244,14 +315,13 @@ export const codex: AgentDriver = {
     })
 
     try {
-      // The user's own MCP servers are left out of the chat, by name.
-      const config = await peer.request<{ config?: { mcp_servers?: Record<string, unknown> } }>("config/read", {}).catch(() => ({ config: undefined }))
-      const others = Object.keys(config.config?.mcp_servers ?? {}).filter((name) => name !== BRIDGE_SERVER)
-      const settings = threadSettings(run, others)
+      const settings = threadSettings(run)
+      let fresh = true
       if (run.session) {
         try {
           const resumed: { thread: { id: string } } = await within(peer.request("thread/resume", { threadId: run.session, ...settings }), START_MS, "Opening the chat's thread")
           threadId = resumed.thread.id
+          fresh = false
         } catch {
           // A thread Codex no longer has: the chat starts a new one.
           run.setSession(null)
@@ -263,7 +333,7 @@ export const codex: AgentDriver = {
         run.setSession(threadId)
       }
       if (signal.aborted) return
-      const input = run.request.content.map((c) => (c.type === "text" ? { type: "text", text: c.text, text_elements: [] } : { type: "image", url: `data:${c.mediaType};base64,${c.base64}` }))
+      const input = run.prompt(fresh).map((c) => (c.type === "text" ? { type: "text", text: c.text, text_elements: [] } : { type: "image", url: `data:${c.mediaType};base64,${c.base64}` }))
       const { model, effort, fast } = run.request
       const turn: { turn: { id: string } } = await peer.request("turn/start", {
         threadId,
@@ -281,6 +351,7 @@ export const codex: AgentDriver = {
     } finally {
       over = true
       signal.removeEventListener("abort", stop)
+      for (const controller of waiting.values()) controller.abort()
       for (const [id, done] of shown) run.emit({ type: "tool_end", id, summary: `${done}: stopped`, isError: true })
       endCommand(child, 1_000)
     }

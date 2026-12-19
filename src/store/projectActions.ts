@@ -1,3 +1,4 @@
+import { agentSource } from "../ai/agents"
 import { downloadProjectFile } from "../export/bundle"
 import { forgetReport } from "../kicadImport/reportStore"
 import type { Example } from "../model/examples"
@@ -91,9 +92,14 @@ export async function renameStoredProject(storage: ProjectStorage, m: StoredProj
   if (!outcome.ok) throw new Error(`Couldn't rename “${m.name}”: ${renameRefused(outcome.reason, storage)}`)
 }
 
-export async function removeStoredProject(storage: ProjectStorage, id: string) {
+/**
+ * Delete or leave a project. The user's agents (the desktop app's) forget its chats, and move the folders they worked
+ * in to the Trash when `chatFolders` (`AgentSource.forgetProject`).
+ */
+export async function removeStoredProject(storage: ProjectStorage, id: string, { chatFolders = false }: { chatFolders?: boolean } = {}) {
   await storage.remove(id)
   forgetReport(id)
+  agentSource()?.forgetProject?.(id, { folders: chatFolders })
 }
 
 /** A preview to show: a kept picture's link, or SVG text drawn in the preview worker. */

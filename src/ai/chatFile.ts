@@ -7,7 +7,7 @@ import { omittedNote } from "./vision/messages"
  * (`messages`, with the conversation's id), so a chat opened again reads as it did and carries on where it stopped.
  *
  * **It is stored in parts, so a save sends what changed, not the whole chat.** Part 0 is the header,
- * `{ "format": "cherryblossom.chat", "version", "conversationId" }`; each part after it is one request, from a message
+ * `{ "format": "cherryblossom.chat", "version", "conversationId", "agent"? }`; each part after it is one request, from a message
  * the user sent to the next, `{ "entries", "messages" }`. Carrying a chat on adds a part and changes its last, and the
  * store sends those two (`persist` in `store/copilotStore.ts`). A request that is over changes only when something in
  * it does: a plan applied later, a picture the conversation let go of, its tool results shortened to fit. Each part is
@@ -48,6 +48,11 @@ export interface ChatConversation {
   /** The conversation's trace and cache affinity id (`X-Trace-Id`, `session_id`). */
   id: string
   messages: ChatMessage[]
+  /**
+   * Who the chat was last carried on with, where the host runs agents of the user's own (`ai/agents.ts`): an agent's id,
+   * or `SAKURA_AGENT`. Absent elsewhere. An agent keeps its own side of the conversation, not `messages`.
+   */
+  agent?: string
 }
 
 export interface ChatContents {
@@ -146,7 +151,7 @@ export function serializeChat(entries: Entry[], conversation: ChatConversation, 
   // Paired by number: a request refused before the model heard it has entries and no messages, and every part after
   // it pairs a request's entries with the next one's messages. Storage only needs the pairing to stay put, and it does.
   const requests: Request[] = Array.from({ length: Math.max(shown.length, told.length) }, (_, i) => ({ entries: shown[i] ?? [], messages: told[i] ?? [] }))
-  const head = JSON.stringify({ format: CHAT_FILE_FORMAT, version: CHAT_FILE_VERSION, conversationId: conversation.id })
+  const head = JSON.stringify({ format: CHAT_FILE_FORMAT, version: CHAT_FILE_VERSION, conversationId: conversation.id, ...(conversation.agent && { agent: conversation.agent }) })
   const write = () => [head, ...requests.map((r) => JSON.stringify(r))]
   const parts = write()
   let over = parts.reduce((n, part) => n + bytes(part), 0) - max
@@ -219,5 +224,6 @@ export function parseChat(parts: string[]): ChatContents | null {
       return e
     })
   const messages = requests.flatMap((r) => r.messages).filter((m): m is ChatMessage => isRecord(m) && typeof m.role === "string")
-  return { entries, conversation: { id: head.conversationId, messages } }
+  const agent = typeof head.agent === "string" && head.agent ? { agent: head.agent } : {}
+  return { entries, conversation: { id: head.conversationId, messages, ...agent } }
 }

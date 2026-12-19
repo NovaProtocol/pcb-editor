@@ -15,15 +15,15 @@ export class RpcError extends Error {
   }
 }
 
-type Id = number | string
+export type Id = number | string
 
 export interface RpcPeer {
   request<T = unknown>(method: string, params?: unknown): Promise<T>
   notify(method: string, params?: unknown): void
   /** The agent's notifications. */
   onNotification(listener: (method: string, params: any) => void): void
-  /** The agent's requests: answer with a value, or throw an `RpcError` to refuse. */
-  onRequest(handler: (method: string, params: any) => Promise<unknown> | unknown): void
+  /** The agent's requests: answer with a value, or throw an `RpcError` to refuse. `id` is the agent's for the request. */
+  onRequest(handler: (method: string, params: any, id: Id) => Promise<unknown> | unknown): void
   /** Every request still waiting fails with this, as when the process ends. */
   fail(error: Error): void
 }
@@ -32,7 +32,7 @@ export function rpcPeer(child: ChildProcessWithoutNullStreams, options: { jsonrp
   let next = 0
   const pending = new Map<Id, { resolve(value: unknown): void; reject(error: Error): void }>()
   let notify: (method: string, params: unknown) => void = () => {}
-  let answer: (method: string, params: unknown) => Promise<unknown> | unknown = (method) => {
+  let answer: (method: string, params: unknown, id: Id) => Promise<unknown> | unknown = (method) => {
     throw new RpcError(`Method not found: ${method}`, -32601)
   }
   const send = (message: Record<string, unknown>) => {
@@ -51,7 +51,7 @@ export function rpcPeer(child: ChildProcessWithoutNullStreams, options: { jsonrp
     if (message.method && message.id != null) {
       const id = message.id
       Promise.resolve()
-        .then(() => answer(message.method!, message.params))
+        .then(() => answer(message.method!, message.params, id))
         .then(
           (result) => send({ id, result: result ?? null }),
           (error: unknown) =>

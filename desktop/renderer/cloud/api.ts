@@ -1,5 +1,7 @@
 import { makeFunctionReference, type DefaultFunctionArgs, type FunctionReference } from "convex/server"
 import type {
+  ChatSaveOutcome,
+  ChatSummary,
   HistoryState,
   InviteResult,
   LeaseAnswer,
@@ -124,5 +126,15 @@ export const api = {
   },
   profiles: {
     sync: action<{ name: string; email: string; pictureUrl?: string }, null>("profiles:sync"),
+  },
+  /** Sakura's chats, each user's own on a project: the list, one chat's parts, a save of the parts that changed, a deletion. */
+  chats: {
+    list: query<Id, ChatSummary[] | null>("chats:list"),
+    get: query<Id & { chatId: string }, (ChatSummary & { parts: string[] }) | null>("chats:get"),
+    save: mutation<
+      Id & { chatId: string; title: string; createdAt: number; base: number | null; count: number; parts: { index: number; content: string }[] },
+      ChatSaveOutcome
+    >("chats:save"),
+    remove: mutation<Id & { chatId: string }, null>("chats:remove"),
   },
 }

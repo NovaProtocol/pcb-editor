@@ -130,9 +130,30 @@ An agent that isn't installed or signed in says how to fix it, with the command
 to copy, and **Look again** in the menu finds it once it's ready.
 
 It gets Sakura's tools on the open project, the same tools the agent in the
-browser app designs with, and Sakura's design guide, with no shell or file
-access. Its edits show live on the canvas as it works, and every change is one
-undo step.
+browser app designs with, and Sakura's design guide, and keeps its own setup:
+your MCP servers, skills, plugins and tools come along. Its edits show live on
+the canvas as it works, and every change is one undo step.
+
+Each chat gets its own folder in `~/.cherryblossom/chats` for the files the
+agent makes for you, named for the day and your first message
+(`2026-12-16-a-blinky-board-1f3a9c2e`). Deleting the chat asks whether its
+folder goes to the Trash too, and deleting the project asks the same for all
+its chats' folders; an empty one just goes.
+Chats with your agents are saved on your computer, on any project: they're
+there as you left them when you open the app again, and opening one carries on
+with the agent it was with. Switch agents in a chat and the new one is told
+what was said before. Sakura's chats are kept in your Cherry Blossom account,
+with the project: the first time you ask Sakura about a project on your
+computer, it moves to your account (its file goes to the Trash), with its
+chats, and her answer comes there. Projects you keep on your computer are for
+your own agents.
+The button beside the model picker sets how freely the agent works, for each
+agent:
+
+- **Full access** (the default): it never asks.
+- **Ask first**: it asks before it changes files or runs commands, unless its
+  own settings allow them. It asks in the panel, with **Allow**,
+  **Always allow** and **Deny**.
 
 **Sakura**, the editor's own agent, is in the same menu. Pick her and sign in
 with your Cherry Blossom account (the app opens the sign-in page in your

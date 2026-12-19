@@ -1,5 +1,5 @@
 import { contextBridge, ipcRenderer } from "electron"
-import type { AgentEvent, AgentToolResult } from "../../src/ai/agents"
+import type { AgentAnswer, AgentAsk, AgentEvent, AgentToolResult } from "../../src/ai/agents"
 import { CHANNELS, type AgentTurnHandlers, type DesktopApi, type ToolCallRequest } from "../shared/api"
 
 // `window.desktop`: what a page of the app may ask of the main process, and nothing more. The
@@ -7,6 +7,8 @@ import { CHANNELS, type AgentTurnHandlers, type DesktopApi, type ToolCallRequest
 
 const changeListeners = new Map<string, Set<() => void>>()
 ipcRenderer.on(CHANNELS.changed, (_event, id: string) => changeListeners.get(id)?.forEach((listener) => listener()))
+const chatListeners = new Map<string, Set<() => void>>()
+ipcRenderer.on(CHANNELS.chatsChanged, (_event, project: string) => chatListeners.get(project)?.forEach((listener) => listener()))
 
 // Each request to an agent, by its turn id: where its events and tool calls go.
 const turns = new Map<string, AgentTurnHandlers>()
@@ -21,6 +23,13 @@ ipcRenderer.on(CHANNELS.agentToolCall, (_event, turn: string, id: number, name: 
   )
 })
 ipcRenderer.on(CHANNELS.agentToolCancel, (_event, turn: string, id: number) => turns.get(turn)?.onCancel(id))
+ipcRenderer.on(CHANNELS.agentAsk, (_event, turn: string, id: number, ask: AgentAsk) => {
+  const handlers = turns.get(turn)
+  const answer = (word: AgentAnswer) => ipcRenderer.send(CHANNELS.agentAskAnswer, id, word)
+  if (!handlers) return answer("deny")
+  handlers.ask(id, ask).then(answer, () => answer("deny"))
+})
+ipcRenderer.on(CHANNELS.agentAskCancel, (_event, turn: string, id: number) => turns.get(turn)?.onAskCancel(id))
 
 const api: DesktopApi = {
   platform: process.platform,
@@ -46,6 +55,22 @@ const api: DesktopApi = {
       return () => {
         set.delete(own)
         if (!set.size) changeListeners.delete(id)
+      }
+    },
+  },
+  chats: {
+    list: (project) => ipcRenderer.invoke(CHANNELS.chatsList, project),
+    load: (project, chat) => ipcRenderer.invoke(CHANNELS.chatsLoad, project, chat),
+    save: (project, chat) => ipcRenderer.invoke(CHANNELS.chatsSave, project, chat),
+    remove: (project, chat) => ipcRenderer.invoke(CHANNELS.chatsRemove, project, chat),
+    onChanged(project, listener) {
+      const set = chatListeners.get(project) ?? new Set()
+      chatListeners.set(project, set)
+      const own = () => listener()
+      set.add(own)
+      return () => {
+        set.delete(own)
+        if (!set.size) chatListeners.delete(project)
       }
     },
   },
@@ -90,7 +115,11 @@ const api: DesktopApi = {
       }
     },
     stop: (turn) => ipcRenderer.send(CHANNELS.agentStop, turn),
-    forget: (chat) => ipcRenderer.send(CHANNELS.agentForget, chat),
+    folder: (chat) => ipcRenderer.invoke(CHANNELS.agentFolder, chat),
+    forget: (chat, folder) => ipcRenderer.send(CHANNELS.agentForget, chat, folder),
+    projectFolders: (project) => ipcRenderer.invoke(CHANNELS.agentProjectFolders, project),
+    forgetProject: (project, folders) => ipcRenderer.send(CHANNELS.agentForgetProject, project, folders),
+    moveProject: (from, to) => ipcRenderer.invoke(CHANNELS.agentMoveProject, from, to),
   },
   account: {
     state: () => ipcRenderer.invoke(CHANNELS.accountState),

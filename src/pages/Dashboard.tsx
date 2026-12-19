@@ -1,6 +1,7 @@
 import { ChevronDown, CircuitBoard, Cloud, CloudUpload, Copy, Download, Ellipsis, FileUp, Folder, FolderOpen, HardDrive, HardDriveDownload, LayoutGrid, List, Loader2, LogOut, Monitor, Pencil, Plus, Search, Trash2, Upload, X } from "lucide-react"
 import { useCallback, useEffect, useMemo, useRef, useState, type DragEvent, type ReactNode } from "react"
 import { leaveFor, openProjectRoute } from "../App"
+import { agentSource, type ChatFolder } from "../ai/agents"
 import { EXAMPLES, type Example } from "../model/examples"
 import { createProject } from "../model/ops"
 import type { Project } from "../model/types"
@@ -295,13 +296,32 @@ function ProjectRow({ meta, storage, renaming, onRenamed, actions }: ItemProps) 
   )
 }
 
-function ConfirmDelete({ meta, location, onCancel, onConfirm }: { meta: StoredProjectSummary; location: ProjectStorage["location"]; onCancel: () => void; onConfirm: () => void }) {
+/**
+ * Delete or leave a project, once confirmed. Where the user's agents worked in folders for its chats (the desktop app),
+ * it asks too whether those go to the Trash (`onConfirm`'s `chatFolders`), ticked.
+ */
+export function ConfirmDelete({ meta, location, onCancel, onConfirm }: { meta: StoredProjectSummary; location: ProjectStorage["location"]; onCancel: () => void; onConfirm: (options: { chatFolders: boolean }) => void }) {
   const leave = leaves(meta)
+  const [folders, setFolders] = useState<ChatFolder[]>([])
+  const [trashFolders, setTrashFolders] = useState(true)
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => e.key === "Escape" && onCancel()
     window.addEventListener("keydown", onKey)
     return () => window.removeEventListener("keydown", onKey)
   }, [onCancel])
+  useEffect(() => {
+    let live = true
+    agentSource()
+      ?.projectFolders?.(meta.id)
+      .then(
+        (found) => live && setFolders(found),
+        () => {},
+      )
+    return () => {
+      live = false
+    }
+  }, [meta.id])
+  const items = folders.reduce((n, f) => n + f.items, 0)
   return (
     <div
       className="fixed inset-0 z-50 flex animate-fade-in items-center justify-center bg-black/40 p-4"
@@ -326,9 +346,18 @@ function ConfirmDelete({ meta, location, onCancel, onConfirm }: { meta: StoredPr
               ? "Its file is moved from your projects folder to the trash."
               : `${location === "account" ? "It is deleted from your account, for everyone it is shared with, and can't be brought back." : "It is only saved in this browser, so it can't be brought back."} Download the project file first to keep a copy.`}
         </p>
+        {folders.length > 0 && (
+          <label title={folders.map((f) => f.path).join("\n")} className="mt-3 flex items-center gap-2 text-[13px] text-ink-2">
+            <input type="checkbox" checked={trashFolders} onChange={(e) => setTrashFolders(e.target.checked)} className="accent-select" />
+            Also move its chats' folders to the Trash
+            <span className="text-ink-3">
+              ({plural(folders.length, "folder")}, {plural(items, "item")})
+            </span>
+          </label>
+        )}
         <div className="mt-5 flex justify-end gap-2">
           <Button onClick={onCancel}>Cancel</Button>
-          <Button autoFocus variant="danger" onClick={onConfirm}>
+          <Button autoFocus variant="danger" onClick={() => onConfirm({ chatFolders: folders.length > 0 && trashFolders })}>
             {leave ? <LogOut size={15} /> : <Trash2 size={15} />} {leave ? "Leave project" : "Delete project"}
           </Button>
         </div>
@@ -484,11 +513,11 @@ export function Dashboard({ storage, places }: { storage: ProjectStorage; places
   }
 
   const cancelDelete = useCallback(() => setDeleting(null), [])
-  const confirmDelete = () => {
+  const confirmDelete = (options: { chatFolders: boolean }) => {
     if (!deleting) return
     const { id } = deleting
     setDeleting(null)
-    attempt("delete the project", () => removeStoredProject(storage, id))
+    attempt("delete the project", () => removeStoredProject(storage, id, options))
   }
 
   const hasFiles = (e: DragEvent) => e.dataTransfer.types.includes("Files")

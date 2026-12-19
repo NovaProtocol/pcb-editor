@@ -1,16 +1,20 @@
-import { Bot, Brain, Check, ChevronDown, Copy, Plus, Rabbit, RefreshCw, Search, Sparkles, X } from "lucide-react"
+import { Bot, Brain, Check, ChevronDown, Copy, Plus, Rabbit, RefreshCw, Search, ShieldOff, ShieldQuestionMark, Sparkles, X, type LucideIcon } from "lucide-react"
 import { useEffect, useId, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from "react"
-import { agentChoice, agentModelKey, agentSource, SAKURA_AGENT, type AgentChoice, type AgentInfo, type AgentModel } from "../ai/agents"
+import { AGENT_ACCESS, agentChoice, agentModelKey, agentSource, DEFAULT_AGENT_ACCESS, SAKURA_AGENT, type AgentAccess, type AgentChoice, type AgentInfo, type AgentModel } from "../ai/agents"
+import { useCopilot } from "../store/copilotStore"
+import { useProjectStore } from "../store/projectStore"
 import { useUi } from "../store/uiStore"
 import { useDismiss } from "../ui/controls"
 import { onMenuKeyDown } from "../ui/menuKeys"
+import { Tooltip } from "../ui/Tooltip"
 import { ClaudeLogo, CursorLogo, OpenAiLogo } from "./assistantLogos"
 
 // Who answers in Sakura's panel, where the host runs agents of the user's own (the desktop app), as
 // T3 Code and Conductor pick them: the agents found on the computer down the side, the picked one's
 // models beside them (every model it lists, searched, grouped by maker and age, and any other it
-// takes by name), and Sakura on Cherry Blossom's managed AI. Beside it, what is set on the model:
-// its reasoning effort and fast mode, where it has them.
+// takes by name), and Sakura on Cherry Blossom's managed AI. Beside it, what is set on the model
+// (its reasoning effort and fast mode, where it has them), and how freely the agent works
+// (`AgentAccess`), as Codex and Claude Code pick their permission modes.
 
 /** An agent's mark: its maker's, where the editor has it. */
 export function AgentLogo({ id }: { id: string }): ReactNode {
@@ -39,6 +43,7 @@ export function AgentPicker({ agents, current, disabled }: { agents: AgentInfo[]
   const choice = current ? agentChoice(current, settings) : null
   return (
     <>
+      {current?.status === "ready" && choice ? <AccessMenu agent={current} access={choice.access} disabled={disabled} /> : null}
       <ModelMenu agents={agents} current={current} choice={choice} disabled={disabled} />
       {current?.status === "ready" && choice?.model && (choice.model.efforts?.length || choice.model.fast) ? (
         <TraitsMenu agent={current} model={choice.model} choice={choice} disabled={disabled} />
@@ -141,12 +146,19 @@ function ModelMenu({ agents, current, choice, disabled }: { agents: AgentInfo[];
     trigger.current?.focus()
   }
   const update = useUi.getState().updateSettings
+  // Sakura's chats and the agents' are kept apart: picking the other side shows a new chat.
+  const side = (agent: string) => {
+    const projectId = useProjectStore.getState().project?.id
+    if (projectId) useCopilot.getState().picked(projectId, agent)
+  }
   const pickSakura = () => {
     update({ agent: SAKURA_AGENT })
+    side(SAKURA_AGENT)
     close()
   }
   const pickModel = (a: AgentInfo, model: string, typed = false) => {
     const list = settings.agentCustomModels[a.id] ?? []
+    side(a.id)
     update({
       agent: a.id,
       agentModels: { ...settings.agentModels, [a.id]: model },
@@ -545,6 +557,99 @@ function TraitsMenu({ agent, model, choice, disabled }: { agent: AgentInfo; mode
               </button>
             </>
           )}
+        </div>
+      )}
+    </div>
+  )
+}
+
+const ACCESS_ICONS: Record<AgentAccess, LucideIcon> = { ask: ShieldQuestionMark, full: ShieldOff }
+const ACCESS_NAMES: Record<AgentAccess, string> = { ask: "Ask first", full: "Full access" }
+
+/** What an access lets the agent do without asking, for the user picking it. */
+function accessHint(access: AgentAccess, agent: AgentInfo): string {
+  if (access === "ask") return `Asks before it changes files or runs commands, unless ${agent.name}'s own settings allow them.`
+  return "Never asks. It can change anything on your computer and use all of your tools. Only for an agent you trust."
+}
+
+/** How freely the agent works, picked per agent. */
+function AccessMenu({ agent, access, disabled }: { agent: AgentInfo; access: AgentAccess; disabled: boolean }) {
+  const settings = useUi((s) => s.settings)
+  const [open, setOpen] = useState(false)
+  const ref = useRef<HTMLDivElement>(null)
+  const trigger = useRef<HTMLButtonElement>(null)
+  const menu = useRef<HTMLDivElement>(null)
+  useDismiss(ref, open, () => setOpen(false))
+  useEffect(() => {
+    if (open) menu.current?.querySelector<HTMLElement>("[aria-checked='true']")?.focus()
+  }, [open])
+  useEffect(() => {
+    if (disabled) setOpen(false)
+  }, [disabled])
+
+  const close = () => {
+    setOpen(false)
+    trigger.current?.focus()
+  }
+  const pick = (next: AgentAccess) => {
+    const { [agent.id]: _, ...others } = settings.agentAccess
+    useUi.getState().updateSettings({ agentAccess: next === DEFAULT_AGENT_ACCESS ? others : { ...others, [agent.id]: next } })
+    close()
+  }
+  const Icon = ACCESS_ICONS[access]
+  const row = "flex w-full items-start gap-2 rounded-[6px] px-2 py-1.5 text-left outline-none hover:bg-chrome focus-visible:bg-chrome"
+  return (
+    <div ref={ref} className="shrink-0">
+      <Tooltip label={ACCESS_NAMES[access]} hint={accessHint(access, agent)}>
+        <button
+          ref={trigger}
+          type="button"
+          aria-haspopup="menu"
+          aria-expanded={open}
+          aria-label={`${agent.name}'s access: ${ACCESS_NAMES[access]}`}
+          disabled={disabled}
+          onClick={() => setOpen(!open)}
+          onKeyDown={(e) => {
+            if ((e.key === "ArrowUp" || e.key === "ArrowDown") && !open) {
+              e.preventDefault()
+              setOpen(true)
+            }
+          }}
+          className={`inline-flex size-[26px] items-center justify-center rounded-[6px] transition-colors disabled:opacity-50 text-ink-2 hover:text-ink ${open ? "bg-chrome-2" : "hover:bg-chrome-2"}`}
+        >
+          <Icon size={14} aria-hidden />
+        </button>
+      </Tooltip>
+      {open && (
+        <div
+          ref={menu}
+          role="menu"
+          aria-label={`${agent.name}'s access`}
+          onKeyDown={(e) => onMenuKeyDown(e, menu.current, close)}
+          className="absolute bottom-[calc(100%+6px)] right-1.5 z-30 flex max-h-[min(460px,66vh)] w-[292px] max-w-[calc(100%-12px)] origin-bottom-right animate-pop-in flex-col overflow-y-auto rounded-[10px] border border-line bg-surface p-1 shadow-menu"
+        >
+          <span className="px-2 pb-0.5 pt-1 text-[11px] font-medium text-ink-3">What {agent.name} does without asking</span>
+          {AGENT_ACCESS.map((a) => {
+            const on = a === access
+            const ItemIcon = ACCESS_ICONS[a]
+            return (
+              <button key={a} type="button" role="menuitemradio" aria-checked={on} onClick={() => pick(a)} className={row}>
+                <ItemIcon size={13} className={`mt-0.5 shrink-0 ${a === "full" ? "text-warn" : "text-ink-2"}`} aria-hidden />
+                <span className="flex min-w-0 flex-1 flex-col">
+                  <span className="flex items-center gap-1.5 text-[12.5px] text-ink">
+                    {ACCESS_NAMES[a]}
+                    {a === DEFAULT_AGENT_ACCESS && <span className="rounded-full bg-chrome-2 px-1.5 py-px text-[10.5px] text-ink-2">Default</span>}
+                  </span>
+                  <span className="text-[11.5px] leading-snug text-ink-3 [overflow-wrap:anywhere]">{accessHint(a, agent)}</span>
+                </span>
+                <Check size={13} aria-hidden className={`mt-0.5 shrink-0 text-ink ${on ? "" : "invisible"}`} />
+              </button>
+            )
+          })}
+          <div role="separator" className="mx-1 my-1 h-px bg-line" />
+          <p className="px-2 pb-1 pt-0.5 text-[11px] leading-snug text-ink-3 [overflow-wrap:anywhere]">
+            Each chat works in its own folder{agent.folder && <> in <span className="mono text-ink-2">{agent.folder}</span></>}. Sakura&apos;s tools and the web never ask.
+          </p>
         </div>
       )}
     </div>

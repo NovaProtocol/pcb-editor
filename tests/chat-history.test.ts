@@ -1,13 +1,16 @@
 import type { MeResponse } from "@cherryblossom/api-contract"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { CHAT_FILE_FORMAT, chatTitle, parseChat, serializeChat, TRIMMED_RESULT, UNFINISHED_RESULT, type ChatConversation } from "../src/ai/chatFile"
+import { chatHistory } from "../src/ai/agentRun"
+import type { Attachment } from "../src/ai/attachments"
+import { connectAgents, useAgents, type AgentInfo, type AgentRequest } from "../src/ai/agents"
 import { clearHistory } from "../src/ai/copilot"
 import { connectManagedAi, type ChatMessage } from "../src/ai/managedAi"
 import { OMITTED } from "../src/ai/vision/messages"
 import { createProject } from "../src/model/ops"
 import { useAccount } from "../src/store/accountStore"
 import { memoryChats, type ChatSource, type ChatWrite } from "../src/store/chats"
-import { activeEntries, chatSaves, CHECKPOINT_MS, useCopilot, type Entry } from "../src/store/copilotStore"
+import { activeEntries, askCopilot, chatSaves, CHECKPOINT_MS, takeSakuraHandover, useCopilot, type Entry } from "../src/store/copilotStore"
 import { connectProjectStorage, useProjectStore } from "../src/store/projectStore"
 import type { ProjectStorage } from "../src/store/storage"
 import { DEFAULT_SETTINGS } from "../src/store/settings"
@@ -151,6 +154,13 @@ describe("the chat file", () => {
     const notice = (upgrade: unknown) => ({ kind: "error", text: "Limit reached.", offer: { upgrade, buyCredits: true } })
     const read = parseChat([head(), JSON.stringify({ entries: [notice(true), notice(false), notice("Max")], messages: [] })])!
     expect(read.entries.map((e) => e.kind === "error" && e.offer?.upgrade)).toEqual(["Ultra", null, "Max"])
+  })
+
+  it("says who the chat was last carried on with, where the host runs the user's own agents", () => {
+    const parts = serializeChat([user("add an LED")], { ...conversation([]), agent: "opencode" })
+    expect(JSON.parse(parts[0])).toEqual({ format: CHAT_FILE_FORMAT, version: 1, conversationId: "trace-1", agent: "opencode" })
+    expect(parseChat(parts)!.conversation.agent).toBe("opencode")
+    expect(parseChat(serializeChat([user("add an LED")], conversation([])))!.conversation).not.toHaveProperty("agent")
   })
 
   it("is titled by its first request, on one line", () => {
@@ -442,5 +452,286 @@ describe("Sakura's chats", () => {
     const stored = (await source.load(projectId, chatId))!
     expect(stored.parts).toEqual(store().threads[chatId].stored)
     expect(parseChat(stored.parts)!.entries.map((e) => e.kind === "user" && e.text).filter(Boolean)).toEqual(["add an LED", "now a resistor"])
+  })
+})
+
+describe("a chat with an agent of the user's own", () => {
+  afterEach(() => connectAgents(null))
+
+  it("is kept with the agent it was carried on with, and opened again goes on with that agent's session", async () => {
+    const requests: AgentRequest[] = []
+    connectAgents({
+      watch: (listener) => {
+        listener([
+          { id: "claude-code", name: "Claude Code", status: "ready", models: [] },
+          { id: "opencode", name: "OpenCode", status: "ready", models: [] },
+        ])
+        return () => {}
+      },
+      refresh: () => {},
+      run: async (request, handlers) => {
+        requests.push(request)
+        handlers.onEvent({ type: "text", delta: "Done." })
+      },
+    })
+    await vi.waitFor(() => expect(useAgents.getState().agents).toHaveLength(2))
+    useUi.getState().updateSettings({ agent: "claude-code" })
+    store().send(projectId, "add an LED")
+    await vi.waitFor(() => expect(store().runningProject).toBeNull())
+    await chatSaves()
+    const chatId = store().active[projectId]
+    expect(JSON.parse((await source.load(projectId, chatId))!.parts[0])).toMatchObject({ agent: "claude-code" })
+
+    // The app opened again, another agent picked meanwhile.
+    reloadTab()
+    useUi.getState().updateSettings({ agent: "opencode" })
+    expect(await store().openChat(projectId, chatId)).toBeNull()
+    expect(shown()).toEqual(["user: add an LED", "assistant: Done."])
+    expect(useUi.getState().settings.agent).toBe("claude-code")
+    store().send(projectId, "and a resistor")
+    await vi.waitFor(() => expect(store().runningProject).toBeNull())
+    expect(requests.map((r) => [r.agent, r.chat])).toEqual([
+      ["claude-code", chatId],
+      ["claude-code", chatId],
+    ])
+
+    // A Sakura chat picks Sakura again; one whose agent is gone leaves the pick as it is.
+    store().newChat(projectId)
+    useUi.getState().updateSettings({ agent: "sakura" })
+    replies.push("Hi.")
+    store().send(projectId, "say hi")
+    await vi.waitFor(() => expect(store().runningProject).toBeNull())
+    const sakuraChat = store().active[projectId]
+    useUi.getState().updateSettings({ agent: "opencode" })
+    await store().openChat(projectId, sakuraChat)
+    expect(useUi.getState().settings.agent).toBe("sakura")
+    useCopilot.setState((s) => ({ threads: { ...s.threads, [chatId]: { ...s.threads[chatId], agent: "goose" } } }))
+    await store().openChat(projectId, chatId)
+    expect(useUi.getState().settings.agent).toBe("sakura")
+  })
+
+  /** The user's agents, as the desktop app has them: Claude Code and OpenCode, with their chats kept apart from Sakura's. */
+  function withAgents(agentChats: ChatSource | undefined) {
+    const requests: AgentRequest[] = []
+    const agents: AgentInfo[] = [
+      { id: "claude-code", name: "Claude Code", status: "ready", models: [] },
+      { id: "opencode", name: "OpenCode", status: "ready", models: [] },
+    ]
+    connectAgents({
+      watch: (listener) => (listener(agents), () => {}),
+      refresh: () => {},
+      run: async (request, handlers) => {
+        requests.push(request)
+        handlers.onEvent({ type: "text", delta: `Done by ${request.agent}.` })
+      },
+      ...(agentChats && { chats: agentChats }),
+    })
+    // The panel follows both stores from here on.
+    unwatch()
+    unwatch = store().watchChats(projectId)
+    return requests
+  }
+
+  async function sendTo(agent: string, text: string) {
+    useUi.getState().updateSettings({ agent })
+    store().send(projectId, text)
+    await vi.waitFor(() => expect(store().runningProject).toBeNull())
+    await chatSaves()
+  }
+
+  it("is kept where the agents run, Sakura's with the project, and the panel lists both, newest first", async () => {
+    const agentChats = memoryChats()
+    withAgents(agentChats)
+    await vi.waitFor(() => expect(useAgents.getState().agents).toHaveLength(2))
+    await sendTo("claude-code", "add an LED")
+    const agentChat = store().active[projectId]
+    expect(await agentChats.load(projectId, agentChat)).toMatchObject({ agent: "claude-code" })
+    expect(await source.load(projectId, agentChat)).toBeNull()
+
+    // Sakura picked: her request starts a chat of hers, kept with the project.
+    replies.push("Hi.")
+    await sendTo("sakura", "say hi")
+    const sakuraChat = store().active[projectId]
+    expect(sakuraChat).not.toBe(agentChat)
+    expect(await source.load(projectId, sakuraChat)).not.toBeNull()
+    expect(await agentChats.load(projectId, sakuraChat)).toBeNull()
+    await vi.waitFor(() => expect(listed()).toEqual(["say hi", "add an LED"]))
+    expect(store().chats[projectId]!.map((c) => c.agent)).toEqual(["sakura", "claude-code"])
+
+    // Each opens from where it is kept, and goes from there.
+    reloadTab()
+    expect(await store().openChat(projectId, agentChat)).toBeNull()
+    expect(shown()).toEqual(["user: add an LED", "assistant: Done by claude-code."])
+    expect(useUi.getState().settings.agent).toBe("claude-code")
+    expect(await store().openChat(projectId, sakuraChat)).toBeNull()
+    expect(shown()).toEqual(["user: say hi", "assistant: Hi."])
+    await store().deleteChat(projectId, agentChat)
+    expect(await agentChats.load(projectId, agentChat)).toBeNull()
+    await vi.waitFor(() => expect(listed()).toEqual(["say hi"]))
+  })
+
+  it("goes on with another agent, which is told what it missed, and never mixes Sakura in", async () => {
+    const requests = withAgents(memoryChats())
+    await vi.waitFor(() => expect(useAgents.getState().agents).toHaveLength(2))
+    await sendTo("claude-code", "add an LED")
+    const chatId = store().active[projectId]
+    await sendTo("opencode", "make it blue")
+    expect(store().active[projectId]).toBe(chatId)
+    expect(requests.map((r) => [r.agent, r.chat, r.history])).toEqual([
+      ["claude-code", chatId, undefined],
+      ["opencode", chatId, ["User: add an LED\nAssistant: Done by claude-code."]],
+    ])
+    // Sakura can't carry an agent's chat on: hers is a new one, and back to an agent is a new one again.
+    replies.push("Hi.")
+    await sendTo("sakura", "say hi")
+    const sakuraChat = store().active[projectId]
+    expect(sakuraChat).not.toBe(chatId)
+    await sendTo("claude-code", "and a resistor")
+    expect(store().active[projectId]).not.toBe(sakuraChat)
+    expect(requests[2].history).toBeUndefined()
+    // Picking the other side shows a new chat at once; the same side keeps the chat shown.
+    const agentChat = store().active[projectId]
+    store().picked(projectId, "opencode")
+    expect(store().active[projectId]).toBe(agentChat)
+    store().picked(projectId, "sakura")
+    expect(store().active[projectId]).toBeUndefined()
+  })
+
+  it("never goes on in a chat that doesn't say who it is with, which is Sakura's (the website's), and opening one picks her", async () => {
+    const agentChats = memoryChats()
+    const requests = withAgents(agentChats)
+    await vi.waitFor(() => expect(useAgents.getState().agents).toHaveLength(2))
+    // A chat the website kept with the project: its header names nobody.
+    const parts = serializeChat([user("add an LED"), { kind: "assistant", id: 2, text: "Added D1." }], conversation([]))
+    const saved = await source.save(projectId, { id: "website-chat", title: "add an LED", createdAt: 1, base: null, count: parts.length, parts: parts.map((content, index) => ({ index, content })) })
+    expect(saved.ok).toBe(true)
+    useUi.getState().updateSettings({ agent: "claude-code" })
+    expect(await store().openChat(projectId, "website-chat")).toBeNull()
+    expect(useUi.getState().settings.agent).toBe("sakura")
+
+    // The agent picked again: its request is a new chat, kept with the agents; Sakura's stays as it was.
+    await sendTo("claude-code", "and a resistor")
+    const agentChat = store().active[projectId]
+    expect(agentChat).not.toBe("website-chat")
+    expect(requests.map((r) => r.chat)).toEqual([agentChat])
+    expect(await agentChats.load(projectId, "website-chat")).toBeNull()
+    expect((await source.load(projectId, "website-chat"))!.parts).toEqual(parts)
+    // Listed once each, from where each is kept.
+    await vi.waitFor(() => expect(store().chats[projectId]!.map((c) => c.id).sort()).toEqual([agentChat, "website-chat"].sort()))
+  })
+
+  it("waits for the agents still being looked for before a request asked from elsewhere goes, never to Sakura in their place", async () => {
+    const requests: AgentRequest[] = []
+    let found: (agents: AgentInfo[]) => void = () => {}
+    connectAgents({
+      watch: (listener) => ((found = listener), () => {}),
+      refresh: () => {},
+      run: async (request, handlers) => {
+        requests.push(request)
+        handlers.onEvent({ type: "text", delta: "Added J1." })
+      },
+    })
+    useUi.getState().updateSettings({ agent: "claude-code" })
+    expect(askCopilot("add a USB-C connector")).toBe(true)
+    expect(store().runningProject).toBeNull()
+    expect(sent).toEqual([])
+    found([{ id: "claude-code", name: "Claude Code", status: "ready", models: [] }])
+    await vi.waitFor(() => expect(requests.map((r) => r.agent)).toEqual(["claude-code"]))
+    expect(sent).toEqual([])
+  })
+
+  it("is told as the panel recorded it: what was asked and attached, said back, done and refused", () => {
+    expect(
+      chatHistory([
+        { kind: "assistant", id: 1, text: "orphan" },
+        { kind: "user", id: 2, text: "add an LED", attachments: [{ name: "spec.pdf", kind: "pdf" }] },
+        { kind: "tool", id: 3, toolId: "t", label: "Added D1", status: "ok", changed: true },
+        { kind: "tool", id: 4, toolId: "u", label: "Routed", status: "error", changed: false },
+        { kind: "assistant", id: 5, text: "Done." },
+        { kind: "user", id: 6, text: "x".repeat(5_000) },
+        { kind: "error", id: 7, text: "The agent stopped." },
+      ]),
+    ).toEqual(["User: add an LED [attached: spec.pdf]\n- Added D1\n- Routed (failed)\nAssistant: Done.", `User: ${"x".repeat(4_000)}…\nError: The agent stopped.`])
+  })
+})
+
+describe("Sakura on a project kept where her chats aren't", () => {
+  let kept: Map<string, string>
+  let assign: ReturnType<typeof vi.fn>
+  beforeEach(() => {
+    kept = new Map()
+    assign = vi.fn()
+    vi.stubGlobal("sessionStorage", { getItem: (k: string) => kept.get(k) ?? null, setItem: (k: string, v: string) => void kept.set(k, v), removeItem: (k: string) => void kept.delete(k) })
+    vi.stubGlobal("window", { location: { assign } })
+  })
+
+  it("moves the project to the account first, and asks her there, with the request that moved it", async () => {
+    const moved = createProject("chats, moved")
+    const moveToAccount = vi.fn(async () => ({ id: moved.id, address: `/cloud/p/${moved.id}` }))
+    connectProjectStorage({ moveToAccount } as unknown as ProjectStorage)
+    store().send(projectId, "add an LED")
+    await vi.waitFor(() => expect(assign).toHaveBeenCalledWith(`/cloud/p/${moved.id}`))
+    expect(moveToAccount).toHaveBeenCalledWith(projectId, expect.objectContaining({ name: "chats", content: expect.any(String) }))
+    // Nothing was asked of Sakura here: the chat shows the move, and the request waits for the page there.
+    expect(sent).toEqual([])
+    expect(shown()).toEqual(["user: add an LED", "tool"])
+
+    // The project's page in the account: a new page, with nothing running.
+    reloadTab()
+    useCopilot.setState({ runningProject: null, runningChat: null, activity: null })
+    connectProjectStorage(null)
+    useProjectStore.getState().open(moved)
+    connectProjectStorage({ chats: source } as unknown as ProjectStorage)
+    unwatch()
+    unwatch = store().watchChats(moved.id)
+    replies.push("Added D1.")
+    expect(takeSakuraHandover(projectId)).toBe(false)
+    expect(takeSakuraHandover(moved.id)).toBe(true)
+    await vi.waitFor(() => expect(store().runningProject).toBeNull())
+    await chatSaves()
+    expect(sent[0].messages.at(-1)).toMatchObject({ role: "user", content: expect.stringContaining("add an LED") })
+    expect((store().chats[moved.id] ?? []).map((c) => c.title)).toEqual(["add an LED"])
+    // Once only.
+    expect(takeSakuraHandover(moved.id)).toBe(false)
+  })
+
+  it("leaves the project where it is for an account that can't use Sakura, whose refusal says why", async () => {
+    const moveToAccount = vi.fn()
+    connectProjectStorage({ moveToAccount } as unknown as ProjectStorage)
+    useAccount.setState({ status: "ready", account: { ...account, plan: { tier: "free", name: "Free", managedAi: false, allowedModels: [] } }, error: null })
+    vi.stubGlobal("fetch", async () => new Response(JSON.stringify({ error: { type: "plan_required", message: "Sakura is on Pro." } }), { status: 403, headers: { "content-type": "application/json" } }))
+    store().send(projectId, "add an LED")
+    await vi.waitFor(() => expect(store().runningProject).toBeNull())
+    expect(moveToAccount).not.toHaveBeenCalled()
+    expect(assign).not.toHaveBeenCalled()
+    expect(activeEntries(store(), projectId)!.at(-1)).toMatchObject({ kind: "error" })
+  })
+
+  it("goes to the copy once the project moved, with the words alone when the request is too big to carry", async () => {
+    const moved = createProject("chats, moved")
+    connectProjectStorage({ moveToAccount: async () => ({ id: moved.id, address: `/cloud/p/${moved.id}` }) } as unknown as ProjectStorage)
+    vi.stubGlobal("sessionStorage", {
+      getItem: (k: string) => kept.get(k) ?? null,
+      setItem: (k: string, v: string) => {
+        if (v.length > 1_000) throw new DOMException("Full", "QuotaExceededError")
+        kept.set(k, v)
+      },
+      removeItem: (k: string) => void kept.delete(k),
+    })
+    const picture = { name: "board.png", kind: "image", image: { mediaType: "image/png", base64: "A".repeat(4_000) } } as unknown as Attachment
+    store().send(projectId, "add an LED", [picture])
+    await vi.waitFor(() => expect(assign).toHaveBeenCalledWith(`/cloud/p/${moved.id}`))
+    expect(JSON.parse(kept.get("cherryblossom:sakura-handover")!)).toEqual({ project: moved.id, text: "add an LED", attachments: [] })
+    expect(activeEntries(store(), projectId)!.some((e) => e.kind === "error")).toBe(false)
+  })
+
+  it("says why when the move fails, and leaves the project where it was", async () => {
+    connectProjectStorage({ moveToAccount: async () => Promise.reject(new Error("You're offline.")) } as unknown as ProjectStorage)
+    store().send(projectId, "add an LED")
+    await vi.waitFor(() => expect(store().runningProject).toBeNull())
+    expect(assign).not.toHaveBeenCalled()
+    expect(kept.size).toBe(0)
+    const last = activeEntries(store(), projectId)!.at(-1)
+    expect(last).toMatchObject({ kind: "error", text: expect.stringContaining("You're offline.") })
   })
 })

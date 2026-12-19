@@ -1,7 +1,9 @@
 /**
- * Where Sakura's chats are kept: each user's own, per project, so a past chat can be read again and carried on. The host
- * implements it, as it does `ProjectStorage`: the website's keeps them in the account, which follows the user to any device.
- * Where the host keeps none (the development harness, the tests), `memoryChats` keeps them for as long as the page is open.
+ * Where the AI panel's chats are kept: each user's own, per project, so a past chat can be read again and carried on. The
+ * host implements it, as it does `ProjectStorage`: Sakura's chats are kept with the project (`ProjectStorage.chats`; the
+ * website's, in the account, which follows the user to any device), and the chats with the user's own agents where those
+ * agents run (`AgentSource.chats`; the desktop app's, on the computer). Where the host keeps none (the development
+ * harness, the tests), `memoryChats` keeps them for as long as the page is open.
  *
  * A chat is stored as a chat file (`ai/chatFile.ts`), text the editor alone reads and writes, in parts, beside its title
  * and dates for the list. A save sends only the parts that changed since the tab last saved or read the chat, on top of
@@ -14,6 +16,8 @@ export interface ChatSummary {
   title: string
   createdAt: number
   updatedAt: number
+  /** Who it was last carried on with, where the store says (`ChatConversation.agent`). */
+  agent?: string
 }
 
 export interface StoredChat extends ChatSummary {
@@ -38,6 +42,8 @@ export interface ChatWrite {
   count: number
   /** The parts that changed since `base`, and every part storage doesn't have yet. All `count` of them when `base` is null. */
   parts: ChatPart[]
+  /** Who it is carried on with (`ChatConversation.agent`), for a store that lists it; the header part says it too. */
+  agent?: string
 }
 
 /**
@@ -99,7 +105,8 @@ export function memoryChats(): ChatSource {
       if (!parts) return { ok: false, reason: "invalid" }
       // Never earlier than the last write, so the newest chat is first even within one millisecond.
       const updatedAt = Math.max(Date.now(), (previous?.updatedAt ?? 0) + 1)
-      of(projectId).set(chat.id, { id: chat.id, title: chat.title, createdAt: previous?.createdAt ?? chat.createdAt, updatedAt, parts })
+      const agent = chat.agent ?? previous?.agent
+      of(projectId).set(chat.id, { id: chat.id, title: chat.title, createdAt: previous?.createdAt ?? chat.createdAt, updatedAt, parts, ...(agent && { agent }) })
       emit(projectId)
       return { ok: true, updatedAt }
     },

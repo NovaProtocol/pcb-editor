@@ -76,8 +76,18 @@ export interface ProjectStorage {
   history?: HistorySource
   /** The board lease: one tab at a time runs a whole-board action (route, re-place, tidy). Absent where projects are one person's: every action goes ahead. */
   locks?: LockSource
-  /** Sakura's chats, each user's own per project. Absent, they are kept in the page until it closes. */
+  /**
+   * Sakura's chats in the AI panel, each user's own per project, kept with the project. Absent, they are kept in the
+   * page until it closes. The chats with the user's own agents are kept where those run (`AgentSource.chats`).
+   */
   chats?: ChatSource
+  /**
+   * Move a project of this storage to the account, where Sakura's chats are kept: a host whose storage keeps none, its
+   * projects being the user's own on their computer (the desktop app's), moves one there the first time Sakura is asked
+   * about it, its chats with the user's agents with it. `record` is the project as it is now. Resolves to the project's
+   * id and address there, which is another page; the project here is gone once that page is open.
+   */
+  moveToAccount?(id: string, record: ProjectRecord): Promise<{ id: string; address: string }>
 }
 
 /** What someone may do to a project: the owner and editors edit it, viewers look. */

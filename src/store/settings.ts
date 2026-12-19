@@ -1,4 +1,5 @@
 import { REASONING_EFFORTS, REPLACED_MODELS, type ReasoningEffort } from "@cherryblossom/ai-models"
+import { AGENT_ACCESS, type AgentAccess } from "../ai/agents"
 import type { LengthUnit } from "../model/rules"
 import { ROUTE_MODES, type RouteMode } from "../model/shove/modes"
 
@@ -60,6 +61,8 @@ export interface Settings {
   agentFast: Record<string, boolean>
   /** Models the user typed in for each agent, which it doesn't list: newest first. */
   agentCustomModels: Record<string, string[]>
+  /** How freely each agent works, by its id; `DEFAULT_AGENT_ACCESS` when absent. */
+  agentAccess: Record<string, AgentAccess>
   /** Unit lengths are shown and typed in across the Inspector; documents always store millimetres. */
   units: LengthUnit
   /** How the dashboard lists the projects: cards with a board preview, or rows. */
@@ -103,6 +106,7 @@ export const DEFAULT_SETTINGS: Settings = {
   agentEfforts: {},
   agentFast: {},
   agentCustomModels: {},
+  agentAccess: {},
   units: "mm",
   projectsView: "grid",
   copilotWidth: COPILOT_WIDTH.initial,
@@ -129,6 +133,7 @@ export function loadSettings(): Settings {
     agentEfforts: stringsOf(stored?.agentEfforts),
     agentFast: booleansOf(stored?.agentFast),
     agentCustomModels: stringListsOf(stored?.agentCustomModels),
+    agentAccess: Object.fromEntries(Object.entries(stringsOf(stored?.agentAccess)).filter((e): e is [string, AgentAccess] => AGENT_ACCESS.includes(e[1] as AgentAccess))),
     units: stored?.units === "mil" ? "mil" : "mm",
     projectsView: stored?.projectsView === "list" ? "list" : "grid",
     copilotWidth: typeof stored?.copilotWidth === "number" && Number.isFinite(stored.copilotWidth) ? clampCopilotWidth(stored.copilotWidth) : COPILOT_WIDTH.initial,

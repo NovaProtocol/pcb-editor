@@ -1,20 +1,28 @@
 import { randomUUID } from "node:crypto"
 import { writeFile } from "node:fs/promises"
 import path from "node:path"
-import type { AgentContent, AgentInfo, AgentModel } from "../../../src/ai/agents"
+import type { AgentAsk, AgentContent, AgentInfo, AgentModel } from "../../../src/ai/agents"
 import { BRIDGE_SERVER } from "./bridge"
 import { ask, endCommand, onLines, startCommand } from "./process"
-import { firstLine, lastLines, missing, namedEfforts, type AgentDriver, type AgentRun } from "./types"
+import { firstLine, lastLines, missing, namedEfforts, oneLine, said, type AgentDriver, type AgentRun } from "./types"
 
 // Claude Code, the user's own `claude`, on their Claude plan or API key. One process a request
 // (`claude -p` with stream-json in and out, which is what Anthropic's Agent SDK runs too), carrying
-// the chat's session on with `--resume`. It gets Sakura's tools through the app's MCP server and no
-// other: no shell, no file tools, only the web for datasheets; its MCP servers, hooks and plugins
-// from the user's settings are left out, since they are made for coding.
+// the chat's session on with `--resume`. It runs as the user set it up: their MCP servers, skills,
+// plugins, hooks, tools and permission settings. Sakura's tools are added through the app's MCP
+// server and run without asking, as does the web, for datasheets. The access the user picked is
+// one of Claude Code's own permission modes: its default (ask first) or bypassing permissions
+// (full access). What it would still ask about in a terminal it asks the app
+// instead (`--permission-prompt-tool stdio`, the Agent SDK's `canUseTool`), and the app asks the
+// user in the panel.
 
 const OUR_TOOLS = `mcp__${BRIDGE_SERVER}__`
-/** Claude Code's own tools the agent keeps: the web, for datasheets and pinouts. */
-const OWN_TOOLS = ["WebSearch", "WebFetch"]
+/** Claude Code's own tools that run without asking: the web, for datasheets and pinouts. */
+const WEB_TOOLS = ["WebSearch", "WebFetch"]
+/** Claude Code's tools that need a terminal's form to answer them: a question with choices is asked in the reply instead. */
+const FORM_TOOLS = ["AskUserQuestion"]
+/** Claude Code's own bookkeeping, not shown in the transcript. */
+const UNSHOWN = new Set(["TodoWrite", "ToolSearch"])
 
 /** The models an older Claude Code, which doesn't list its own, takes by alias. */
 const ALIASES: AgentModel[] = [
@@ -41,8 +49,8 @@ interface Initialized {
   account?: { subscriptionType?: string }
 }
 
-/** The flags every start of Claude Code here has: only Sakura's tools and the web, none of the user's MCP servers, hooks or settings made for coding. */
-const QUIET = ["-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose", "--strict-mcp-config"]
+/** Claude Code with stream-json in and out, as Anthropic's Agent SDK starts it. */
+const STREAM = ["-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose"]
 
 /**
  * What Claude Code says about itself when a client starts it (its models for this account, with
@@ -53,7 +61,8 @@ function initialize(command: string, env: NodeJS.ProcessEnv, cwd: string): Promi
   return new Promise((resolve) => {
     let child: ReturnType<typeof startCommand>
     try {
-      child = startCommand(command, [...QUIET, "--tools", "", "--settings", JSON.stringify({ disableAllHooks: true }), "--no-session-persistence"], { cwd, env })
+      // Nothing of the user's setup (MCP servers, hooks, tools) starts just to read this.
+      child = startCommand(command, [...STREAM, "--strict-mcp-config", "--tools", "", "--settings", JSON.stringify({ disableAllHooks: true }), "--no-session-persistence"], { cwd, env })
     } catch {
       return resolve(null)
     }
@@ -118,6 +127,21 @@ type Line =
   | { type: "assistant"; parent_tool_use_id: string | null; message: { id: string; content: Block[] }; error?: string }
   | { type: "user"; parent_tool_use_id: string | null; message: { content: Block[] | string } }
   | { type: "result"; subtype: string; is_error: boolean; result?: string; session_id?: string; errors?: string[] }
+  | { type: "control_request"; request_id: string; request: ControlRequest }
+  | { type: "control_cancel_request"; request_id: string }
+
+/** What Claude Code asks of the app while it works: mostly whether a tool may run (`can_use_tool`). */
+interface ControlRequest {
+  subtype: string
+  tool_name?: string
+  input?: Record<string, unknown>
+  /** The rules a yes could keep, as Claude Code's own prompt offers ("don't ask again for ..."). */
+  permission_suggestions?: unknown[]
+  /** How Claude Code would title the prompt, for a tool it knows how to describe. */
+  title?: string
+  description?: string
+  tool_use_id?: string
+}
 
 const hostOf = (url: unknown) => {
   try {
@@ -127,12 +151,58 @@ const hostOf = (url: unknown) => {
   }
 }
 
+/** A file's name, without its folders. */
+const fileName = (v: unknown) => said(v)?.split(/[\\/]/).pop() || "a file"
+/** A tool's input as text, for a tool there is no better way to describe. */
+const inputText = (input: Record<string, unknown>, max = 800) => {
+  const text = Object.keys(input).length ? JSON.stringify(input, null, 2) : ""
+  return text.length > max ? `${text.slice(0, max - 1)}…` : text || undefined
+}
+const mcpName = (name: string) => name.split("__").slice(1).join(": ")
+
 /** What one of Claude Code's own tools is doing, for the transcript. */
 function ownToolLabel(name: string, input: Record<string, unknown> = {}): [running: string, done: string] {
   if (name === "WebSearch") return [`Searching the web for "${String(input.query ?? "")}"`, `Searched the web for "${String(input.query ?? "")}"`]
   if (name === "WebFetch") return [`Reading ${hostOf(input.url)}`, `Read ${hostOf(input.url)}`]
-  if (name.startsWith("mcp__")) return [`Using ${name.split("__").slice(1).join(": ")}`, `Used ${name.split("__").slice(1).join(": ")}`]
+  if (name === "Bash") return [`Running ${oneLine(input.command)}`, `Ran ${oneLine(input.command)}`]
+  if (name === "Read") return [`Reading ${fileName(input.file_path)}`, `Read ${fileName(input.file_path)}`]
+  if (name === "Write") return [`Writing ${fileName(input.file_path)}`, `Wrote ${fileName(input.file_path)}`]
+  if (name === "Edit" || name === "MultiEdit" || name === "NotebookEdit") return [`Editing ${fileName(input.file_path ?? input.notebook_path)}`, `Edited ${fileName(input.file_path ?? input.notebook_path)}`]
+  if (name === "Glob" || name === "Grep") return ["Searching files", "Searched files"]
+  if (name === "Skill") return [`Using the ${said(input.skill) ?? said(input.command) ?? "a"} skill`, `Used the ${said(input.skill) ?? said(input.command) ?? "a"} skill`]
+  if (name === "Task" || name === "Agent") return [`Running a sub-agent${said(input.description) ? `: ${oneLine(input.description)}` : ""}`, `Ran a sub-agent${said(input.description) ? `: ${oneLine(input.description)}` : ""}`]
+  if (name.startsWith("mcp__")) return [`Using ${mcpName(name)}`, `Used ${mcpName(name)}`]
   return [`Using ${name}`, `Used ${name}`]
+}
+
+/** What one of Claude Code's own tools asks to do, for the user to allow or not in the panel, as Claude Code would ask in a terminal. */
+export function claudeAsk(name: string, input: Record<string, unknown>, request: Pick<ControlRequest, "title" | "description" | "permission_suggestions"> = {}): AgentAsk {
+  const always = Array.isArray(request.permission_suggestions) && request.permission_suggestions.length > 0
+  const ask = (title: string, detail?: string): AgentAsk => ({ title, ...(detail && { detail }), ...(always && { always }) })
+  const file = said(input.file_path) ?? said(input.notebook_path)
+  switch (name) {
+    case "Bash":
+      return ask(said(input.description) ? `Run a command: ${said(input.description)}` : "Run a command", said(input.command))
+    case "Write":
+      return ask(`Write ${fileName(file)}`, file)
+    case "Edit":
+    case "MultiEdit":
+    case "NotebookEdit":
+      return ask(`Edit ${fileName(file)}`, file)
+    case "Read":
+      return ask(`Read ${fileName(file)}`, file)
+    case "WebFetch":
+      return ask(`Read ${hostOf(input.url)}`, said(input.url))
+    case "Skill":
+      return ask(`Use the ${said(input.skill) ?? said(input.command) ?? "a"} skill`)
+    case "ExitPlanMode":
+      return ask("Carry out its plan", said(input.plan))
+    // A sandboxed command going online.
+    case "SandboxNetworkAccess":
+      return ask(`Connect to ${said(input.host) ?? "the internet"}`, "A command it runs wants to go online.")
+  }
+  if (name.startsWith("mcp__")) return ask(`Use ${mcpName(name)}`, inputText(input))
+  return ask(said(request.title) ?? `Use ${name}`, said(request.description) ?? inputText(input))
 }
 
 /** The user's message as Claude Code's stream-json takes it. */
@@ -192,21 +262,25 @@ async function runOnce(run: AgentRun): Promise<"ok" | "lost"> {
   await writeFile(instructions, request.instructions)
   await writeFile(mcp, JSON.stringify({ mcpServers: { [BRIDGE_SERVER]: { type: "http", url: run.mcpUrl } } }))
   const session = run.session ?? randomUUID()
+  // Fast mode is the picker's, on or off, whatever the user's own settings say.
+  const settings = request.fast !== undefined ? { fastMode: request.fast } : {}
   const args = [
-    ...QUIET,
+    ...STREAM,
     "--include-partial-messages",
+    // Sakura's tools, beside the user's own MCP servers.
     "--mcp-config",
     mcp,
-    "--tools",
-    OWN_TOOLS.join(","),
+    // Sakura's tools and the web run without asking; the rest as the user's own permission settings say.
     "--allowedTools",
-    [`${OUR_TOOLS}*`, ...OWN_TOOLS].join(","),
-    "--permission-mode",
-    "dontAsk",
-    // The user's hooks are for coding (a session start that says "this is a greenfield project").
-    // Fast mode is the picker's, on or off, whatever the user's own settings say.
-    "--settings",
-    JSON.stringify({ disableAllHooks: true, ...(request.fast !== undefined && { fastMode: request.fast }) }),
+    [`${OUR_TOOLS}*`, ...WEB_TOOLS].join(","),
+    "--disallowedTools",
+    FORM_TOOLS.join(","),
+    // What Claude Code would ask in a terminal comes as a control request, answered from the panel.
+    "--permission-prompt-tool",
+    "stdio",
+    // Asking first is the user's own default mode; full access: nothing asked.
+    ...(request.access === "full" ? ["--permission-mode", "bypassPermissions"] : []),
+    ...(Object.keys(settings).length ? ["--settings", JSON.stringify(settings)] : []),
     "--append-system-prompt-file",
     instructions,
     ...(run.session ? ["--resume", session] : ["--session-id", session]),
@@ -225,6 +299,8 @@ async function runOnce(run: AgentRun): Promise<"ok" | "lost"> {
   let paragraph = false
   let wrote = false
   const own = new Map<string, string>()
+  /** Its questions to the user still waiting, by Claude Code's request id. */
+  const waiting = new Map<string, AbortController>()
 
   const stop = () => endCommand(child)
   signal.addEventListener("abort", stop, { once: true })
@@ -238,6 +314,30 @@ async function runOnce(run: AgentRun): Promise<"ok" | "lost"> {
     run.emit({ type: "text", delta })
   }
 
+  const respond = (id: string, response: Record<string, unknown>) => {
+    if (child.stdin.writable) child.stdin.write(`${JSON.stringify({ type: "control_response", response: { subtype: "success", request_id: id, response } })}\n`)
+  }
+  const control = async (id: string, request: ControlRequest) => {
+    if (request.subtype === "can_use_tool" && request.tool_name) {
+      const input = request.input ?? {}
+      const toolUseID = request.tool_use_id
+      if (request.tool_name.startsWith(OUR_TOOLS)) return respond(id, { behavior: "allow", updatedInput: input, toolUseID })
+      const asked = new AbortController()
+      waiting.set(id, asked)
+      const answer = await run.ask(claudeAsk(request.tool_name, input, request), asked.signal)
+      waiting.delete(id)
+      // Withdrawn by Claude Code, or the request was stopped: nobody waits for the answer.
+      if (asked.signal.aborted || signal.aborted) return
+      if (answer === "deny") return respond(id, { behavior: "deny", message: "The user didn't allow this.", toolUseID })
+      const keep = answer === "always" && request.permission_suggestions?.length ? { updatedPermissions: request.permission_suggestions } : {}
+      return respond(id, { behavior: "allow", updatedInput: input, ...keep, toolUseID })
+    }
+    // Another MCP server's form, or a dialog of Claude Code's own: the panel has none to show, so it is declined.
+    if (request.subtype === "elicitation") return respond(id, { action: "decline" })
+    if (request.subtype === "request_user_dialog") return respond(id, { behavior: "cancelled" })
+    if (child.stdin.writable) child.stdin.write(`${JSON.stringify({ type: "control_response", response: { subtype: "error", request_id: id, error: `Cherry Blossom doesn't answer ${request.subtype}.` } })}\n`)
+  }
+
   onLines(child.stdout, (raw) => {
     let line: Line
     try {
@@ -246,6 +346,12 @@ async function runOnce(run: AgentRun): Promise<"ok" | "lost"> {
       return
     }
     switch (line.type) {
+      case "control_request":
+        if (line.request_id && line.request) void control(line.request_id, line.request)
+        break
+      case "control_cancel_request":
+        waiting.get(line.request_id)?.abort()
+        break
       case "system":
         if (line.subtype === "init") {
           if (line.session_id) run.setSession(line.session_id)
@@ -270,7 +376,7 @@ async function runOnce(run: AgentRun): Promise<"ok" | "lost"> {
           if (block.type === "text" && block.text && !streamed.has(line.message.id)) {
             text(block.text)
             paragraph = true
-          } else if (block.type === "tool_use" && block.id && block.name && !block.name.startsWith(OUR_TOOLS)) {
+          } else if (block.type === "tool_use" && block.id && block.name && !block.name.startsWith(OUR_TOOLS) && !UNSHOWN.has(block.name)) {
             const [running, done] = ownToolLabel(block.name, block.input)
             own.set(block.id, done)
             run.emit({ type: "tool_start", id: block.id, name: block.name, label: running })
@@ -301,7 +407,8 @@ async function runOnce(run: AgentRun): Promise<"ok" | "lost"> {
   })
 
   child.stdin.on("error", () => {})
-  child.stdin.write(userMessage(request.content))
+  // A session it carries on has the chat up to its last answer; a new one is told the chat so far.
+  child.stdin.write(userMessage(run.prompt(!run.session)))
 
   const code = await new Promise<number | null>((resolve) => {
     child.on("error", (error) => {
@@ -311,6 +418,7 @@ async function runOnce(run: AgentRun): Promise<"ok" | "lost"> {
     child.on("close", (c) => resolve(c))
   })
   signal.removeEventListener("abort", stop)
+  for (const asked of waiting.values()) asked.abort()
   for (const [id, done] of own) run.emit({ type: "tool_end", id, summary: `${done}: stopped`, isError: true })
   if (lost || (!ended && /no conversation found/i.test(stderr) && run.session)) return "lost"
   if (!ended && !signal.aborted) {

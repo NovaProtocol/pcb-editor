@@ -7,7 +7,8 @@ import type {
   StoredProject,
   StoredProjectSummary,
 } from "../../src/store/storage"
-import type { AgentEvent, AgentInfo, AgentRequest, AgentToolResult } from "../../src/ai/agents"
+import type { ChatSaveOutcome, ChatSummary, ChatWrite, StoredChat } from "../../src/store/chats"
+import type { AgentAnswer, AgentAsk, AgentEvent, AgentInfo, AgentRequest, AgentToolResult, ChatFolder } from "../../src/ai/agents"
 import type { McpToolResult } from "../mcp/calls"
 import type { UpdateStatus } from "../main/updater"
 
@@ -29,6 +30,16 @@ export interface DesktopProjects {
   onListChanged(listener: () => void): () => void
   /** Called whenever a project may have changed, by this window, another one, an assistant or another program. */
   onChanged(id: string, listener: () => void): () => void
+}
+
+/** The chats with the user's agents, on any project, as the main process keeps them (`main/chats.ts`): what `ChatSource` asks. */
+export interface DesktopChats {
+  list(project: string): Promise<ChatSummary[]>
+  load(project: string, chat: string): Promise<StoredChat | null>
+  save(project: string, chat: ChatWrite): Promise<ChatSaveOutcome>
+  remove(project: string, chat: string): Promise<void>
+  /** Called whenever a project's chats may have changed, by this window or another one. */
+  onChanged(project: string, listener: () => void): () => void
 }
 
 /** One tool call from an assistant, run by the hidden tools window. */
@@ -76,13 +87,17 @@ export interface DesktopModels {
   kicad(id: string): Promise<{ bytes: Uint8Array } | { error: string }>
 }
 
-/** What a window does for one request to an agent: shows its events and runs its tool calls. */
+/** What a window does for one request to an agent: shows its events, runs its tool calls and asks the user its questions. */
 export interface AgentTurnHandlers {
   onEvent(event: AgentEvent): void
   /** Run one of Sakura's tools on the open project, by the call's `id`. */
   callTool(id: number, name: string, args: Record<string, unknown>): Promise<AgentToolResult>
   /** The agent gave up on call `id`, or the request was stopped: stop it where it can be stopped. */
   onCancel(id: number): void
+  /** Ask the user, by the question's `id`, before one of the agent's own tools runs. */
+  ask(id: number, ask: AgentAsk): Promise<AgentAnswer>
+  /** The agent no longer waits for question `id`'s answer. */
+  onAskCancel(id: number): void
 }
 
 /** The user's own agents, run by the main process (`main/agents/`) for the chat panel. */
@@ -95,8 +110,16 @@ export interface DesktopAgents {
   /** One request, under this window's `turn` id: settles when the agent is done, fails or is stopped. */
   run(turn: string, request: AgentRequest, handlers: AgentTurnHandlers): Promise<void>
   stop(turn: string): void
-  /** A chat was deleted: forget its sessions with the agents. */
-  forget(chat: string): void
+  /** The chat's own folder, when agents worked in one and it is still there. */
+  folder(chat: string): Promise<ChatFolder | null>
+  /** A chat was deleted: forget its sessions with the agents, and move its folder to the Trash when `folder` (an empty one goes anyway). */
+  forget(chat: string, folder: boolean): void
+  /** The folders of a project's chats that agents left something in. */
+  projectFolders(project: string): Promise<ChatFolder[]>
+  /** A project was deleted: delete and forget its chats as `forget` does, their folders going to the Trash when `folders`. */
+  forgetProject(project: string, folders: boolean): void
+  /** A project moved to the account under a new id: its chats, their sessions and folders follow it. */
+  moveProject(from: string, to: string): Promise<void>
 }
 
 /** Who is signed in to Cherry Blossom in the app, for Sakura (`main/account.ts`). */
@@ -168,6 +191,7 @@ export interface DesktopApi {
   account: DesktopAccount
   telemetry: DesktopTelemetry
   projects: DesktopProjects
+  chats: DesktopChats
   tools: DesktopTools
   connect: DesktopConnect
   models: DesktopModels
@@ -187,6 +211,11 @@ export const CHANNELS = {
   since: "projects:since",
   listChanged: "projects:list-changed",
   changed: "projects:changed",
+  chatsList: "chats:list",
+  chatsLoad: "chats:load",
+  chatsSave: "chats:save",
+  chatsRemove: "chats:remove",
+  chatsChanged: "chats:changed",
   toolCall: "tools:call",
   toolCancel: "tools:cancel",
   toolResult: "tools:result",
@@ -202,10 +231,17 @@ export const CHANNELS = {
   agentRun: "agents:run",
   agentStop: "agents:stop",
   agentForget: "agents:forget",
+  agentFolder: "agents:folder",
+  agentProjectFolders: "agents:project-folders",
+  agentForgetProject: "agents:forget-project",
+  agentMoveProject: "agents:move-project",
   agentEvent: "agents:event",
   agentToolCall: "agents:tool-call",
   agentToolCancel: "agents:tool-cancel",
   agentToolResult: "agents:tool-result",
+  agentAsk: "agents:ask",
+  agentAskCancel: "agents:ask-cancel",
+  agentAskAnswer: "agents:ask-answer",
   accountState: "account:state",
   accountSignIn: "account:sign-in",
   accountSignOut: "account:sign-out",

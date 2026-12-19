@@ -9,7 +9,7 @@ import { Dashboard } from "./pages/Dashboard"
 import { Editor } from "./pages/Editor"
 import { EditorSkeleton } from "./pages/EditorSkeleton"
 import { AccountContext, type EditorAccount } from "./store/account"
-import { useCopilot } from "./store/copilotStore"
+import { takeSakuraHandover, useCopilot } from "./store/copilotStore"
 import { connectFabQuotes, type FabQuoteSource } from "./store/fabQuotes"
 import { AppUpdatesContext, type AppUpdates } from "./store/appUpdates"
 import { connectFeedback, type FeedbackSink } from "./store/feedback"
@@ -302,6 +302,8 @@ export function App({ managedAi, storage: given, initialPrompt, supplierParts, w
         const asked = viewInAddress()
         if (asked) useUi.getState().setView(asked)
         setLoad({ state: "ready" })
+        // Moved here from another place for Sakura, with the request that moved it: she takes it now.
+        takeSakuraHandover(route.id)
       })
       .catch((error: unknown) => {
         if (!current) return

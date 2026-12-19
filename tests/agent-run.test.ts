@@ -1,8 +1,9 @@
-import { afterEach, describe, expect, it } from "vitest"
+import { afterEach, describe, expect, it, vi } from "vitest"
 import { agentTools, runAgent } from "../src/ai/agentRun"
 import { agentChoice, agentModelKey, connectAgents, type AgentHandlers, type AgentInfo, type AgentPicks, type AgentRequest, type AgentSource } from "../src/ai/agents"
 import { clearHistory, type CopilotEvent } from "../src/ai/copilot"
 import { addComponent, createProject } from "../src/model/ops"
+import { activeEntries, useCopilot, type Entry } from "../src/store/copilotStore"
 import { connectProjectStorage, settleSaves, useProjectStore } from "../src/store/projectStore"
 import { openStoredProject, projectRecord } from "../src/store/storage"
 import { memoryStorage } from "./memoryStorage"
@@ -73,7 +74,7 @@ describe("a request to an agent", () => {
       h.onEvent({ type: "text", delta: " Done." })
     })
     const events: CopilotEvent[] = []
-    await runAgent("add an LED", { agent: "claude-code", model: "sonnet", effort: "high", fast: false, signal: new AbortController().signal, onEvent: (e) => events.push(e), chat: "chat-1" })
+    await runAgent("add an LED", { agent: "claude-code", model: "sonnet", effort: "high", fast: false, access: "full", signal: new AbortController().signal, onEvent: (e) => events.push(e), chat: "chat-1" })
     await settleSaves()
 
     expect(refs()).toEqual(["R1", "D1"])
@@ -82,7 +83,7 @@ describe("a request to an agent", () => {
     expect(answers[1]).toBe("Error: There is no tool no_such_tool here.")
 
     const [request] = requests
-    expect(request).toMatchObject({ agent: "claude-code", model: "sonnet", effort: "high", fast: false, chat: "chat-1", content: [{ type: "text", text: "add an LED" }] })
+    expect(request).toMatchObject({ agent: "claude-code", model: "sonnet", effort: "high", fast: false, access: "full", chat: "chat-1", project: api().project!.id, content: [{ type: "text", text: "add an LED" }] })
     expect(request.instructions).toMatch(/^You are working inside Cherry Blossom/)
     expect(request.instructions).toMatch(/no supplier lookup/)
     expect(request.tools.map((t) => t.name)).toEqual(agentTools().map((t) => t.name))
@@ -126,6 +127,60 @@ describe("a request to an agent", () => {
   })
 })
 
+describe("an agent's own tools", () => {
+  it("are asked of the user, and refused when nobody can answer or the request is stopped", async () => {
+    await setup()
+    const answers: string[] = []
+    scripted(async (_request, h) => {
+      answers.push(await h.ask({ title: "Run a command", detail: "ls" }, h.signal))
+    })
+    const asked: string[] = []
+    await runAgent("list", { agent: "claude-code", signal: new AbortController().signal, onEvent: () => {}, chat: "chat-ask", ask: async (a) => (asked.push(a.title), "always") })
+    // No one to ask: refused.
+    await runAgent("list", { agent: "claude-code", signal: new AbortController().signal, onEvent: () => {}, chat: "chat-ask" })
+    // Stopped while asking: refused, whatever comes after.
+    const controller = new AbortController()
+    await runAgent("list", { agent: "claude-code", signal: controller.signal, onEvent: () => {}, chat: "chat-ask", ask: async () => (controller.abort(), "allow") })
+    expect(asked).toEqual(["Run a command"])
+    expect(answers).toEqual(["always", "deny", "deny"])
+  })
+
+  it("wait in the panel for the user's word, which then reads as a step of the turn", async () => {
+    await setup()
+    const projectId = api().project!.id
+    const answers: string[] = []
+    const sent = scripted(async (_request, h) => {
+      answers.push(await h.ask({ title: "Run a command", detail: "make flash", always: true }, h.signal))
+      answers.push(await h.ask({ title: "Use github: create_issue" }, h.signal))
+    })
+    await Promise.resolve()
+    useCopilot.getState().send(projectId, "flash it")
+    const pending = () =>
+      vi.waitFor(() => {
+        const found = activeEntries(useCopilot.getState(), projectId)?.find((e): e is Extract<Entry, { kind: "ask" }> => e.kind === "ask")
+        if (!found) throw new Error("Nothing asked yet.")
+        return found
+      })
+    const first = await pending()
+    expect(first).toMatchObject({ kind: "ask", agent: "Claude Code", title: "Run a command", detail: "make flash", always: true })
+    useCopilot.getState().answerAsk(first.id, "always")
+    const second = await pending()
+    expect(second).toMatchObject({ title: "Use github: create_issue", always: false })
+    // Stopped before an answer: the agent hears no.
+    useCopilot.getState().stop()
+    await vi.waitFor(() => expect(useCopilot.getState().runningProject).toBeNull())
+    expect(answers).toEqual(["always", "deny"])
+    // Nothing picked: full access.
+    expect(sent[0].access).toBe("full")
+    const steps = activeEntries(useCopilot.getState(), projectId)!.filter((e) => e.kind === "tool")
+    expect(steps.map((e) => e.kind === "tool" && [e.label, e.status])).toEqual([
+      ["Always allowed: Run a command", "ok"],
+      ["Not answered: Use github: create_issue", "error"],
+    ])
+    useCopilot.getState().newChat(projectId)
+  })
+})
+
 describe("what the user picked for an agent", () => {
   const levels = [
     { id: "low", name: "Low" },
@@ -142,10 +197,18 @@ describe("what the user picked for an agent", () => {
       { id: "luna", name: "Luna", efforts: levels, defaultEffort: "low" },
     ],
   }
-  const picks = (p: Partial<AgentPicks>): AgentPicks => ({ agentModels: {}, agentEfforts: {}, agentFast: {}, agentCustomModels: {}, ...p })
+  const picks = (p: Partial<AgentPicks>): AgentPicks => ({ agentModels: {}, agentEfforts: {}, agentFast: {}, agentCustomModels: {}, agentAccess: {}, ...p })
 
-  it("is the agent's own default, sending nothing, until something is picked", () => {
-    expect(agentChoice(claude, picks({}))).toEqual({ model: claude.models[0], fast: false, request: { fast: false } })
+  it("is the agent's own default, sending nothing but its access, until something is picked", () => {
+    expect(agentChoice(claude, picks({}))).toEqual({ model: claude.models[0], fast: false, access: "full", request: { fast: false, access: "full" } })
+  })
+
+  it("has full access unless asking first is picked for the agent", () => {
+    expect(agentChoice(claude, picks({ agentAccess: { "claude-code": "ask" } })).request.access).toBe("ask")
+    expect(agentChoice(claude, picks({ agentAccess: { codex: "ask" } })).access).toBe("full")
+    // An access the app no longer has (working freely in the folder) is the default again.
+    expect(agentChoice(claude, picks({ agentAccess: { "claude-code": "folder" as never } })).access).toBe("full")
+    expect(agentChoice(claude, picks({ agentAccess: { "claude-code": "bypass" as never } })).access).toBe("full")
   })
 
   it("sends the model, the effort and fast mode picked, each where the model has it", () => {
@@ -153,20 +216,20 @@ describe("what the user picked for an agent", () => {
     expect(fast).toMatchObject({ effort: { id: "high" }, fast: true, request: { effort: "high", fast: true } })
     // Sonnet has no fast mode: none is sent, whatever was picked for the agent.
     const sonnet = agentChoice(claude, picks({ agentModels: { "claude-code": "sonnet" }, agentFast: { "claude-code": true } }))
-    expect(sonnet).toEqual({ model: claude.models[1], fast: null, request: { model: "sonnet" } })
+    expect(sonnet).toEqual({ model: claude.models[1], fast: null, access: "full", request: { model: "sonnet", access: "full" } })
   })
 
   it("shows a model's default effort without sending it, and drops an effort it no longer takes", () => {
     expect(agentChoice(claude, picks({ agentModels: { "claude-code": "luna" } }))).toMatchObject({ effort: { id: "low" }, request: { model: "luna" } })
     const gone = agentChoice(claude, picks({ agentModels: { "claude-code": "sonnet" }, agentEfforts: { [agentModelKey("claude-code", "sonnet")]: "max" } }))
     expect(gone.effort).toBeUndefined()
-    expect(gone.request).toEqual({ model: "sonnet" })
+    expect(gone.request).toEqual({ model: "sonnet", access: "full" })
   })
 
   it("runs a model typed in by name, for an agent that takes one, and else its default", () => {
     const typed = picks({ agentModels: { "claude-code": "claude-opus-4-6" }, agentCustomModels: { "claude-code": ["claude-opus-4-6"] } })
-    expect(agentChoice(claude, typed)).toEqual({ custom: "claude-opus-4-6", fast: null, request: { model: "claude-opus-4-6" } })
-    expect(agentChoice({ ...claude, customModels: undefined }, typed).request).toEqual({ fast: false })
+    expect(agentChoice(claude, typed)).toEqual({ custom: "claude-opus-4-6", fast: null, access: "full", request: { model: "claude-opus-4-6", access: "full" } })
+    expect(agentChoice({ ...claude, customModels: undefined }, typed).request).toEqual({ fast: false, access: "full" })
     // A model picked that the agent no longer lists, and the user didn't type: its default.
     expect(agentChoice(claude, picks({ agentModels: { "claude-code": "retired" } })).model?.id).toBe("default")
   })

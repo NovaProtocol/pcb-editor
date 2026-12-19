@@ -2,11 +2,14 @@ import { existsSync } from "node:fs"
 import { mkdir, readFile, rm, stat, writeFile } from "node:fs/promises"
 import os from "node:os"
 import path from "node:path"
+import type { DatabaseSync } from "node:sqlite"
 import { app, autoUpdater, BrowserWindow, clipboard, dialog, ipcMain, Menu, net, Notification, protocol, safeStorage, shell, type IpcMainEvent, type IpcMainInvokeEvent, type MenuItemConstructorOptions } from "electron"
-import type { AgentRequest, AgentToolResult } from "../../src/ai/agents"
+import type { AgentAnswer, AgentRequest, AgentToolResult } from "../../src/ai/agents"
 import { CHANNELS, type ConnectInfo } from "../shared/api"
 import { Account, type SavedSession, type SessionStore } from "./account"
 import { AgentManager } from "./agents/manager"
+import { ChatStore } from "./chats"
+import { openState } from "./db"
 import { isApiRequest, proxyApi } from "./apiProxy"
 import { cloudFor, type Cloud } from "./cloud"
 import { kicadModels } from "./kicadModels"
@@ -92,6 +95,9 @@ async function saveSettings() {
 
 let settings: Settings
 let projects: ProjectFolder
+/** The app's own state on this computer (`db.ts`): the chats with the user's agents, and their sessions and folders. */
+let state: DatabaseSync
+let chats: ChatStore
 let tools: ToolRunner
 let agents: AgentManager
 let cloud: Cloud
@@ -168,8 +174,12 @@ async function start() {
     projectChanged: (id) => broadcast(CHANNELS.changed, id),
   })
   projects.watch()
+  state = openState(path.join(app.getPath("userData"), "state.sqlite"))
+  chats = new ChatStore(state, { changed: (project) => broadcast(CHANNELS.chatsChanged, project) })
   tools = new ToolRunner(`${ORIGIN}/tools.html`, PRELOAD)
-  agents = new AgentManager({ userData: app.getPath("userData"), appVersion: app.getVersion(), stdioScript: agentStdioScript(), electron: process.execPath })
+  // The app's hidden folder in the home folder, for what the user may want to reach outside it (the chats' folders the user's agents work in); inside the throwaway user data for the tests.
+  const agentFolder = path.join(userDataFlag ? app.getPath("userData") : app.getPath("home"), ".cherryblossom", "chats")
+  agents = new AgentManager({ userData: app.getPath("userData"), db: state, folder: agentFolder, trash: (file) => shell.trashItem(file), appVersion: app.getVersion(), stdioScript: agentStdioScript(), electron: process.execPath })
   agents.onChanged((list) => broadcast(CHANNELS.agentsChanged, list))
   handleIpc()
   guardNavigation()
@@ -212,6 +222,7 @@ app.on("will-quit", () => {
   projects?.close()
   tools?.close()
   agents?.close()
+  state?.close()
   telemetry?.close()
   account?.cancelSignIn()
   void mcp?.close()
@@ -407,6 +418,10 @@ function handleIpc() {
   handle(CHANNELS.replace, (_e, id: string, baseRevision: number, record) => projects.replace(id, baseRevision, record))
   handle(CHANNELS.remove, (_e, id: string) => projects.remove(id))
   handle(CHANNELS.since, (_e, id: string, after: number) => projects.since(id, after))
+  handle(CHANNELS.chatsList, (_e, project: string) => chats.list(String(project)))
+  handle(CHANNELS.chatsLoad, (_e, project: string, chat: string) => chats.load(String(project), String(chat)))
+  handle(CHANNELS.chatsSave, (_e, project: string, chat) => chats.save(String(project), chat))
+  handle(CHANNELS.chatsRemove, (_e, project: string, chat: string) => chats.remove(String(project), String(chat)))
   handle(CHANNELS.saveExport, (_e, name: string, bytes: Uint8Array) => saveExport(name, bytes))
   // Through Chromium's network stack, so the system's proxy and certificates apply.
   const kicadModel = kicadModels({ cacheDir: path.join(app.getPath("userData"), "models", "kicad"), fetch: (url, init) => net.fetch(url, init) })
@@ -495,6 +510,11 @@ const stopped = new Set<string>()
 const agentCalls = new Map<number, (result: AgentToolResult) => void>()
 let nextAgentCall = 0
 
+/** The agents' questions to the user that a window hasn't answered yet, by question id. */
+const agentAsks = new Map<number, (answer: AgentAnswer) => void>()
+let nextAgentAsk = 0
+const ANSWERS = new Set<unknown>(["allow", "always", "deny"])
+
 /** Requests to agents run in the main process; their tool calls run in the window that asked, on its open project. */
 function handleAgents(handle: Handle, on: On) {
   handle(CHANNELS.agentsList, () => agents.list())
@@ -542,6 +562,23 @@ function handleAgents(handle: Handle, on: On) {
             signal.addEventListener("abort", cancel, { once: true })
             send(CHANNELS.agentToolCall, turn, id, name, args)
           }),
+        ask: (ask, signal) =>
+          new Promise<AgentAnswer>((resolve) => {
+            if (sender.isDestroyed() || signal.aborted) return resolve("deny")
+            const id = ++nextAgentAsk
+            const done = (answer: AgentAnswer) => {
+              agentAsks.delete(id)
+              signal.removeEventListener("abort", cancel)
+              resolve(answer)
+            }
+            const cancel = () => {
+              send(CHANNELS.agentAskCancel, turn, id)
+              done("deny")
+            }
+            agentAsks.set(id, done)
+            signal.addEventListener("abort", cancel, { once: true })
+            send(CHANNELS.agentAsk, turn, id, { title: String(ask.title), ...(ask.detail && { detail: String(ask.detail) }), ...(ask.always && { always: true }) })
+          }),
       })
       .finally(() => {
         sender.off("destroyed", gone)
@@ -572,12 +609,25 @@ function handleAgents(handle: Handle, on: On) {
     const ok = result && Array.isArray(result.content)
     agentCalls.get(id)?.(ok ? { content: result.content, isError: !!result.isError } : { content: [{ type: "text", text: "The tool gave no answer." }], isError: true })
   })
+  on(CHANNELS.agentAskAnswer, (_e, id: number, answer: unknown) => agentAsks.get(id)?.(ANSWERS.has(answer) ? (answer as AgentAnswer) : "deny"))
   on(CHANNELS.agentStop, (event, turn: string) => {
     const key = `${event.sender.id}:${String(turn)}`
     stopped.add(key)
     agents.stop(key)
   })
-  on(CHANNELS.agentForget, (_e, chat: string) => agents.forget(String(chat)))
+  handle(CHANNELS.agentFolder, (_e, chat: string) => agents.folderOf(String(chat)))
+  on(CHANNELS.agentForget, (_e, chat: string, folder: unknown) => agents.forget(String(chat), { folder: folder === true }))
+  handle(CHANNELS.agentProjectFolders, (_e, project: string) => agents.projectFolders(String(project)))
+  // A project deleted, in either place: its chats with the agents go with it.
+  on(CHANNELS.agentForgetProject, (_e, project: string, folders: unknown) => {
+    agents.forgetProject(String(project), { folders: folders === true })
+    chats.removeProject(String(project))
+  })
+  // A project moved to the account: its chats with the agents follow it.
+  handle(CHANNELS.agentMoveProject, (_e, from: string, to: string) => {
+    chats.moveProject(String(from), String(to))
+    agents.moveProject(String(from), String(to))
+  })
 }
 
 /** The agents' stdio bridge, for an agent that only starts local MCP commands. */

@@ -1,14 +1,17 @@
-import type { AgentInfo, AgentModel } from "../../../src/ai/agents"
+import type { AgentAsk, AgentInfo, AgentModel } from "../../../src/ai/agents"
 import { BRIDGE_SERVER } from "./bridge"
 import { RpcError, rpcPeer, within } from "./jsonRpc"
 import { ask, endCommand, startCommand } from "./process"
-import { firstLine, lastLines, missing, namedEfforts, type AgentDriver, type AgentRun } from "./types"
+import { firstLine, lastLines, missing, namedEfforts, said, type AgentDriver, type AgentRun } from "./types"
 
 // Every other agent, through the Agent Client Protocol (agentclientprotocol.com), the open protocol
 // Zed made for editors to run agents: JSON-RPC over the agent's stdio. One process a request,
-// carrying the chat's session on with `session/load` where the agent can. The agent is given
-// Sakura's tools as an MCP server, and the app grants no files and no terminal: what the agent's
-// own tools would do to the computer it asks first, and is refused, but for the web.
+// carrying the chat's session on with `session/load` where the agent can. The agent runs with its
+// own setup (its MCP servers, extensions and tools) and is given Sakura's tools as one more MCP
+// server. The app lends it no files and no terminal of its own: the agent uses its own tools, and
+// what it asks permission for, the app answers as the access the user picked says (the protocol
+// has no common modes for it): Sakura's tools and the web always run; on full access, everything.
+// The rest it asks the user in the panel.
 
 interface AcpAgent {
   id: string
@@ -143,11 +146,24 @@ const START_MS = 30_000
 const OURS = /cherry[-_ ]?blossom/i
 /** The kinds agents give an MCP tool's call. A shell command or an edit is never ours, whatever its title names. */
 const MCP_KINDS = new Set([undefined, "", "other"])
-/** The agent's own tools the app lets run: the web, and thinking. */
+/** The agent's own tools that run without asking: the web, and thinking. */
 const ALLOWED_KINDS = new Set(["fetch", "search", "think"])
 
 type Option = { optionId: string; kind: string }
-type ToolCall = { toolCallId: string; title?: string; kind?: string; status?: string }
+type ToolCall = { toolCallId: string; title?: string; kind?: string; status?: string; rawInput?: unknown; locations?: { path?: unknown }[] }
+
+/** What an agent's own tool asks to do, for the user to allow or not in the panel. */
+export function acpAsk(call: ToolCall | undefined, options: Option[]): AgentAsk {
+  const input = call?.rawInput && typeof call.rawInput === "object" ? (call.rawInput as Record<string, unknown>) : {}
+  const command = said(input.command) ?? (Array.isArray(input.command) ? input.command.filter((c) => typeof c === "string").join(" ") : undefined)
+  const title = said(call?.title)
+  const paths = [...new Set((call?.locations ?? []).flatMap((l) => (said(l?.path) ? [said(l.path)!] : [])))].filter((p) => p !== title)
+  const detail = command || paths.join("\n") || undefined
+  const always = options.some((o) => o.kind === "allow_always")
+  // A folder for a title (OpenCode's, asking to reach outside its own): what it wants is to reach it.
+  const shown = title && /^(?:[/~]|[A-Za-z]:[\\/])\S*$/.test(title) ? `Access ${title}` : title
+  return { title: shown ?? "Use a tool", ...(detail && detail !== title && { detail }), ...(always && { always }) }
+}
 
 const isOurs = (call: ToolCall | undefined) => !!call && MCP_KINDS.has(call.kind) && OURS.test(call.title ?? "")
 
@@ -211,13 +227,16 @@ function acpDriver(agent: AcpAgent): AgentDriver {
         if (!over) report(`${agent.name} stopped: ${error.message}`)
       })
 
-      peer.onRequest((method, params: { toolCall?: ToolCall; options?: Option[] }) => {
+      peer.onRequest(async (method, params: { toolCall?: ToolCall; options?: Option[] }) => {
         if (method === "session/request_permission") {
           if (signal.aborted) return { outcome: { outcome: "cancelled" } }
           const call = params.toolCall
-          const allow = isOurs(call) || ALLOWED_KINDS.has(call?.kind ?? "")
           const options = params.options ?? []
-          const pick = allow ? (options.find((o) => o.kind === "allow_once") ?? options.find((o) => o.kind === "allow_always")) : (options.find((o) => o.kind === "reject_once") ?? options.find((o) => o.kind === "reject_always"))
+          const find = (...kinds: string[]) => kinds.map((kind) => options.find((o) => o.kind === kind)).find(Boolean)
+          // On full access, `ask` allows at once.
+          const answer = isOurs(call) || ALLOWED_KINDS.has(call?.kind ?? "") ? "allow" : await run.ask(acpAsk(call, options), signal)
+          if (signal.aborted) return { outcome: { outcome: "cancelled" } }
+          const pick = answer === "always" ? find("allow_always", "allow_once") : answer === "allow" ? find("allow_once", "allow_always") : find("reject_once", "reject_always")
           return pick ? { outcome: { outcome: "selected", optionId: pick.optionId } } : { outcome: { outcome: "cancelled" } }
         }
         throw new RpcError(`Cherry Blossom doesn't offer ${method}.`, -32601)
@@ -303,7 +322,7 @@ function acpDriver(agent: AcpAgent): AgentDriver {
         // The protocol has no system prompt: a session's first message carries the instructions.
         const prompt: unknown[] = fresh ? [{ type: "text", text: `[Cherry Blossom's instructions for this chat, not the user's words]\n\n${run.request.instructions}\n\n[The user's message follows.]` }] : []
         let droppedImages = 0
-        for (const c of run.request.content) {
+        for (const c of run.prompt(fresh)) {
           if (c.type === "text") prompt.push({ type: "text", text: c.text })
           else if (caps.promptCapabilities?.image) prompt.push({ type: "image", mimeType: c.mediaType, data: c.base64 })
           else droppedImages++

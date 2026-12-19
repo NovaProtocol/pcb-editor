@@ -1,5 +1,5 @@
 import type { ConvexReactClient } from "convex/react"
-import type { ChangesEvent, HistorySource, LockSource, PresenceSource, ProjectStorage, RemoteBatch, SharingSource } from "../../../src"
+import type { ChangesEvent, ChatSource, ChatSummary, HistorySource, LockSource, PresenceSource, ProjectStorage, RemoteBatch, SharingSource } from "../../../src"
 import { api, type StorageId } from "./api"
 import { batchChanges, fetchGzipText, listingOf, loadDesign, pushBatch, sendWhole, type DesignCalls } from "./files"
 
@@ -12,7 +12,8 @@ import { batchChanges, fetchGzipText, listingOf, loadDesign, pushBatch, sendWhol
  * who else is on the project, who it is shared with, its versions and the board lease. Loading a project is a one-off
  * read: the editor owns the open copy, and applies the log to it.
  *
- * Sakura's chats stay in the panel, as they do for the projects on this computer: the app's agents keep their own.
+ * Sakura's chats are kept here, with the project, as the website keeps them: they follow the user to the website and any
+ * other computer. The chats with the user's own agents stay on this computer (`main/chats.ts`).
  */
 export function cloudStorage(convex: ConvexReactClient, { siteUrl }: { siteUrl: string }): ProjectStorage {
   const calls: DesignCalls = {
@@ -79,6 +80,24 @@ export function cloudStorage(convex: ConvexReactClient, { siteUrl }: { siteUrl: 
     presence: cloudPresence(convex),
     history: cloudHistory(convex),
     locks: cloudLocks(convex),
+    chats: cloudChats(convex),
+  }
+}
+
+/**
+ * Sakura's chats on the account's projects: the list is a subscription, a chat a one-off read, and saving and deleting
+ * mutations. A save carries only the parts of the chat that changed, on top of the `updatedAt` the page last had.
+ */
+function cloudChats(convex: ConvexReactClient): ChatSource {
+  return {
+    // Out of reach reads as no chats: the panel still works with the ones in the page.
+    watch: (projectId, listener, onError) => watchValue<{ id: string }, ChatSummary[] | null>(convex, api.chats.list, { id: projectId }, (chats) => listener(chats ?? []), onError),
+    load: (projectId, chatId) => convex.query(api.chats.get, { id: projectId, chatId }),
+    save: (projectId, chat) =>
+      convex.mutation(api.chats.save, { id: projectId, chatId: chat.id, title: chat.title, createdAt: chat.createdAt, base: chat.base, count: chat.count, parts: chat.parts }),
+    async remove(projectId, chatId) {
+      await convex.mutation(api.chats.remove, { id: projectId, chatId })
+    },
   }
 }
 

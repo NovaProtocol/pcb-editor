@@ -1,6 +1,6 @@
 import { StrictMode, useEffect, useMemo, useState } from "react"
 import { createRoot } from "react-dom/client"
-import { App, type AppUpdates, type EditorAccount, type ProjectPlace } from "../../src"
+import { App, type AppUpdates, type EditorAccount, type ProjectPlace, type ProjectRecord } from "../../src"
 import { leaveFor } from "../../src/App"
 import { EditorSkeleton } from "../../src/pages/EditorSkeleton"
 import { useAccount } from "../../src/store/accountStore"
@@ -26,9 +26,13 @@ import "./desktop.css"
  * Projects are in two places, each its own page (`places`): the projects folder on this computer (`/`, `/p/<id>`), and,
  * signed in, the account's (`/cloud`, `/cloud/p/<id>`), the ones the website keeps, shared and edited live with everyone
  * who has them open, here or on the website (`cloud/`).
+ *
+ * Chats are kept by who they are with: Sakura's with the project in the account, so a project of this computer's moves
+ * there the first time she is asked about it (`moveToAccount`); the user's agents' on this computer, on either place's
+ * projects (`agents`). The folder's projects are the user's own, for their own agents.
  */
 const desktop = window.desktop
-const agents = desktopAgents(desktop.agents)
+const agents = desktopAgents(desktop.agents, desktop.chats)
 const partModels = desktopPartModels(desktop.models)
 const supplierParts = desktopSupplierParts(desktop.account)
 const web = desktopWeb(desktop.account)
@@ -58,11 +62,38 @@ function editorAccount(state: AccountState): EditorAccount {
   return { user: { id, name, email, pictureUrl }, settingsUrl, signOut: () => void desktop.account.signOut() }
 }
 
-/** This computer's projects, as the editor stores them: the projects folder the main process keeps. */
-const computerStorage = desktopStorage(desktop.projects)
-
 /** The 3D model files and pictures added to this computer's projects: the editor's own store, in the page's IndexedDB. */
 const computerFiles = browserModelFiles()
+
+/** A project moved to the account by the page before, to go from the folder now that no page shows it (`moveToAccount`). */
+const MOVED_KEY = "cherryblossom:desktop:moved-to-account"
+
+/**
+ * Move a project of this computer's to the account, the first time Sakura is asked about it: her chats are kept there,
+ * never on this computer. The copy is made there with its dates and the files it names, the chats with the user's
+ * agents follow it, and the project here goes to the Trash once its page has gone to the copy (the next page does
+ * that), so no window shows it vanish under it.
+ */
+async function moveToAccount(id: string, record: ProjectRecord): Promise<{ id: string; address: string }> {
+  const state = await desktop.account.state()
+  if (!state.user) throw new Error("Sign in to your account to use Sakura.")
+  const here = (await desktop.projects.list()).find((p) => p.id === id)
+  const { storage, modelFiles } = await cloudFor(state)
+  const { id: to } = await storage.create(record, here && { createdAt: here.createdAt, updatedAt: here.updatedAt })
+  await copyFiles(record.content, { store: computerFiles, projectId: id }, { store: modelFiles, projectId: to })
+  await desktop.agents.moveProject(id, to)
+  sessionStorage.setItem(MOVED_KEY, id)
+  return { id: to, address: `${CLOUD}/p/${to}` }
+}
+
+const moved = sessionStorage.getItem(MOVED_KEY)
+if (moved) {
+  sessionStorage.removeItem(MOVED_KEY)
+  desktop.projects.remove(moved).catch((error: unknown) => console.warn("Couldn't remove a project moved to the account from the projects folder", error))
+}
+
+/** This computer's projects, as the editor stores them: the projects folder the main process keeps. */
+const computerStorage = desktopStorage(desktop.projects, moveToAccount)
 
 type Connection = { storage: ReturnType<typeof cloudStorage>; modelFiles: ReturnType<typeof cloudModelFiles> }
 /** A connection to the account's projects for this page, made the first time something asks for one (one, however many ask at once). */

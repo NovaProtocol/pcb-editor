@@ -2,13 +2,18 @@ import type { ProjectStorage } from "../../src/store/storage"
 import { browserPresence } from "../../src/store/presence"
 import type { DesktopProjects } from "../shared/api"
 
+const asError = (error: unknown) => (error instanceof Error ? error : new Error(String(error)))
+
 /**
  * The editor's `ProjectStorage` on the projects folder the main process keeps (`main/projects.ts`).
  * Every window of the app, and every assistant's tool call, edits through it, so each window follows
  * the others' batches as it would a collaborator's: told that a project changed, it asks for what
  * came after the revision it holds.
+ *
+ * It keeps no Sakura chats: those are the account's. A project Sakura is asked about moves there
+ * (`moveToAccount`, `main.tsx`); the chats with the user's agents are kept with the agents (`agents.ts`).
  */
-export function desktopStorage(projects: DesktopProjects): ProjectStorage {
+export function desktopStorage(projects: DesktopProjects, moveToAccount?: ProjectStorage["moveToAccount"]): ProjectStorage {
   return {
     // The editor's copy for project files in a folder on this computer.
     location: "folder",
@@ -17,7 +22,7 @@ export function desktopStorage(projects: DesktopProjects): ProjectStorage {
       const emit = () =>
         void projects.list().then(
           (list) => !closed && listener(list),
-          (error: unknown) => !closed && onError(error instanceof Error ? error : new Error(String(error))),
+          (error: unknown) => !closed && onError(asError(error)),
         )
       const off = projects.onListChanged(emit)
       emit()
@@ -51,7 +56,7 @@ export function desktopStorage(projects: DesktopProjects): ProjectStorage {
           else closed = true
           listener(event)
         } catch (error) {
-          if (!closed) onError(error instanceof Error ? error : new Error(String(error)))
+          if (!closed) onError(asError(error))
         } finally {
           running = false
           if (again && !closed) {
@@ -69,5 +74,6 @@ export function desktopStorage(projects: DesktopProjects): ProjectStorage {
     },
     // The app's windows see each other's faces and selections on a project, as a browser's tabs do.
     presence: browserPresence(),
+    ...(moveToAccount && { moveToAccount }),
   }
 }

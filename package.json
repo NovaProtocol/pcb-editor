@@ -1,7 +1,7 @@
 {
   "name": "cherryblossom-editor",
   "private": true,
-  "version": "0.7.0",
+  "version": "0.7.1",
   "type": "module",
   "license": "AGPL-3.0-or-later",
   "description": "Cherry Blossom for desktop: an open-source schematic and PCB editor for macOS, Windows and Linux, built for AI, offline, with an MCP server for your own assistant: schematic capture, layout, autorouting, copper pours, checks, a 3D view, and Gerber, KiCad, Altium and STEP export.",

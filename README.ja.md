@@ -101,9 +101,8 @@
 すべてのバージョンは[リリースページ](https://github.com/cherryblossomhq/pcb-editor/releases)にあります。
 
 > [!NOTE]
-> **インストーラーはまだ開発者証明書で署名されていません。** macOS では一度アプリを開いてから、
-> 「システム設定 > プライバシーとセキュリティ > このまま開く」で許可してください。Windows では、
-> SmartScreen で「詳細情報 > 実行」を選んでください。
+> **macOS アプリは Apple による署名と公証を受けています。** Windows のインストーラーはまだ開発者証明書で
+> 署名されていません。SmartScreen で「詳細情報 > 実行」を選んでください。
 
 **プロジェクトの保存場所。** 各プロジェクトは `~/Documents/Cherry Blossom` にある `.json` ファイルで、
 エディタの「Project file」ダウンロードと同じ形式です。File > Change Projects Folder… でフォルダを

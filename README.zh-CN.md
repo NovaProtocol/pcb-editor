@@ -95,7 +95,7 @@
 所有版本都在 [Releases 页面](https://github.com/cherryblossomhq/pcb-editor/releases)上。
 
 > [!NOTE]
-> **安装包暂未使用开发者证书签名。** 在 macOS 上，先打开一次应用，然后在「系统设置 > 隐私与安全性 > 仍要打开」中允许它运行。在 Windows 上，在 SmartScreen 提示中选择「更多信息 > 仍要运行」。
+> **macOS 应用已签名并通过 Apple 公证。** Windows 安装包暂未使用开发者证书签名：在 SmartScreen 提示中选择「更多信息 > 仍要运行」。
 
 **项目存放在哪里。** 每个项目都是 `~/Documents/Cherry Blossom` 中的一个 `.json` 文件，格式与编辑器中下载的“Project file”相同。File > Change Projects Folder… 可以把项目文件夹改到任意位置，File > Open Project File… 可以打开其他位置的项目文件；应用还会跟踪其他程序对该文件夹所做的修改，因此它可以放在 Dropbox、iCloud Drive 或 git 仓库中。
 

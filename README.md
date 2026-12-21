@@ -100,9 +100,9 @@
 Every version is on the [releases page](https://github.com/cherryblossomhq/pcb-editor/releases).
 
 > [!NOTE]
-> **The installers aren't signed with a developer certificate yet.** On macOS,
-> open the app once, then allow it in System Settings > Privacy & Security >
-> Open Anyway. On Windows, choose More info > Run anyway in SmartScreen.
+> **The macOS app is signed and notarized by Apple.** The Windows installers
+> aren't signed with a developer certificate yet: choose More info > Run anyway
+> in SmartScreen.
 
 **Where your projects live.** Each project is a `.json` file in
 `~/Documents/Cherry Blossom`, in the same format as the editor's "Project file"

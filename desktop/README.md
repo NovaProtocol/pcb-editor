@@ -31,10 +31,9 @@ The editor as a desktop app for macOS, Windows and Linux, built with Electron.
   from its menu on the projects page.
 
 > [!NOTE]
-> **Beta.** The installers aren't signed with a developer certificate yet.
-> On macOS, open the app once, then allow it in System Settings > Privacy &
-> Security > Open Anyway. On Windows, choose More info > Run anyway in
-> SmartScreen.
+> **Beta.** The macOS app is signed and notarized by Apple. The Windows
+> installers aren't signed with a developer certificate yet: choose More info >
+> Run anyway in SmartScreen.
 
 ## Your agent in the AI panel
 

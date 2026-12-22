@@ -162,6 +162,9 @@ describe("an Altium or EAGLE design through the import", () => {
     expect(eagle.given[0].board?.path).toBe("Board.brd")
     expect(eagle.given[0].schematics.map((f) => f.path)).toEqual(["Board.sch"])
     expect(events.filter((e) => e.type === "progress").map((e) => e.type === "progress" && e.format)).toContain("eagle")
+    // The bar's pace (#265): building is told the size of every file the converter reads, the board and the schematic.
+    const size = new TextEncoder().encode(EAGLE()).length * 2
+    expect(events.find((e) => e.type === "progress" && e.phase === "building")).toMatchObject({ bytes: size })
     const { summary, project } = doneOf(events)
     expect(summary.status).toBe("imported")
     expect(summary.format).toBe("eagle")

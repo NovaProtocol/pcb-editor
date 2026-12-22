@@ -3,7 +3,7 @@ import { join } from "node:path"
 import { describe, expect, it, vi } from "vitest"
 import { startImport } from "../src/kicadImport/client"
 import { runImport, type BoardImporter, type ProjectBytes, type ProjectImporter } from "../src/kicadImport/engine"
-import type { Phase, WorkerEvent } from "../src/kicadImport/protocol"
+import type { Phase, ProgressEvent, WorkerEvent } from "../src/kicadImport/protocol"
 import { PLAIN_NAMES } from "../src/kicadImport/summary"
 import { EXTENSION_NAMES as SCHEMATIC_NAMES } from "../src/model/kicad/schematic"
 import { board, footprint, pad, REFUSED_BOARD } from "./kicad-board-fixtures"
@@ -237,6 +237,13 @@ ${LIB_R.replace('"Device:R"', '"R"')}
     expect(alone.project).toBeNull()
   })
 
+  it("tells the bar the size of every file building reads: the board and the project's files, or a schematic alone (#265)", async () => {
+    const size = (...texts: string[]) => texts.reduce((n, t) => n + new TextEncoder().encode(t).length, 0)
+    const building = (events: WorkerEvent[]) => events.find((e) => e.type === "progress" && e.phase === "building")
+    expect(building(await run(files()))).toMatchObject({ bytes: size(dividerBoard, "{}", divider()) })
+    expect(building(await run([entry("demo.kicad_sch", divider())]))).toMatchObject({ bytes: size(divider()) })
+  })
+
   it("a lone .kicad_sch is a schematic-only project, said in its own words", async () => {
     const o = outcomeOf(await run([entry("demo.kicad_sch", divider())]))
     expect(o.summary.status).toBe("imported")
@@ -404,16 +411,16 @@ describe("the importer loads when a job starts", () => {
 
 describe("the worker protocol, from the page", () => {
   const phases = (start: Parameters<typeof startImport>) => {
-    const seen: Phase[] = []
+    const heard: ProgressEvent[] = []
     const w = fakeWorkers()
-    const job = startImport(start[0], { ...start[1], createWorker: w.create, onProgress: (p) => seen.push(p) })
-    return { seen, job, w }
+    const job = startImport(start[0], { ...start[1], createWorker: w.create, onProgress: (p) => heard.push(p) })
+    return { heard, job, w }
   }
 
-  it("reports reading, then building, then the result with how long it took", async () => {
-    const { seen, job, w } = phases([[entry("e.kicad_pcb", empty)], {}])
+  it("reports reading, then building with the board's size (the bar's pace), then the result with how long it took", async () => {
+    const { heard, job, w } = phases([[entry("e.kicad_pcb", empty)], {}])
     const r = await job.result
-    expect(seen).toEqual(["reading", "building"])
+    expect(heard.map(({ type: _type, id: _id, ...p }) => p)).toEqual([{ phase: "reading" }, { phase: "building", bytes: new TextEncoder().encode(empty).length }])
     expect(r.kind).toBe("done")
     if (r.kind === "done") expect(r.outcome.summary.status).toBe("imported")
     expect(w.made[0].terminated).toBe(true)
@@ -432,7 +439,7 @@ describe("the worker protocol, from the page", () => {
     const gate = new Promise<void>((res) => (release = res))
     const w = fakeWorkers({ loadBoardImporter: async () => (await gate, (await import("../src/model/kicad/board")) as unknown as BoardImporter) })
     const seen: Phase[] = []
-    const job = startImport([entry("e.kicad_pcb", empty)], { createWorker: w.create, onProgress: (p) => seen.push(p) })
+    const job = startImport([entry("e.kicad_pcb", empty)], { createWorker: w.create, onProgress: (p) => seen.push(p.phase) })
     await vi.waitFor(() => expect(seen).toContain("building"))
     job.cancel()
     expect(w.made[0].terminated).toBe(true)

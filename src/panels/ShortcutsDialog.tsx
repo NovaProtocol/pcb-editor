@@ -5,17 +5,20 @@ import { DRAW_TOOL_KEYS } from "../editor/pcb/shapeEditing"
 import { TEXT_TOOL_KEY } from "../editor/pcb/textEditing"
 import { KEEPOUT_TOOL_KEY, PLACEMENT_TOOL_KEY, ZONE_TOOL_KEY } from "../editor/pcb/zoneEditing"
 import { isTyping } from "../ui/keys"
-import { useUi } from "../store/uiStore"
+import { useUi, useWorkstation } from "../store/uiStore"
 import { IconButton, Kbd } from "../ui/controls"
-import { toolShortcut } from "./ToolsMenu"
+import { toolShortcut } from "./toolPanels"
 
 type Row = { does: string; keys: string[] }
 type Section = { title: string; rows: Row[] }
 
 const key = (k: string | undefined) => (k ? [k] : [])
 
+/** The Properties row, which the classic layout names Inspect (`sectionsFor`). */
+const INSPECT_ROW = "Show or hide Properties"
+
 /**
- * Every key, as the key handlers read them (`pages/Editor.tsx`, `SchematicEditor.tsx`,
+ * Every key, as the key handlers read them (`pages/EditorSession.tsx`, `SchematicEditor.tsx`,
  * `PcbEditor.tsx`, `CommandPalette.tsx`); the tool panels' and the PCB tools' come from the constants those handlers use.
  * The website's `/docs/shortcuts` lists the same, and a key changed here is a row to change there.
  */
@@ -24,7 +27,7 @@ const SECTIONS: Section[] = [
     title: "Everywhere",
     rows: [
       { does: "Search commands", keys: ["⌘K"] },
-      { does: "Show or hide Inspect", keys: key(toolShortcut("inspect")) },
+      { does: INSPECT_ROW, keys: key(toolShortcut("inspect")) },
       { does: "Show or hide Parts", keys: key(toolShortcut("parts")) },
       { does: "Open or close Sakura", keys: ["⌃L"] },
       { does: "Menu of sheets", keys: ["⌘B"] },
@@ -118,9 +121,14 @@ function ShortcutSection({ section }: { section: Section }) {
   )
 }
 
+/** The keys, with the classic layout's name for Properties (Inspect) where that layout is shown. */
+const sectionsFor = (workstation: boolean) =>
+  workstation ? SECTIONS : SECTIONS.map((s) => ({ ...s, rows: s.rows.map((r) => (r.does === INSPECT_ROW ? { ...r, does: "Show or hide Inspect" } : r)) }))
+
 /** Every keyboard shortcut, from the Settings menu or `?`: the keys shared by both canvases, the schematic's and the PCB's. */
 export function ShortcutsDialog() {
   const open = useUi((s) => s.shortcutsOpen)
+  const workstation = useWorkstation()
   const close = () => useUi.getState().setShortcutsOpen(false)
   const ref = useRef<HTMLDivElement>(null)
   useEffect(() => {
@@ -141,7 +149,7 @@ export function ShortcutsDialog() {
     return () => window.removeEventListener("keydown", onKey, true)
   }, [open])
   if (!open) return null
-  const [everywhere, schematic, pcb, routing] = SECTIONS
+  const [everywhere, schematic, pcb, routing] = sectionsFor(workstation)
   return (
     <div
       className="fixed inset-0 z-50 flex items-start justify-center overflow-y-auto bg-black/40 p-4 pt-[8vh]"

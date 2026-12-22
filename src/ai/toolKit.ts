@@ -1,3 +1,4 @@
+import type { SimEngine } from "../sim/engine"
 import type { Project } from "../model/types"
 import type { HistoryState, KeepOutcome, NameOutcome, OpenedVersion } from "../store/history"
 import type { SupplierPartsSource } from "./supplierParts"
@@ -69,6 +70,8 @@ export interface ToolContext {
   standalone?: boolean
   /** What draws `look`'s pictures where there is no page to draw on (the MCP server's); without one, the page's. */
   renderer?: LookRenderer
+  /** What runs `simulate`'s netlists where there is no page (the MCP server's worker thread); without one, the page's worker. */
+  simulator?: SimEngine
   /** The schematic's view of the sheet tree: the use shown (a path of sheet symbols, "" for the root), and a way to show another. Absent where no editor shows one. */
   sheet?: { shown(): string; show(path: string): void }
   /** The project's version history, which `save_version`, `list_versions` and `restore_version` reach. Absent where storage keeps none (the harness). */

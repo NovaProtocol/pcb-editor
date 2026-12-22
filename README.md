@@ -335,7 +335,7 @@ Every screenshot here is the editor in this repository, on its shipped examples.
       <br><br>
       Open a project in two windows and each sees the other's edits, cursor and selection, and undo takes back only your own: the same live editing the browser app runs between people.
       <br><br>
-      Panels dock as tabs on the right, as in VS Code: Inspect, Parts and Rule checks, side by side or stacked. Light and dark themes, first-time tips, shortcuts for every tool (<code>?</code> lists them), and undo for every change.
+      Panels dock beside the canvas, as in a workstation: Sakura, the project and the parts library on the left; Properties, Nets and each view's own tabs (Simulation; Layers, Rules, Copper and Board) on the right; rule checks in a drawer under the canvas. Settings › New layout switches to the classic layout. Light and dark themes, first-time tips, shortcuts for every tool (<code>?</code> lists them), and undo for every change.
     </td>
   </tr>
 </table>
@@ -354,7 +354,7 @@ Every screenshot here is the editor in this repository, on its shipped examples.
     </td>
     <td width="33%" valign="top">
       <h4>✏️ Schematic</h4>
-      Wires · net labels · global labels and ports · power and ground ports · junctions · no-connect flags · blocks · hierarchical sheets, their symbols drawn as Altium draws them · pages with a border, zones and a title block that fills itself in · buses · variants · text, lines, arrows, polygons and rectangles for titles and notes · copy, paste and duplicate · Tidy · Clean up · rotate, flip and drag with nets kept intact.
+      Wires · net labels · global labels and ports · power and ground ports · junctions · no-connect flags · blocks · hierarchical sheets, their symbols drawn as Altium draws them · pages with a border, zones and a title block that fills itself in · buses · variants · text, lines, arrows, polygons and rectangles for titles and notes · copy, paste and duplicate · Tidy · Clean up · rotate, flip and drag with nets kept intact · SPICE simulation as you edit (ngspice): operating point, transient and AC sweep, voltages on the schematic, makers' models.
       <h4>🟥 PCB</h4>
       Auto-place · re-pack · autoroute on every layer · BGA fan-out · interactive routing · trace reshaping · arcs · vias · up to 32 copper layers · net classes · per-net widths · copper pours and zones · keepouts · thermal spokes · stitching vias · locked parts and copper · any board outline, cutouts, mounting holes · dimensions · reference images · other layers shown, dimmed or hidden · a pick list where things overlap · designators moved, hidden or reset · stackup, copper weight, finish, mask and silkscreen colours · JLCPCB, PCBWay and OSH Park profiles · design rules in mm or mil · an exploded 3D view of the layers.
     </td>
@@ -436,8 +436,7 @@ architecture, the desktop app, the file format and the sharp edges.
 > [!IMPORTANT]
 > **Beta.** The schematic and PCB editors work end to end and the examples go
 > all the way to Gerbers, but expect rough edges and breaking changes. The
-> autorouter can leave a dense board's last connections to you, and there is
-> no simulation yet. Please file issues with the steps, your OS, and a
+> autorouter can leave a dense board's last connections to you. Please file issues with the steps, your OS, and a
 > project file if you can share one.
 
 ## Contributing

@@ -21,6 +21,7 @@ import { AUTOROUTE_LIMIT_MS, routeBoard } from "../editor/pcb/routeAction"
 import { DRAW_TOOL_KEYS, DRAW_TOOL_NAMES, DRAW_TOOLS } from "../editor/pcb/shapeEditing"
 import { TEXT_TOOL_KEY } from "../editor/pcb/textEditing"
 import { KEEPOUT_TOOL_KEY, PLACEMENT_TOOL_KEY, ZONE_TOOL_KEY } from "../editor/pcb/zoneEditing"
+import { copySchematicSelection, duplicateSchematicSelection, hasSchematicClip, pasteSchematic, schematicCopyable } from "../editor/schematic/clipboard"
 import { startTidy } from "../editor/schematic/tidyAction"
 import { selectedChannel } from "../model/channelLayout"
 import { repackCopper, repackPcb } from "../model/ops"
@@ -30,9 +31,10 @@ import { clampLayer, copperLayers, layerLabel, layerType } from "../model/stack"
 import type { Project } from "../model/types"
 import { isWholeBoardPour } from "../model/zones"
 import { withBoard } from "../store/boardLease"
+import { useDock } from "../store/dock"
 import { projectApi, projectStorage } from "../store/projectStore"
 import type { OtherLayers, PourLook } from "../store/settings"
-import { selectionIds, uiApi, type LayerVisibility, type PcbTool, type SchTool, type View } from "../store/uiStore"
+import { isWorkstation, selectionIds, uiApi, type LayerVisibility, type PcbTool, type SchTool, type View } from "../store/uiStore"
 import { boardTeardropsOn } from "../model/teardrops"
 import { applyLayerTemplateAction, groundNetName, pourGroundEverywhere, pourNetOnLayer, removeWholeBoardPours, startSplitPlane, stitchNet, switchTeardrops } from "./copperActions"
 import { cutoutZoneFor, startZoneCutout, zoneWords } from "./cutoutActions"
@@ -88,6 +90,10 @@ const editing = (ctx: CommandContext) => !ctx.viewer
 const onPcb = (ctx: CommandContext) => ctx.view === "pcb"
 const editingPcb = (ctx: CommandContext) => onPcb(ctx) && !ctx.viewer
 const onSchematic = (ctx: CommandContext) => ctx.view === "schematic"
+/** The workstation layout's right panel drawn: shown, with a tab in it. */
+const rightShown = () => uiApi().rightOpen && !!useDock.getState().layout
+/** The workstation layout shown: its Project panel, Nets and Layers tabs and right panel switch are its own (`isWorkstation`). */
+const workstation = () => isWorkstation()
 /** Something selected on the board that a copy takes: a part, a track, a via, a zone, a text, a drawing or a dimension. */
 const copyable = (ctx: CommandContext) => onPcb(ctx) && ctx.selection.some((s) => /^[ctvzxgm]:/.test(s))
 
@@ -170,6 +176,13 @@ export function buildCommands(ctx: CommandContext): Command[] {
     schTool("line", "Line", "⇧P", ["drawing", "arrow", "polygon"]),
     schTool("rect", "Rectangle", "⇧R", ["drawing", "box"]),
     { id: "sch-tidy", label: "Tidy the schematic", group: "Tools", shortcut: "T", keywords: ["arrange", "clean up", "layout"], when: (c) => onSchematic(c) && !c.viewer, run: () => startTidy() },
+  )
+
+  // ---------- the selection on the schematic: what ⌘C, ⌘D and ⌘V do there ----------
+  out.push(
+    { id: "sch-copy", label: "Copy", group: "Selection", shortcut: "⌘C", keywords: ["clipboard"], when: (c) => onSchematic(c) && schematicCopyable(c.project, c.selection), run: () => void copySchematicSelection() },
+    { id: "sch-duplicate", label: "Duplicate", group: "Selection", shortcut: "⌘D", keywords: ["copy", "clone", "repeat"], when: (c) => onSchematic(c) && !c.viewer && schematicCopyable(c.project, c.selection), run: () => void duplicateSchematicSelection() },
+    { id: "sch-paste", label: "Paste", group: "Edit", shortcut: "⌘V", keywords: ["clipboard"], when: (c) => onSchematic(c) && !c.viewer && hasSchematicClip(), run: () => void pasteSchematic() },
   )
 
   // ---------- the selection on the board ----------
@@ -346,12 +359,32 @@ export function buildCommands(ctx: CommandContext): Command[] {
 
   // ---------- panels and dialogs ----------
   out.push(
-    { id: "panel-inspect", label: "Inspect", group: "Panels", shortcut: "I", keywords: ["properties", "inspector", "panel"], run: () => uiApi().openPanel("inspect") },
+    {
+      id: "panel-project",
+      label: "Project",
+      group: "Panels",
+      keywords: ["navigator", "tree", "sheets", "blocks", "components", "outputs", "panel"],
+      when: workstation,
+      run: () => {
+        uiApi().setCopilotOpen(false)
+        uiApi().setLeftPanel("project")
+      },
+    },
+    // The classic layout's name for it is Inspect.
+    isWorkstation()
+      ? { id: "panel-inspect", label: "Properties", group: "Panels", shortcut: "I", keywords: ["inspect", "inspector", "panel"], run: () => uiApi().openPanel("inspect") }
+      : { id: "panel-inspect", label: "Inspect", group: "Panels", shortcut: "I", keywords: ["properties", "inspector", "panel"], run: () => uiApi().openPanel("inspect") },
     { id: "panel-parts", label: "Parts library", group: "Panels", shortcut: "P", keywords: ["components", "add part", "search parts", "panel"], run: () => uiApi().openPanel("parts") },
+    { id: "panel-nets", label: "Nets", group: "Panels", keywords: ["net list", "signals", "unrouted", "lengths", "panel"], when: workstation, run: () => uiApi().openPanel("nets") },
+    { id: "panel-layers", label: "Layers", group: "Panels", keywords: ["copper", "layer stack", "visibility", "show", "hide", "panel"], when: (c) => workstation() && onPcb(c), run: () => uiApi().openPanel("layers") },
     { id: "panel-checks", label: "Rule checks", group: "Panels", keywords: ["drc", "erc", "errors", "warnings", "violations", "panel"], run: () => uiApi().openPanel("checks") },
+    { id: "panel-simulate", label: "Simulation", group: "Panels", keywords: ["spice", "ngspice", "simulate", "voltage", "current", "transient", "ac", "operating point", "panel"], run: () => uiApi().openPanel("simulate") },
     { id: "panel-history", label: "Version history", group: "Panels", keywords: ["versions", "restore", "save version", "panel"], when: () => !!projectStorage()?.history, run: () => uiApi().openPanel("history") },
     { id: "dialog-export", label: "Export files", group: "Panels", keywords: ["gerber", "fabrication", "bom", "pick and place", "kicad", "altium", "step", "download", "order"], run: () => uiApi().setExportOpen(true) },
     { id: "dialog-shortcuts", label: "Keyboard shortcuts", group: "Panels", shortcut: "?", keywords: ["keys", "hotkeys", "help"], run: () => uiApi().setShortcutsOpen(true) },
+    // The layout switch beside Export, which a narrow window puts away.
+    { id: "right-panel-hide", label: "Hide the right panel", group: "Panels", keywords: ["side panel", "dock", "properties", "close", "layout"], when: () => workstation() && rightShown(), run: () => uiApi().setRightOpen(false) },
+    { id: "right-panel-show", label: "Show the right panel", group: "Panels", keywords: ["side panel", "dock", "properties", "open", "layout"], when: () => workstation() && !rightShown(), run: () => uiApi().setRightOpen(true) },
     { id: "sakura", label: "Open Sakura", group: "Panels", shortcut: "⌃L", keywords: ["ai", "copilot", "assistant", "chat"], when: () => !uiApi().copilotOpen, run: () => uiApi().setCopilotOpen(true) },
   )
 

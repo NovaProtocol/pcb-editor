@@ -4,6 +4,7 @@ import { parseValue } from "../lib/values"
 import { pinKey, type SchematicConnectivity } from "./connectivity"
 import { findPart } from "./library"
 import { AUTO_NET_NAME } from "./merges"
+import { GROUND_NAME } from "./netNames"
 import { isTestPoint } from "./partFlags"
 import { isSchematicPart, powerNetName, schematicPins, unitOwners, type WorldPin } from "./instances"
 import { ROOT_SHEET, refusedSheetSymbols, sheetSymbolName, sheetUses, useAt } from "./sheets"
@@ -69,9 +70,6 @@ export interface ErcFinding {
    */
   severity?: "error" | "warning"
 }
-
-/** Ground and its usual spellings. Ground is shared by construction, so it never counts as a series link. */
-const GROUND_NAME = /^(?:[ADPSC]?GND|GND[\w-]*|[\w-]*_GND|VSS\w*|0V|GROUND|EARTH)$/i
 
 /**
  * A part that limits an LED's current by itself: a constant-current driver, an LED sold with its
@@ -373,6 +371,7 @@ export function runErc(project: Project, conn: SchematicConnectivity): ErcFindin
       if (GROUND_NAME.test(pin.name.trim())) grounds.add(id)
     }
   }
+  // Ground is shared by construction, so it never counts as a series link.
   for (const n of conn.nets) if (GROUND_NAME.test(n.name)) grounds.add(n.id)
 
   const refOf = (id: string) => byId.get(id)?.ref ?? "?"

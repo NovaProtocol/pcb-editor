@@ -1,25 +1,16 @@
 import { ChevronDown, LayoutTemplate } from "lucide-react"
 import { useRef, useState } from "react"
-import { defaultLayout, dockApi } from "../store/dock"
-import { uiApi, useUi, type ToolPanel } from "../store/uiStore"
+import { defaultLayout, dockApi, type DockTab } from "../store/classicDock"
+import { uiApi, useUi } from "../store/uiStore"
 import { useDismiss } from "../ui/controls"
 import { Tooltip } from "../ui/Tooltip"
-import { MENU_ROW, MenuCheckRow, TAB_INFO } from "./Dock"
+import { MENU_ROW, MenuCheckRow, TAB_INFO } from "./ClassicDock"
 
-/** A tool panel's name, as its tab and the Tools menu show it. */
-export const toolTitle = (panel: ToolPanel) => TAB_INFO[panel].title
-
-/** The key that shows or hides a tool panel. */
-export const toolShortcut = (panel: ToolPanel) => TAB_INFO[panel].shortcut
-
-/** The tool panel a key (lowercased, pressed alone) shows or hides: I for Inspect, P for Parts. */
-export const panelForKey = (key: string) => (Object.keys(TAB_INFO) as ToolPanel[]).find((p) => TAB_INFO[p].shortcut?.toLowerCase() === key)
-
-/** The menu's order, the tools used most first. Version history is a button of its own beside Export (`TopBar`). */
-const MENU: ToolPanel[] = ["inspect", "parts", "checks"]
+/** The menu's order, the tools used most first. Version history is a button of its own beside Export (`ClassicTopBar`). */
+const MENU: DockTab[] = ["inspect", "parts", "checks", "simulate"]
 
 /**
- * The top bar's Tools menu, on the right before Version history and Export: Inspect, the parts library and Rule checks,
+ * The classic layout's Tools menu, on the right before Version history and Export: Inspect, the parts library, Rule checks and Simulation,
  * each a tab of the right panel that the menu shows or hides, and Reset layout, which puts the right
  * panel back as it first opens.
  */
@@ -30,7 +21,7 @@ export function ToolsMenu() {
   const panels = useUi((s) => s.panels)
   return (
     <div ref={ref} className="relative shrink-0">
-      <Tooltip label="Tools" hint="Inspect, Parts and Rule checks">
+      <Tooltip label="Tools" hint="Inspect, Parts, Rule checks and Simulation">
         <button
           aria-haspopup="menu"
           aria-expanded={open}

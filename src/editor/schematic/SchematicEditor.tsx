@@ -43,7 +43,7 @@ import {
   nextRef,
   type RubberBand,
 } from "../../model/ops"
-import { guardDrop, mirrorSelection, pasteItems, placeComponent, rotateSelection, setFieldPlace, type Clipboard } from "../../model/schematicEdit"
+import { guardDrop, mirrorSelection, placeComponent, rotateSelection, setFieldPlace } from "../../model/schematicEdit"
 import { SCH_GRID, SCH_TEXT } from "../../model/symbols"
 import { typedLabelName } from "../../model/busNames"
 import { componentFields, fieldBox, fieldPlaceOf, hasFieldPlaces, symbolOf } from "../../model/symbolDrawing"
@@ -52,7 +52,7 @@ import { getConnectivity } from "../../store/analysis"
 import { reportPointer, reportViewport, stopFollowing } from "../../store/presence"
 import { commitHere, dragHere, dropHere, shownPath, shownProject } from "../../store/sheetScope"
 import { projectApi, useProjectStore } from "../../store/projectStore"
-import { PART_MIME, readPreset, selectionIds, uiApi, useUi, type LabelChoice, type SchTool } from "../../store/uiStore"
+import { isWorkstation, PART_MIME, readPreset, selectionIds, uiApi, useTabShown, useUi, type LabelChoice, type SchTool } from "../../store/uiStore"
 import { PeerCursors, PeerSelections } from "../PeerLayer"
 import { PcbContextMenu, type MenuEntry } from "../pcb/PcbContextMenu"
 import { partEditorEntry } from "../../panels/partMenu"
@@ -61,13 +61,15 @@ import { useSch } from "../theme"
 import { hasTextSelection, toScreen, Viewport, WorldText, type ViewTransform, type ViewportHandle, type ViewportPointerEvent } from "../viewport"
 import { isTyping } from "../../ui/keys"
 import { groupSelected, ungroupSelected } from "./blockActions"
-import { selectedItems } from "./clipboard"
+import { copySchematicSelection, duplicateSchematicSelection, hasSchematicClip, pasteSchematic, selectedItems } from "./clipboard"
 import { DrawingSelection, DrawingView } from "./DrawingView"
 import { onTidy, startTidy, viewForBlock } from "./tidyAction"
 import { ComponentSymbol, SymbolBody, dashArray } from "./SymbolView"
 import { FlagMarks, KicadLabelView } from "./SheetItemsView"
 import { resolvedComponents } from "../../model/ruleAreas"
 import { SheetSymbolView } from "./SheetSymbolView"
+import { probeNetName, SimTags } from "./SimTags"
+import { togglePlotted, useSim } from "../../store/simStore"
 import { sheetSymbolCaption, sheetSymbolInfo } from "./sheetSymbolInfo"
 import { sheetNameBox } from "../../model/sheetSymbolShape"
 import { PageView } from "./PageView"
@@ -205,20 +207,6 @@ function entrySpotAt(p: Project, at: Vec2): { sym: SheetSymbol; side: SheetSide;
   return best
 }
 
-let clipboard: Clipboard | null = null
-
-/** Paste or duplicate, with a note on the canvas instead when it would have changed what the sheet's pins connect to. */
-function pasteOnSheet(clip: Clipboard, offset: Vec2, what: string) {
-  uiApi().clearNotice() // what was said about the last edit is not about this one
-  const res = pasteItems(shownProject(), clip, offset, what, { conn: getConnectivity })
-  if (!res.ok) {
-    uiApi().showNotice(res.message)
-    return
-  }
-  commitHere(() => res.project)
-  uiApi().select(res.selection)
-}
-
 const reportSchematicPointer = (p: Vec2 | null) => reportPointer("schematic", p)
 const reportSchematicViewport = (b: Box) => reportViewport("schematic", b)
 
@@ -234,6 +222,10 @@ export function SchematicEditor() {
   const tool = useUi((s) => s.schTool)
   const placing = useUi((s) => s.placing)
   const highlightNet = useUi((s) => s.highlightNet)
+  // Probe is on only while the Simulation panel shows a plot.
+  const simShown = useTabShown("simulate")
+  // A tool picked or a part in hand takes clicks back from the probe.
+  const probing = useSim((s) => s.probing && !!s.report?.sweep) && simShown && tool === "select" && !placing
   const focusRequest = useUi((s) => s.focusRequest)
   const drawDefaults = useUi((s) => s.drawDefaults)
   const vpRef = useRef<ViewportHandle>(null)
@@ -542,6 +534,19 @@ export function SchematicEditor() {
     const snapped = snapTarget(world)
     const p = shownProject()
     const m = modeRef.current
+
+    // Probing (the Simulation panel's Probe): a click on a wire, a label or a pin plots its net, or stops plotting it, and selects nothing.
+    if (probing) {
+      const { tol, pinTol } = tolerances()
+      const h = hitTest(p, world, tol, pinTol)
+      const open = projectApi().project!
+      const path = shownPath(open, uiApi().sheet)
+      const net =
+        h?.type === "wire" ? probeNetName(open, path, { wire: h.id }) : h?.type === "label" ? probeNetName(open, path, { label: h.id }) : h?.type === "pin" ? probeNetName(open, path, h.pin) : null
+      const why = net && togglePlotted(net)
+      if (why) uiApi().showNotice(why)
+      return
+    }
 
     if (placing) {
       uiApi().clearNotice()
@@ -912,7 +917,7 @@ export function SchematicEditor() {
       at: e.screen,
       entries: [
         { kind: "header", label: c.ref },
-        { kind: "item", label: "Inspect", icon: <PanelRight size={13} />, run: () => uiApi().openPanel("inspect") },
+        { kind: "item", label: isWorkstation() ? "Properties" : "Inspect", icon: <PanelRight size={13} />, run: () => uiApi().openPanel("inspect") },
         ...partEditorEntry(whole, c.partId, row, projectApi().role === "viewer"),
       ],
     })
@@ -1018,25 +1023,12 @@ export function SchematicEditor() {
         return
       }
       if (mod && (key === "c" || key === "d")) {
-        const p = shownProject()
-        const clip: Clipboard = { project: p, ...selectedItems(p, sel), blocks: selectionIds(sel, "b") }
-        if (!clip.components.length && !clip.wires.length && !clip.labels.length && !clip.drawings?.length) return
-        e.preventDefault()
-        clipboard = clip
-        if (key === "d") pasteOnSheet(clip, { x: 0.5, y: -0.5 }, "duplicate")
+        if (key === "c" ? copySchematicSelection() : duplicateSchematicSelection()) e.preventDefault()
         return
       }
-      if (mod && key === "v" && clipboard) {
+      if (mod && key === "v" && hasSchematicClip()) {
         e.preventDefault()
-        const c = cursor
-        const src = clipboard
-        const firstDrawing = src.project.drawings?.find((d) => d.id === src.drawings?.[0])
-        const anchor =
-          src.project.components.find((x) => x.id === src.components[0])?.sch ??
-          src.project.wires.find((w) => w.id === src.wires[0])?.points[0] ??
-          (firstDrawing && (firstDrawing.type === "line" ? firstDrawing.points[0] : "x" in firstDrawing ? firstDrawing : { x: drawingBounds(firstDrawing).minX, y: drawingBounds(firstDrawing).minY }))
-        const offset = c && anchor ? { x: round(c.x - anchor.x), y: round(c.y - anchor.y) } : { x: 0.5, y: -0.5 }
-        pasteOnSheet(src, offset, "paste")
+        pasteSchematic(cursor)
         return
       }
       if (mod) return
@@ -1120,7 +1112,9 @@ export function SchematicEditor() {
       const [sx, sy] = BOX_HANDLE_SIDES[grabbed] ?? [0, 0]
       return sx === 0 ? "ns-resize" : sy === 0 ? "ew-resize" : sx === sy ? "nesw-resize" : "nwse-resize"
     })()
-  const cursorCss = placing
+  const cursorCss = probing
+    ? "crosshair"
+    : placing
     ? "copy"
     : handleCursor
       ? handleCursor
@@ -1208,6 +1202,7 @@ export function SchematicEditor() {
                 onCancel={() => setEditing(null)}
               />
             )}
+            <SimTags whole={whole} path={shownPath(whole, sheet)} sheet={project} t={t} />
             <PeerCursors view="schematic" project={project} t={t} />
             {menu && <PcbContextMenu at={menu.at} entries={menu.entries} onClose={closeMenu} />}
           </>

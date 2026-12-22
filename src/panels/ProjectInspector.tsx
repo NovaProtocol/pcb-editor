@@ -23,10 +23,10 @@ import {
   THERMAL_RELIEF_OPTIONS,
 } from "../model/rules"
 import { copperLayers } from "../model/stack"
-import type { CopperWeight, DesignRules, NetStyle, Project, SurfaceFinish } from "../model/types"
+import type { CopperWeight, DesignRules, Net, NetStyle, Project, SurfaceFinish } from "../model/types"
 import { getConnectivity, getLiveAnalysis, useFillTick } from "../store/analysis"
 import { projectApi } from "../store/projectStore"
-import { uiApi, useUi, type ProjectPage } from "../store/uiStore"
+import { uiApi, useUi, useWorkstation, type ProjectPage } from "../store/uiStore"
 import { Button, Field, IconButton, Segmented } from "../ui/controls"
 import { ClearanceRulesSection, NetClassesSection, NetClassField } from "./NetClassesSection"
 import { NetLookFields } from "./NetLookFields"
@@ -44,6 +44,7 @@ import { ViaProtectRules } from "./MachiningPanels"
 import { NetChainsSection } from "./GeneratorPanels"
 import { NetLengthCell, useBoardLengths } from "./LengthPanels"
 import { PlanesManager } from "./CopperSection"
+import { ClassicProjectPages } from "./ClassicProjectPages"
 import { ProjectPages } from "./ProjectPages"
 import { TeardropsSection } from "./TeardropsSection"
 import { ShownSheetInspector } from "./SheetInspectors"
@@ -60,20 +61,58 @@ const setRules = (patch: Partial<DesignRules>) =>
 /** The via tenting rule for each side: one for both sides is `tentVias` alone, any other is the sides as well. */
 const tentRule = (t: { front: boolean; back: boolean }): Partial<DesignRules> => (t.front === t.back ? { tentVias: t.front, tentSides: undefined } : { tentVias: false, tentSides: t })
 
-/** The project's settings, with nothing selected: one page of them at a time (`ProjectPages`), the page kept in the UI store. */
+/**
+ * The project, Inspect with nothing selected: a search over every setting of the project, and under it the Overview page. In the classic
+ * layout, the project's settings in pages, one at a time (`ClassicProjectPages`), the page kept in the UI store.
+ */
 export function ProjectInspector({ project }: { project: Project }) {
-  const page = useUi((s) => s.projectPage)
+  const workstation = useWorkstation()
+  if (!workstation) return <ClassicProjectInspector project={project} />
   return (
-    <ProjectPages project={project}>
-      <ProjectPageBody page={page} project={project} />
+    <ProjectPages>
+      <OverviewPage project={project} />
     </ProjectPages>
   )
 }
 
-function ProjectPageBody({ page, project }: { page: ProjectPage; project: Project }) {
+function ClassicProjectInspector({ project }: { project: Project }) {
+  const page = useUi((s) => s.projectPage)
+  return (
+    <ClassicProjectPages project={project}>
+      <ClassicPageBody page={page} project={project} />
+    </ClassicProjectPages>
+  )
+}
+
+/** A page of the classic layout's settings: the Nets page has the nets, their pairs and chains; Rules has no pairs there. */
+function ClassicPageBody({ page, project }: { page: ProjectPage; project: Project }) {
   switch (page) {
     case "overview":
       return <OverviewPage project={project} />
+    case "rules":
+      return (
+        <>
+          <RulesSection project={project} />
+          <NetClassesSection project={project} />
+          <ClearanceRulesSection project={project} />
+        </>
+      )
+    case "nets":
+      return (
+        <>
+          <NetsSection project={project} />
+          <DiffPairsSection project={project} />
+          <NetChainsSection project={project} />
+        </>
+      )
+    default:
+      return <SettingsPage page={page} project={project} />
+  }
+}
+
+/** A page of the project's settings that is a tab of the right panel of its own: Board, Rules and Copper; Layers has its stackup under its list. */
+export function SettingsPage({ page, project }: { page: Exclude<ProjectPage, "overview" | "nets">; project: Project }) {
+  switch (page) {
     case "board":
       return (
         <>
@@ -94,6 +133,8 @@ function ProjectPageBody({ page, project }: { page: ProjectPage; project: Projec
           <RulesSection project={project} />
           <NetClassesSection project={project} />
           <ClearanceRulesSection project={project} />
+          <DiffPairsSection project={project} />
+          <NetChainsSection project={project} />
         </>
       )
     case "copper":
@@ -102,14 +143,6 @@ function ProjectPageBody({ page, project }: { page: ProjectPage; project: Projec
           <PlanesManager project={project} />
           <PourDefaultsSection project={project} />
           <TeardropsSection project={project} />
-        </>
-      )
-    case "nets":
-      return (
-        <>
-          <NetsSection project={project} />
-          <DiffPairsSection project={project} />
-          <NetChainsSection project={project} />
         </>
       )
   }
@@ -739,6 +772,7 @@ function PourDefaultsSection({ project }: { project: Project }) {
 }
 
 
+/** The classic layout's Nets page: every net with its colour, class, width, length and ratsnest, and the lit one's settings under them. */
 function NetsSection({ project }: { project: Project }) {
   const conn = getConnectivity(project)
   const highlightNet = useUi((s) => s.highlightNet)
@@ -835,6 +869,18 @@ function NetsSection({ project }: { project: Project }) {
         <NetStyleField project={project} net={bareName(highlighted)} ports={highlighted.label?.kind !== "local" && highlighted.label?.kind !== "hierarchical"} />
       )}
     </Section>
+  )
+}
+
+/** A net's own settings, under it in the Nets tab: its colour and ratsnest, its class, its trace width and, named, how Tidy draws it. */
+export function NetFields({ project, net }: { project: Project; net: Net }) {
+  return (
+    <>
+      <NetLookFields project={project} net={net.name} />
+      <NetClassField project={project} net={net.name} />
+      <NetWidthField project={project} net={net.name} />
+      {net.named && !isMadeUpName(bareName(net)) && <NetStyleField project={project} net={bareName(net)} ports={net.label?.kind !== "local" && net.label?.kind !== "hierarchical"} />}
+    </>
   )
 }
 

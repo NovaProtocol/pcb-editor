@@ -8,7 +8,7 @@ import { getConnectivity, getLiveAnalysis, usePcbAnalysis } from "../store/analy
 import { projectApi, useProjectStore } from "../store/projectStore"
 import { LengthInput, RuleGroup, RuleRow, useLengthUnit } from "../ui/form"
 
-// #433: net lengths on the project pages: a column of the Nets page, and a class's length targets on the Net classes page.
+// #433: net lengths in the panels: a column of the Nets tab, and a class's length targets in Rules › Net classes.
 
 /**
  * The board's lengths for the analysis shown; null while a big board's connections are still being found. During a drag or a route, the board's as it
@@ -24,7 +24,7 @@ export function useBoardLengths(project: Project): BoardLengths | null {
   }, [project, pcb, base])
 }
 
-/** A net's length in the Nets page's list, and for a net with a length target how far it is off it, as the Inspector and Checks say (red when out of it). */
+/** A net's length in the Nets tab's list, and for a net with a length target how far it is off it, as the Inspector and Checks say (red when out of it). */
 export function NetLengthCell({ length, status }: { length: number | undefined; status: NetLengthStatus | undefined }) {
   const unit = useLengthUnit()
   if (length === undefined) return <span className="mono w-[76px] text-right text-[11.5px]">-</span>

@@ -1,7 +1,8 @@
-import { Check, Download, Keyboard, Lightbulb, Loader2, MessageSquareText, Monitor, Moon, RefreshCw, RotateCw, Settings, Sun, SunMoon, TriangleAlert } from "lucide-react"
+import { Check, Download, Keyboard, LayoutPanelLeft, Lightbulb, Loader2, MessageSquareText, Monitor, Moon, RefreshCw, RotateCw, Settings, Sun, SunMoon, TriangleAlert } from "lucide-react"
 import { useRef, useState, type ReactNode } from "react"
 import { useAppUpdates, type AppUpdates } from "../store/appUpdates"
 import { useTheme, type ThemePref } from "../store/themeStore"
+import { uiApi, useWorkstation } from "../store/uiStore"
 import { IconButton, Kbd, useDismiss } from "../ui/controls"
 import { Tooltip } from "../ui/Tooltip"
 import { useFeedbackForm } from "./FeedbackForm"
@@ -15,13 +16,12 @@ const THEMES: { pref: ThemePref; name: string; icon: ReactNode }[] = [
 const ROW = "flex h-8 w-full items-center gap-2.5 rounded-[7px] px-2.5 text-left text-[13px] text-ink hover:bg-chrome"
 
 /**
- * The gear at the top bar's right: the theme (System, Light or Dark), Keyboard shortcuts and Show
- * tips (in the editor, which passes `onShortcuts` and `onTips`) and Send feedback (where the host
- * takes it), whose form opens under the gear. In an installed app (the host's `updates`), the
- * version and Check for updates last, and once an update is found, a pill beside the gear: Restart
- * to update, or Update available where the app can't install it itself.
+ * The gear at the top bar's right: the theme (System, Light or Dark), the editor's previews (in the editor, which passes
+ * `previews`), Keyboard shortcuts and Show tips (in the editor, which passes `onShortcuts` and `onTips`) and Send feedback (where the host
+ * takes it), whose form opens under the gear. In an installed app (the host's `updates`), the version and Check for updates last, and once an
+ * update is found, a pill beside the gear: Restart to update, or Update available where the app can't install it itself.
  */
-export function SettingsMenu({ onShortcuts, onTips }: { onShortcuts?: () => void; onTips?: () => void }) {
+export function SettingsMenu({ onShortcuts, onTips, previews = false }: { onShortcuts?: () => void; onTips?: () => void; previews?: boolean }) {
   const [open, setOpen] = useState(false)
   const ref = useRef<HTMLDivElement>(null)
   useDismiss(ref, open, () => setOpen(false))
@@ -62,6 +62,7 @@ export function SettingsMenu({ onShortcuts, onTips }: { onShortcuts?: () => void
               ))}
             </div>
           </div>
+          {previews && <PreviewRows onPicked={() => setOpen(false)} />}
           {(onShortcuts || onTips || feedback.available) && <div role="separator" className="mx-1 my-1 h-px bg-line" />}
           {onShortcuts && (
             <button
@@ -125,6 +126,40 @@ export function SettingsMenu({ onShortcuts, onTips }: { onShortcuts?: () => void
       )}
       {feedback.form}
     </div>
+  )
+}
+
+/**
+ * The editor's layouts: the workstation layout, as "New layout", on by default, and the classic layout when it is turned off. Turned on or
+ * off, the layout changes at once (the menu closes with the top bar it was in) and stays so in this app.
+ */
+function PreviewRows({ onPicked }: { onPicked: () => void }) {
+  const on = useWorkstation()
+  return (
+    <>
+      <div role="separator" className="mx-1 my-1 h-px bg-line" />
+      <button
+        type="button"
+        role="menuitemcheckbox"
+        aria-checked={on}
+        aria-label="New layout"
+        title={on ? "Back to the classic layout" : "Menus, panels docked beside the canvas, a Project navigator, a checks drawer and a status bar"}
+        onClick={() => {
+          uiApi().setWorkstation(!on)
+          onPicked()
+        }}
+        className="flex w-full items-center gap-2.5 rounded-[7px] px-2.5 py-1.5 text-left text-ink hover:bg-chrome"
+      >
+        <span className="text-ink-2">
+          <LayoutPanelLeft size={15} />
+        </span>
+        <span className="min-w-0 flex-1 text-[13px] leading-5">New layout</span>
+        {/* Drawn as the Inspector's switches are; the row is the control. */}
+        <span aria-hidden className={`relative inline-flex h-[18px] w-[30px] shrink-0 items-center rounded-full transition-colors ${on ? "bg-select" : "bg-chrome-2 shadow-[inset_0_0_0_1px_var(--color-line)]"}`}>
+          <span className={`absolute h-[14px] w-[14px] rounded-full bg-white shadow-chip transition-transform ${on ? "translate-x-[14px]" : "translate-x-[2px]"}`} />
+        </span>
+      </button>
+    </>
   )
 }
 

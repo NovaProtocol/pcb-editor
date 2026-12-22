@@ -72,7 +72,7 @@ test("an assistant's project and edits show live in the app, and land in the pro
   expect(textOf(await mcp.callTool({ name: "list_projects", arguments: {} }))).toContain("Desk lamp v2")
 })
 
-test("tools that need a page run in the hidden window: look draws a picture, the router routes", async () => {
+test("tools that need a page run in the hidden window: look draws a picture, the router routes, the simulator simulates", async () => {
   const [{ project_id: id }] = JSON.parse(textOf(await mcp.callTool({ name: "list_projects", arguments: {} }))).projects as { project_id: string }[]
   const wired = await mcp.callTool({ name: "connect", arguments: { project_id: id, pins: ["R1.2", "D1.1"] } })
   expect(wired.isError, textOf(wired)).toBeFalsy()
@@ -97,6 +97,16 @@ test("tools that need a page run in the hidden window: look draws a picture, the
   const pdf = (await readdir(dirs().downloads)).find((f) => f.endsWith(".assembly.pdf"))
   expect(pdf).toBeTruthy()
   expect((await readFile(path.join(dirs().downloads, pdf!))).subarray(0, 5).toString()).toBe("%PDF-")
+
+  // simulate's ngspice runs in a worker of the hidden window, its WebAssembly from the app's own pages.
+  for (const [pin, net] of [["R1.1", "5V"], ["D1.2", "GND"]]) {
+    const powered = await mcp.callTool({ name: "connect", arguments: { project_id: id, pins: [pin], net_name: net } })
+    expect(powered.isError, textOf(powered)).toBeFalsy()
+  }
+  const simulated = await mcp.callTool({ name: "simulate", arguments: { project_id: id, analysis: "op" } })
+  expect(simulated.isError, textOf(simulated)).toBeFalsy()
+  expect(textOf(simulated)).toMatch(/^Operating point/)
+  expect(textOf(simulated)).toMatch(/D1 [\d.]+ [mµn]?A/)
 })
 
 test("the stdio bridge passes an assistant's calls on to the app", async () => {

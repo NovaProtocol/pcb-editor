@@ -1,76 +1,109 @@
-import { describe, expect, it } from "vitest"
-import { defaultLayout, groupOf, groups, moveToGroup, openTab, readLayout, removeTab, splitGroup, type DockGroup, type DockNode } from "../src/store/dock"
+import { beforeEach, describe, expect, it } from "vitest"
+import { activate, defaultLayout, dockApi, moveTab, openTab, readLayout, readLayouts, removeTab, useDock, type DockLayout } from "../src/store/dock"
+import { uiApi } from "../src/store/uiStore"
 
-// The right panel's layout: tool panel tabs in groups, groups in rows and columns (`store/dock.ts`).
+// The right panel: one strip of tool panel tabs, never split, one strip per view (`store/dock.ts`).
 
-const g = (id: string, ...tabs: DockGroup["tabs"]): DockGroup => ({ kind: "group", id, tabs, active: tabs[0] })
-const row = (...children: DockNode[]): DockNode => ({ kind: "split", id: "r", dir: "row", children, sizes: children.map(() => 1 / children.length) })
-const col = (...children: DockNode[]): DockNode => ({ kind: "split", id: "c", dir: "col", children, sizes: children.map(() => 1 / children.length) })
+const s = (...tabs: DockLayout["tabs"]): DockLayout => ({ tabs, active: tabs[0] })
 
-/** The layout as text: groups by their tabs, rows as [a | b], columns as [a / b]. */
-function shape(n: DockNode | null): string {
-  if (!n) return "-"
-  if (n.kind === "group") return n.tabs.join(",")
-  return `[${n.children.map(shape).join(n.dir === "row" ? " | " : " / ")}]`
+/** A strip as text: its tabs, the shown one starred. */
+function shape(l: DockLayout | null): string {
+  if (!l) return "-"
+  return l.tabs.map((t) => (t === l.active ? `*${t}` : t)).join(",")
 }
 
-describe("the right panel's layout", () => {
-  it("starts with Inspect, Parts and Rule checks in one group", () => {
-    expect(shape(defaultLayout())).toBe("inspect,parts,checks")
+describe("the right panel's strip", () => {
+  it("starts per view: the PCB's layers, nets, rules, copper and board as tabs beside Properties; the schematic's nets and simulation; 3D's board", () => {
+    expect(shape(defaultLayout("pcb"))).toBe("*inspect,layers,nets,rules,copper,board")
+    expect(shape(defaultLayout("schematic"))).toBe("*inspect,nets,simulate")
+    expect(shape(defaultLayout("3d"))).toBe("*inspect,board")
   })
 
-  it("splits a group at an edge, going the way of the split it is in", () => {
-    const base = col(g("a", "inspect", "parts"), g("b", "checks"))
-    expect(shape(splitGroup(base, "parts", "a", "bottom"))).toBe("[inspect / parts / checks]")
-    expect(shape(splitGroup(base, "parts", "a", "right"))).toBe("[[inspect | parts] / checks]")
-    expect(shape(splitGroup(base, "checks", "a", "top"))).toBe("[checks / inspect,parts]")
-    // A group's only tab can't split away from itself.
-    expect(splitGroup(base, "checks", "b", "top")).toBe(base)
+  it("moves a tab along the strip, counted before it leaves its place, and shows it", () => {
+    const base = s("inspect", "layers", "nets", "rules")
+    expect(shape(moveTab(base, "rules", 1))).toBe("inspect,*rules,layers,nets")
+    expect(shape(moveTab(base, "inspect", 3))).toBe("layers,nets,*inspect,rules")
+    expect(shape(moveTab(base, "layers"))).toBe("inspect,nets,rules,*layers")
   })
 
-  it("keeps the shares of a split summing to one", () => {
-    const out = splitGroup(col(g("a", "inspect", "parts"), g("b", "checks")), "parts", "a", "bottom")!
-    expect(out.kind === "split" && out.sizes.reduce((a, b) => a + b, 0)).toBeCloseTo(1)
-    expect(out.kind === "split" && out.sizes[0]).toBeCloseTo(0.25)
+  it("closes a tab, showing its neighbour; the last tab closes the panel", () => {
+    const base = s("inspect", "layers", "nets")
+    expect(shape(removeTab(base, "nets"))).toBe("*inspect,layers")
+    expect(shape(removeTab(base, "inspect"))).toBe("*layers,nets")
+    expect(shape(removeTab({ ...base, active: "nets" }, "nets"))).toBe("inspect,*layers")
+    expect(removeTab(s("inspect"), "inspect")).toBeNull()
   })
 
-  it("moves a tab into a group, or within it, and drops the group it left empty", () => {
-    const base = col(g("a", "inspect", "parts", "checks"), g("b", "history"))
-    expect(shape(moveToGroup(base, "history", "a", 1))).toBe("inspect,history,parts,checks")
-    // Within the group: before the tab at the index it had.
-    expect(shape(moveToGroup(base, "inspect", "a", 2))).toBe("[parts,inspect,checks / history]")
-    expect(shape(moveToGroup(base, "checks", "a", 0))).toBe("[checks,inspect,parts / history]")
-    expect(groupOf(moveToGroup(base, "parts", "b"), "parts")!.active).toBe("parts")
+  it("opens a closed tab in its place among the others, and shows an open one", () => {
+    expect(shape(openTab(s("inspect", "nets", "board"), "rules"))).toBe("inspect,nets,*rules,board")
+    expect(shape(openTab(s("nets", "board"), "inspect"))).toBe("*inspect,nets,board")
+    expect(shape(openTab(s("inspect"), "history"))).toBe("inspect,*history")
+    expect(shape(openTab(null, "simulate"))).toBe("*simulate")
+    expect(shape(openTab(s("inspect", "nets"), "nets"))).toBe("inspect,*nets")
+    expect(activate(s("inspect"), "nets")).toEqual(s("inspect"))
   })
 
-  it("closes a tab, showing its neighbour, and folds a split left with one group; the last tab closes the panel", () => {
-    const base = row(g("a", "inspect", "parts"), g("b", "checks"))
-    expect(shape(removeTab(base, "checks"))).toBe("inspect,parts")
-    expect(groupOf(removeTab(base, "inspect"), "parts")!.active).toBe("parts")
-    expect(removeTab(g("a", "inspect"), "inspect")).toBeNull()
-  })
-
-  it("opens a closed tab where it was, else in the first group, else as the whole panel", () => {
-    const base = col(g("a", "inspect"), g("b", "parts"))
-    expect(shape(openTab(base, "checks", "b"))).toBe("[inspect / parts,checks]")
-    expect(shape(openTab(base, "checks"))).toBe("[inspect,checks / parts]")
-    // A group that is gone is no place to go back to.
-    expect(shape(openTab(base, "checks", "gone"))).toBe("[inspect,checks / parts]")
-    expect(shape(openTab(null, "parts"))).toBe("parts")
-    expect(groupOf(openTab(base, "parts"), "parts")!.active).toBe("parts")
-  })
-
-  it("reads a stored layout leniently: unknown, repeated and old tabs (the views, Sakura) dropped, empty groups gone", () => {
-    const raw = {
-      kind: "split",
-      dir: "row",
-      children: [{ kind: "group", tabs: ["schematic", "pcb", "3d"] }, { kind: "group", tabs: ["inspect", "nope", "parts"], active: "nope" }, { kind: "group", tabs: ["parts", "sakura"] }, { kind: "group", tabs: ["checks"] }],
-      sizes: [5, 2, 1, "x"],
-    }
-    const read = readLayout(raw)!
-    expect(shape(read)).toBe("[inspect,parts | checks]")
-    expect(groups(read)[0].active).toBe("inspect")
-    expect(read.kind === "split" && read.sizes[0]).toBeCloseTo(2 / 3)
+  it("reads a stored strip leniently: unknown and repeated tabs (the views, Parts, Sakura, Rule checks) dropped", () => {
+    expect(shape(readLayout({ tabs: ["schematic", "inspect", "parts", "nets", "inspect", "sakura", "checks"], active: "nope" }))).toBe("*inspect,nets")
+    expect(shape(readLayout({ tabs: ["nets", "layers"], active: "layers" }))).toBe("nets,*layers")
+    expect(readLayout({ tabs: ["parts"] })).toBeNull()
+    // A layout of groups in rows and columns, as kept before, is no strip.
+    expect(readLayout({ kind: "split", dir: "col", children: [{ kind: "group", tabs: ["inspect"] }] })).toBeNull()
     expect(readLayout("junk")).toBeNull()
+  })
+
+  it("reads every view's strip: a view missing opens on its default, one stored with every tab closed stays closed", () => {
+    const read = readLayouts({ pcb: { tabs: ["nets", "layers"], active: "layers" }, "3d": null })
+    expect(shape(read.pcb)).toBe("nets,*layers")
+    expect(shape(read.schematic)).toBe("*inspect,nets,simulate")
+    expect(read["3d"]).toBeNull()
+    expect(Object.values(readLayouts("junk")).map(shape)).toEqual(["*inspect,nets,simulate", "*inspect,layers,nets,rules,copper,board", "*inspect,board"])
+  })
+})
+
+describe("the right panel per view", () => {
+  beforeEach(() => {
+    dockApi().resetLayouts()
+    dockApi().showView("schematic")
+  })
+
+  it("keeps a strip for each view: a tab closed on the PCB is still open on the schematic", () => {
+    dockApi().showView("pcb")
+    dockApi().close("nets")
+    expect(shape(useDock.getState().layout)).toBe("*inspect,layers,rules,copper,board")
+    dockApi().showView("schematic")
+    expect(shape(useDock.getState().layout)).toBe("*inspect,nets,simulate")
+    dockApi().showView("pcb")
+    expect(shape(useDock.getState().layout)).toBe("*inspect,layers,rules,copper,board")
+  })
+
+  it("follows the editor's view, and Reset layout puts every view back", () => {
+    uiApi().setView("3d")
+    expect(useDock.getState().view).toBe("3d")
+    expect(shape(useDock.getState().layout)).toBe("*inspect,board")
+    dockApi().setLayout(null)
+    uiApi().setView("schematic")
+    expect(shape(useDock.getState().layout)).toBe("*inspect,nets,simulate")
+    dockApi().resetLayouts()
+    expect(shape(useDock.getState().layouts["3d"])).toBe("*inspect,board")
+  })
+
+  it("brings Properties in front for a selection, and back to the tab it covered once nothing is selected", () => {
+    dockApi().showView("pcb")
+    dockApi().reveal("layers")
+    dockApi().peekInspect()
+    expect(useDock.getState().layout!.active).toBe("inspect")
+    // A second pick keeps the tab to go back to.
+    dockApi().peekInspect()
+    dockApi().endPeek()
+    expect(useDock.getState().layout!.active).toBe("layers")
+    // A tab picked meanwhile is where the user is: nothing to go back to.
+    dockApi().peekInspect()
+    dockApi().reveal("rules")
+    dockApi().endPeek()
+    expect(useDock.getState().layout!.active).toBe("rules")
+    dockApi().reveal("inspect")
+    dockApi().endPeek()
+    expect(useDock.getState().layout!.active).toBe("inspect")
   })
 })

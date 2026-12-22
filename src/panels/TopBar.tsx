@@ -1,13 +1,13 @@
-import { Download, Eye, History, Redo2, Search, Undo2 } from "lucide-react"
-import { useEffect, useRef, useState } from "react"
+import { Download, Eye, History, PanelBottom, PanelLeft, PanelRight, Redo2, Search, Undo2 } from "lucide-react"
+import { useEffect, useLayoutEffect, useRef, useState, type ReactNode, type RefObject } from "react"
 import { goHome } from "../App"
 import { useEditorAccount } from "../store/account"
 import { isShown, useDock } from "../store/dock"
 import { stopFollowing, usePresence } from "../store/presence"
 import { tipsApi } from "../store/tips"
 import { projectApi, projectStorage, useProjectStore } from "../store/projectStore"
-import { uiApi, useUi, type View } from "../store/uiStore"
-import { IconButton, Kbd, Segmented } from "../ui/controls"
+import { uiApi, useUi, type LeftPanel, type View } from "../store/uiStore"
+import { IconButton, Kbd } from "../ui/controls"
 import { Tooltip } from "../ui/Tooltip"
 import { AccountMenu } from "./AccountMenu"
 import { Collaborators, OfflinePill } from "./Collaborators"
@@ -15,18 +15,108 @@ import { CommandPalette } from "./CommandPalette"
 import { ExportDialogHost } from "./ExportDialog"
 import { SettingsMenu } from "./SettingsMenu"
 import { ShareButton, ShareDialog } from "./ShareDialog"
-import { ToolsMenu } from "./ToolsMenu"
+import { MenuBar } from "./MenuBar"
 
-/** The logo and the name at the top bar's left end, where a click leads back to every project. */
-const BRAND = "flex h-8 shrink-0 items-center gap-1.5 px-1.5 text-[15px] font-[750] tracking-[-0.01em] text-ink"
+/** The logo at the top bar's left end, where a click leads back to every project. The name beside it on a wide window. */
+const BRAND = "flex h-8 shrink-0 items-center gap-1.5 px-1.5 text-[14px] font-[750] tracking-[-0.01em] text-ink"
 
 function BrandMark() {
   return (
     <>
       <img src="/logo.svg" alt="" className="size-5" />
-      <span className="hidden lg:inline">Cherry Blossom</span>
+      <span className="hidden 2xl:inline">Cherry Blossom</span>
     </>
   )
+}
+
+/** What the left column showed when its switch put it away, so the switch brings that back: Sakura, or the panel the rail had there. */
+let leftBefore: { copilot: boolean; panel: LeftPanel | null } = { copilot: false, panel: "project" }
+
+/**
+ * The three buttons that show or hide the side panels and the checks drawer, as a workstation's layout switches: the left column (the Project
+ * panel, the parts library or Sakura), the checks under the canvas, and the right panel. Each is lit while what it shows is.
+ */
+function LayoutSwitches() {
+  const leftShown = useUi((s) => s.copilotOpen || !!s.leftPanel)
+  const checks = useUi((s) => s.checksOpen)
+  const rightOpen = useUi((s) => s.rightOpen)
+  const layout = useDock((s) => s.layout)
+  const right = rightOpen && !!layout
+  return (
+    <div role="group" aria-label="Layout" className="flex shrink-0 items-center">
+      <LayoutSwitch
+        label={leftShown ? "Hide the left panel" : "Show the left panel"}
+        hint="The Project navigator, the parts library or Sakura"
+        on={leftShown}
+        onClick={() => {
+          const ui = uiApi()
+          if (ui.copilotOpen || ui.leftPanel) {
+            leftBefore = { copilot: ui.copilotOpen, panel: ui.leftPanel }
+            ui.setCopilotOpen(false)
+            ui.setLeftPanel(null)
+          } else if (leftBefore.copilot) {
+            ui.setLeftPanel(leftBefore.panel)
+            ui.setCopilotOpen(true)
+          } else ui.setLeftPanel(leftBefore.panel ?? "project")
+        }}
+      >
+        <PanelLeft size={16} />
+      </LayoutSwitch>
+      <LayoutSwitch label={checks ? "Hide the checks" : "Show the checks"} hint="Errors, warnings and what is left to route" on={checks} onClick={() => uiApi().togglePanel("checks")}>
+        <PanelBottom size={16} />
+      </LayoutSwitch>
+      <LayoutSwitch label={right ? "Hide the right panel" : "Show the right panel"} hint="Properties and Nets; Layers on the PCB" on={right} onClick={() => uiApi().setRightOpen(!right)}>
+        <PanelRight size={16} />
+      </LayoutSwitch>
+    </div>
+  )
+}
+
+/** One of the layout switches: a quiet icon, inked while what it shows is, never the filled look a tool takes. */
+function LayoutSwitch({ label, hint, on, onClick, children }: { label: string; hint: string; on: boolean; onClick: () => void; children: ReactNode }) {
+  return (
+    <Tooltip label={label} hint={hint}>
+      <button
+        type="button"
+        aria-label={label}
+        aria-pressed={on}
+        onClick={onClick}
+        className={`inline-flex h-7 w-7 items-center justify-center rounded-[var(--radius-ctl)] transition-colors hover:bg-chrome-2 ${on ? "text-ink" : "text-ink-3 hover:text-ink-2"}`}
+      >
+        {children}
+      </button>
+    </Tooltip>
+  )
+}
+
+/**
+ * How far the top bar's left end folds to stay clear of the views: 0 not at all, 1 the menus into one button, 2 the project's name away too
+ * (the Properties tab has it). A step when what it holds runs past its room, the project's name at its narrowest; a step back once the room
+ * it needed then is back. Measured, not a window width, as the room turns on the right end too (Share, the people on the project).
+ */
+function useFold(left: RefObject<HTMLElement | null>) {
+  const [fold, setFold] = useState(0)
+  // The room each fold needed when it ran out.
+  const need = useRef<number[]>([])
+  const fit = useRef(() => {})
+  fit.current = () => {
+    const el = left.current
+    if (!el) return
+    if (fold < 2 && el.scrollWidth > el.clientWidth + 1) {
+      need.current[fold] = el.scrollWidth
+      setFold(fold + 1)
+    } else if (fold > 0 && el.clientWidth >= need.current[fold - 1]) setFold(fold - 1)
+  }
+  // After every render too: the pill a viewer gets, or a renamed project, changes what the left end holds.
+  useLayoutEffect(() => fit.current())
+  useLayoutEffect(() => {
+    const el = left.current
+    if (!el || typeof ResizeObserver === "undefined") return
+    const watch = new ResizeObserver(() => fit.current())
+    watch.observe(el)
+    return () => watch.disconnect()
+  }, [left])
+  return fold
 }
 
 export function TopBar() {
@@ -52,14 +142,26 @@ export function TopBar() {
   const [sharing, setSharing] = useState(false)
   const canShare = !!projectStorage()?.sharing
   const hasHistory = !!projectStorage()?.history
-  const historyShown = useDock((s) => isShown(s.root, "history"))
+  const historyTab = useDock((s) => isShown(s.layout, "history"))
+  // Lit while the right panel shows it: hidden, its tabs are kept but nothing of them is on screen.
+  const historyShown = useUi((s) => s.rightOpen) && historyTab
   const exporting = useUi((s) => s.exportOpen)
   // Someone signed out, on a project open to anyone with its link, has no projects to go back to.
   const visitor = !!useEditorAccount()?.visitor
+  const leftEnd = useRef<HTMLDivElement>(null)
+  const fold = useFold(leftEnd)
+
+  const onTips = viewer
+    ? undefined
+    : () => {
+        // The tips are about the schematic, and a viewer can do none of it.
+        uiApi().setView("schematic")
+        tipsApi.start()
+      }
 
   return (
-    <header className="flex h-12 shrink-0 items-center gap-3 border-b border-line bg-surface px-2.5">
-      <div className="flex min-w-0 flex-1 items-center gap-1.5">
+    <header className="flex h-10 shrink-0 items-center gap-2 border-b border-line bg-surface px-1.5">
+      <div ref={leftEnd} className="flex min-w-0 flex-1 items-center gap-1">
         {visitor ? (
           <span className={BRAND}>
             <BrandMark />
@@ -71,11 +173,12 @@ export function TopBar() {
             </button>
           </Tooltip>
         )}
-        <span className="mx-1 h-4 w-px shrink-0 bg-line" />
+        <MenuBar folded={fold > 0} host={{ onShare: canShare ? () => setSharing(true) : undefined, onTips, visitor }} />
+        <span className={`mx-1 h-4 w-px shrink-0 bg-line ${fold > 1 ? "hidden" : ""}`} />
         <input
           aria-label="Project name"
           readOnly={viewer}
-          className={`h-8 min-w-[6ch] max-w-[260px] truncate rounded-[6px] [field-sizing:content] border border-transparent bg-transparent px-2 font-[600] text-ink outline-none ${viewer ? "" : "hover:border-line focus:border-select focus:bg-surface"}`}
+          className={`h-7 min-w-[6ch] max-w-[240px] truncate rounded-[6px] [field-sizing:content] border border-transparent bg-transparent px-2 text-[13px] font-[600] text-ink outline-none ${fold > 1 ? "hidden" : ""} ${viewer ? "" : "hover:border-line focus:border-select focus:bg-surface"}`}
           value={draft}
           onChange={(e) => {
             typed.current = true
@@ -97,81 +200,109 @@ export function TopBar() {
           <Tooltip label="View only" hint={visitor ? "You can look around, select, run checks and export. Sign in to do more." : "You can look around, select, run checks and export. Ask the owner for edit access to change it."}>
             <span className="flex h-6 shrink-0 items-center gap-1 rounded-full bg-chrome-2 px-2 text-[11.5px] font-[600] text-ink-2">
               <Eye size={12} />
-              View only
+              <span className="hidden sm:inline">View only</span>
             </span>
           </Tooltip>
         )}
       </div>
 
-      <Segmented<View>
+      <ViewTabs
         value={view}
         onChange={(v) => {
           // Taking another view is taking the view back from whoever this tab follows.
           stopFollowing()
           setView(v)
         }}
-        options={[
-          { value: "schematic", label: "Schematic" },
-          { value: "pcb", label: "PCB" },
-          { value: "3d", label: "3D" },
-        ]}
       />
 
       {/* Never narrower than what it holds: in a narrow window the project's name gives way, not these, which would slide over the views. */}
-      <div className="flex flex-1 items-center justify-end gap-1.5">
+      <div className="flex flex-1 items-center justify-end gap-1">
         <OfflinePill />
         <Collaborators />
-        <ToolsMenu />
         <Tooltip label="Search commands" hint="Every tool, layer, setting and action, by name">
           <button
             aria-label="Search commands"
             aria-keyshortcuts="Meta+K Control+K"
             onClick={() => uiApi().setPaletteOpen(true)}
-            className="flex h-8 shrink-0 items-center gap-2 rounded-[var(--radius-ctl)] border border-line bg-chrome/50 pl-2.5 pr-1.5 text-[12.5px] text-ink-3 transition-colors hover:bg-chrome hover:text-ink-2"
+            className="flex h-7 shrink-0 items-center gap-2 rounded-[var(--radius-ctl)] border border-line bg-chrome/50 px-2 text-[12.5px] text-ink-3 transition-colors hover:bg-chrome hover:text-ink-2 sm:pl-2.5 sm:pr-1"
           >
             <Search size={14} />
             <span className="hidden pr-3 xl:inline">Search</span>
-            <Kbd>⌘K</Kbd>
+            {/* A phone has no keys to press it with. */}
+            <span className="hidden sm:contents">
+              <Kbd>⌘K</Kbd>
+            </span>
           </button>
         </Tooltip>
-        {hasHistory && (
-          // A tab of the right panel, with the tools; lit while it shows.
-          <IconButton label="Version history" hint="Every saved version, to look at, restore or fork" active={historyShown} onClick={() => uiApi().togglePanel("history")}>
-            <History size={17} />
-          </IconButton>
-        )}
-        {/* Relative: the line saying what was exported hangs under this button. */}
+        {/* Below a tablet's width these wait in the menus: View for the panels, File for the history and the exports, Edit for undo. */}
+        <div className="hidden md:contents">
+          <span className="mx-1 h-4 w-px shrink-0 bg-line" />
+          <LayoutSwitches />
+          <span className="mx-1 h-4 w-px shrink-0 bg-line" />
+          {hasHistory && (
+            // A tab of the right panel, with the tools; lit while it shows.
+            <IconButton label="Version history" hint="Every saved version, to look at, restore or fork" active={historyShown} onClick={() => uiApi().togglePanel("history")}>
+              <History size={17} />
+            </IconButton>
+          )}
+        </div>
+        {/* Relative: the line saying what was exported hangs under this button. Drawn on a phone too, for File > Export's dialog. */}
         <div className="relative shrink-0">
-          <IconButton label="Export" hint="Fabrication files, BOM, schematic PDF, KiCad, Altium, STEP and more" onClick={() => uiApi().setExportOpen(true)}>
-            <Download size={17} />
-          </IconButton>
+          <span className="hidden md:contents">
+            <IconButton label="Export" hint="Fabrication files, BOM, schematic PDF, KiCad, Altium, STEP and more" onClick={() => uiApi().setExportOpen(true)}>
+              <Download size={17} />
+            </IconButton>
+          </span>
           <ExportDialogHost open={exporting} onClose={() => uiApi().setExportOpen(false)} />
         </div>
-        <span className="mx-1 h-4 w-px shrink-0 bg-line" />
-        <IconButton label="Undo" shortcut="⌘Z" hint={together ? "Undoes your own changes, not other people's" : undefined} disabled={!canUndo || viewer} onClick={() => projectApi().undo()}>
-          <Undo2 size={17} />
-        </IconButton>
-        <IconButton label="Redo" shortcut="⇧⌘Z" disabled={!canRedo || viewer} onClick={() => projectApi().redo()}>
-          <Redo2 size={17} />
-        </IconButton>
-        <span className="mx-1 h-4 w-px bg-line" />
-        {canShare && <ShareButton onClick={() => setSharing(true)} />}
-        <SettingsMenu
-          onShortcuts={() => uiApi().setShortcutsOpen(true)}
-          // The tips are about the schematic, and a viewer can do none of it.
-          onTips={
-            viewer
-              ? undefined
-              : () => {
-                  uiApi().setView("schematic")
-                  tipsApi.start()
-                }
-          }
-        />
+        <div className="hidden md:contents">
+          <span className="mx-1 h-4 w-px shrink-0 bg-line" />
+          <IconButton label="Undo" shortcut="⌘Z" hint={together ? "Undoes your own changes, not other people's" : undefined} disabled={!canUndo || viewer} onClick={() => projectApi().undo()}>
+            <Undo2 size={17} />
+          </IconButton>
+          <IconButton label="Redo" shortcut="⇧⌘Z" disabled={!canRedo || viewer} onClick={() => projectApi().redo()}>
+            <Redo2 size={17} />
+          </IconButton>
+          <span className="mx-1 h-4 w-px bg-line" />
+        </div>
+        {/* On a phone, File > Share. */}
+        {canShare && (
+          <div className="hidden sm:contents">
+            <ShareButton onClick={() => setSharing(true)} />
+          </div>
+        )}
+        <SettingsMenu previews onShortcuts={() => uiApi().setShortcutsOpen(true)} onTips={onTips} />
         <AccountMenu />
       </div>
       {sharing && <ShareDialog onClose={() => setSharing(false)} />}
       <CommandPalette />
     </header>
+  )
+}
+
+const VIEWS: [View, string][] = [
+  ["schematic", "Schematic"],
+  ["pcb", "PCB"],
+  ["3d", "3D"],
+]
+
+/** The views as plain words across the top bar's height: the one shown in bold, underlined in cherry on the bar's bottom edge, as the right panel's tabs are. */
+function ViewTabs({ value, onChange }: { value: View; onChange: (v: View) => void }) {
+  return (
+    <div role="tablist" aria-label="Views" className="flex shrink-0 items-stretch self-stretch sm:gap-1">
+      {VIEWS.map(([v, label]) => (
+        <button
+          key={v}
+          type="button"
+          role="tab"
+          aria-selected={v === value}
+          onClick={() => onChange(v)}
+          className={`relative whitespace-nowrap px-2 text-[13px] outline-none transition-colors sm:px-2.5 focus-visible:text-ink ${v === value ? "font-[600] text-ink" : "font-medium text-ink-3 hover:text-ink"}`}
+        >
+          {label}
+          {v === value && <span aria-hidden className="absolute inset-x-2 -bottom-px h-[2px] rounded-full bg-brand" />}
+        </button>
+      ))}
+    </div>
   )
 }

@@ -9,14 +9,14 @@ import type { NetClass, Project } from "../src/model/types"
 import { GeneratorBlock, NetLengthSection } from "../src/panels/GeneratorPanels"
 import { Inspector } from "../src/panels/Inspector"
 import { NetClassesSection } from "../src/panels/NetClassesSection"
-import { ProjectInspector } from "../src/panels/ProjectInspector"
+import { NetsPanel } from "../src/panels/NetsPanel"
 import { TuneOptions } from "../src/panels/TuneOptions"
 import { getConnectivity, getLiveAnalysis } from "../src/store/analysis"
 import { projectApi } from "../src/store/projectStore"
 import { uiApi } from "../src/store/uiStore"
 import { bus } from "./lengthBus"
 
-// #433 in the panels: the Nets page's length column and its sort, a class's length targets, the Inspector's net length against its target with
+// #433 in the panels: the Nets tab's length column and its sort, a class's length targets, the Inspector's net length against its target with
 // Tune length, and the tune tool's bar drawing its last pattern again.
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
@@ -53,17 +53,18 @@ afterEach(() => {
   uiApi().clearSelection()
 })
 
-describe("the Nets page", () => {
+const rows = () => [...document.querySelectorAll('[aria-label="Net list"] [role=listitem]')].map((li) => li.textContent ?? "")
+
+describe("the Nets tab", () => {
   it("shows each routed net's length, sorts by it, and marks a net off its class's target with how far", () => {
     open([{ name: "BUS", nets: ["CLK", "DATA"], matchTolerance: 0.5 }])
-    uiApi().setProjectPage("nets")
-    mount(<ProjectInspector project={live()} />)
-    const rows = () => [...document.querySelectorAll('ul[aria-label="Nets"] li')].map((li) => li.textContent ?? "")
+    uiApi().setView("pcb")
+    mount(<NetsPanel />)
     const clk = lengthOf(live(), "CLK")
     const data = lengthOf(live(), "DATA")
     expect(rows().find((r) => r.startsWith("CLK"))).toContain(`${Number(clk.toFixed(2))} mm`)
     expect(rows()[0]).toMatch(/^A/)
-    click(button(/^Length$/))
+    click(button(/Sort by length$/))
     expect(rows()[0]).toMatch(/^DATA/)
     expect(rows()[1]).toMatch(/^CLK/)
     // CLK is 6 mm behind DATA, past the class's 0.5 mm: in red, with how far it is from its target.
@@ -73,11 +74,11 @@ describe("the Nets page", () => {
   })
 })
 
-describe("the Nets page against a range", () => {
+describe("the Nets tab against a range", () => {
   it("gives how far a net is outside its class's range, as the Inspector says it", () => {
     open([{ name: "BUS", nets: ["CLK"], minLength: 40, maxLength: 44 }])
-    uiApi().setProjectPage("nets")
-    mount(<ProjectInspector project={live()} />)
+    uiApi().setView("pcb")
+    mount(<NetsPanel />)
     const clk = lengthOf(live(), "CLK")
     const cell = document.querySelector('[aria-label="Length of the net, off its target"]')!
     // Short of the shortest (40 mm), not of the middle of the range (42 mm) the tune tool aims for.

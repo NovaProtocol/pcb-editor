@@ -238,6 +238,14 @@
   scrollbar-color: var(--color-line) transparent;
 }
 
+/* Scrolls without a bar: a strip of tabs, its shown tab kept in view. */
+.scroll-none {
+  scrollbar-width: none;
+}
+.scroll-none::-webkit-scrollbar {
+  display: none;
+}
+
 @media (prefers-reduced-motion: reduce) {
   *,
   *::before,

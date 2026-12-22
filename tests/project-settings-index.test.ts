@@ -5,13 +5,17 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest"
 import { createProject } from "../src/model/ops"
 import { settleEdit } from "../src/model/settleEdit"
 import { setTeardropRules } from "../src/model/teardrops"
-import { ProjectInspector } from "../src/panels/ProjectInspector"
+import { ProjectInspector, SettingsPage } from "../src/panels/ProjectInspector"
 import { findSettings, PROJECT_PAGES, PROJECT_SETTINGS, SECTION_TITLES, settingCrumb, settingsIn } from "../src/panels/projectSettingsIndex"
+import { dockApi, useDock } from "../src/store/dock"
 import { projectApi } from "../src/store/projectStore"
 import { uiApi, useUi } from "../src/store/uiStore"
 import { built } from "./built"
+import { turnOnWorkstation } from "./workstation"
 
 // "Find a setting" over the project's pages: words of a search find settings by name or keyword, best first, and each leads to a page and a section.
+// The pages as the workstation layout has them (its preview on); the classic layout's are in `classic-project-settings.test.ts`.
+turnOnWorkstation()
 
 const first = (q: string) => findSettings(q)[0]
 
@@ -77,26 +81,32 @@ describe("the index", () => {
 })
 
 describe("openProjectPage", () => {
-  it("clears the selection, shows the page, unfolds the section and asks it to flash", () => {
+  it("shows the page's tab, unfolds the section and asks it to flash; Overview is Properties with nothing selected", () => {
+    dockApi().resetLayouts()
     const ui = uiApi()
+    ui.setView("pcb")
     ui.select(["c:x"])
     ui.toggleFolded("rules")
     ui.toggleFolded("rules-vias")
     uiApi().openProjectPage("rules", "rules-vias")
     const after = uiApi()
-    expect(after.selection).toEqual([])
-    expect(after.projectPage).toBe("rules")
+    expect(useDock.getState().layout!.active).toBe("rules")
+    // What is selected stays: the Rules tab is beside Properties, not in it.
+    expect(after.selection).toEqual(["c:x"])
     expect(after.folded.rules).toBe(false)
     expect(after.folded["rules-vias"]).toBe(false)
     expect(after.flashSection?.id).toBe("rules-vias")
     after.openProjectPage("nets")
-    expect(uiApi().projectPage).toBe("nets")
+    expect(useDock.getState().layout!.active).toBe("nets")
+    after.openProjectPage("overview")
+    expect(useDock.getState().layout!.active).toBe("inspect")
+    expect(uiApi().selection).toEqual([])
   })
 })
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 
-describe("the project's pages in the Inspector", () => {
+describe("the project's pages", () => {
   let root: Root
   let host: HTMLElement
   beforeEach(() => {
@@ -104,7 +114,6 @@ describe("the project's pages in the Inspector", () => {
     document.body.appendChild(host)
     root = createRoot(host)
     projectApi().open(createProject("pages"))
-    uiApi().setProjectPage("overview")
     useUi.setState({ flashSection: null })
   })
   afterEach(() => {
@@ -113,8 +122,8 @@ describe("the project's pages in the Inspector", () => {
     projectApi().close()
   })
   const draw = () => act(() => root.render(createElement(ProjectInspector, { project: projectApi().project! })))
+  const page = (p: "board" | "layers" | "rules" | "copper") => act(() => root.render(createElement(SettingsPage, { page: p, project: projectApi().project! })))
   const titles = () => [...host.querySelectorAll("section h3")].map((h) => h.textContent)
-  const tab = (name: string) => host.querySelector<HTMLButtonElement>(`[role=tab][aria-label="${name}"]`)!
   const click = (el: Element) => act(() => void el.dispatchEvent(new MouseEvent("click", { bubbles: true })))
   const search = (q: string) => {
     const input = host.querySelector<HTMLInputElement>('input[aria-label="Find a setting"]')!
@@ -125,89 +134,78 @@ describe("the project's pages in the Inspector", () => {
     return input
   }
 
-  it("shows one page at a time, picked from its bar", () => {
+  it("puts the project in Properties with nothing selected, with no bar of pages: each other page is a tab of its own", () => {
     uiApi().setView("pcb")
     draw()
-    expect(PROJECT_PAGES.map((p) => tab(p.label).getAttribute("aria-selected"))).toEqual(["true", "false", "false", "false", "false", "false"])
+    expect(host.querySelector("[role=tablist]")).toBeNull()
     expect(titles()).toEqual(["Project", "Properties"])
-    expect(titles()).not.toContain("Design rules")
-    click(tab("Copper"))
-    expect(uiApi().projectPage).toBe("copper")
+    page("copper")
     expect(titles()).toEqual(["Pours and planes", "Pour defaults", "Teardrops"])
     expect(host.querySelector('[aria-label="Thermal gap"], [aria-label="Pour clearance"]')).not.toBeNull()
-    click(tab("Rules"))
-    expect(titles()).toEqual(["Design rules", "Net classes", "Clearance rules"])
-    // The pour rules are on the Copper page now, not in the design rules.
+    page("rules")
+    expect(titles()).toEqual(["Design rules", "Net classes", "Clearance rules", "Differential pairs"])
+    // The pour rules are on the Copper tab, not in the design rules.
     expect(host.querySelector('[aria-label="Pour clearance"]')).toBeNull()
-    click(tab("Board"))
+    page("board")
     expect(titles()).toEqual(["Manufacturer", "Board"])
     expect(host.textContent).not.toMatch(/Stackup/)
+    page("layers")
+    expect(titles()[0]).toBe("Copper layers")
   })
 
-  it("lists the board's own pours and zones on the Copper page, not its teardrops", () => {
+  it("lists the board's own pours and zones on the Copper tab, not its teardrops", () => {
     const blinker = built("blinker")
     const drops = settleEdit(blinker, setTeardropRules(blinker, { pads: true, vias: true }))
     expect(drops.zones.filter((z) => z.teardrop).length).toBeGreaterThan(10)
     act(() => projectApi().open(drops))
     uiApi().setView("pcb")
-    uiApi().setProjectPage("copper")
-    draw()
+    page("copper")
     const chips = [...host.querySelectorAll('[aria-label="Pours by layer"] [role=button]')].map((c) => c.getAttribute("title"))
     expect(chips).toEqual(["GND over the whole board: click to inspect", "GND over the whole board: click to inspect"])
     expect(host.textContent).not.toContain("Zones and keepouts")
   })
 
-  it("on the schematic, puts the bar first and the sheet shown under the project, on Overview", () => {
+  it("on the schematic, puts the search first and the sheet shown under the project", () => {
     uiApi().setView("schematic")
     uiApi().setSheet("")
     draw()
-    const bar = host.querySelector('[role=tablist][aria-label="Project settings"]')!
+    const input = host.querySelector('input[aria-label="Find a setting"]')!
     const sheet = host.querySelector('section[data-section="sheet"]')!
-    expect(bar.compareDocumentPosition(sheet) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    expect(input.compareDocumentPosition(sheet) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
     expect(titles()).toEqual(["Project", "Sheet", "Properties"])
-    expect(tab("Overview").getAttribute("aria-selected")).toBe("true")
-    // Find a setting finds the page size there, and leads back to Overview from another page.
-    click(tab("Rules"))
-    expect(titles()).not.toContain("Sheet")
     search("page size")
     expect(host.querySelector("[role=option]")?.textContent).toMatch(/Page size/)
     uiApi().setView("pcb")
+    search("")
     draw()
-    click(tab("Overview"))
     expect(titles()).toEqual(["Project", "Properties"])
   })
 
   it("shows one group of the design rules, or all", () => {
-    uiApi().setProjectPage("rules")
-    draw()
+    page("rules")
     const groups = () => [...host.querySelectorAll('section[data-section="rules"] [role=group] h4')].map((h) => h.textContent)
     expect(groups()).toEqual(["Traces", "Clearance", "Vias and holes", "Solder mask and paste"])
     click([...host.querySelectorAll("[role=tab]")].find((t) => t.textContent === "Vias")!)
     expect(groups()).toEqual(["Vias and holes"])
   })
 
-  it("finds a setting, and Enter opens its page on its group", () => {
+  it("finds a setting, and Enter opens its tab on its group", () => {
+    dockApi().resetLayouts()
+    uiApi().setView("pcb")
     draw()
     const input = search("via drill")
     const options = [...host.querySelectorAll("[role=option]")].map((o) => o.textContent)
     expect(options[0]).toBe("Via drillRules › Design rules › Vias")
     expect(titles()).toEqual([])
     act(() => void input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true })))
-    expect(uiApi().projectPage).toBe("rules")
+    expect(useDock.getState().layout!.active).toBe("rules")
     expect(input.value).toBe("")
+    expect(uiApi().flashSection?.id).toBe("rules-vias")
+    page("rules")
     expect(host.querySelector('[aria-label="Via drill"]')).not.toBeNull()
     expect(host.querySelector('[aria-label="Default trace width"]')).toBeNull()
     // Taken by the group it asked for.
     expect(uiApi().flashSection).toBeNull()
-  })
-
-  it("shows a page opened from elsewhere in place of a search left in the box", () => {
-    draw()
-    search("mask")
-    expect(titles()).toEqual([])
-    act(() => uiApi().openProjectPage("copper", "pour-defaults"))
-    expect(titles()).toEqual(["Pours and planes", "Pour defaults", "Teardrops"])
-    expect(host.querySelector<HTMLInputElement>('input[aria-label="Find a setting"]')!.value).toBe("")
   })
 
   it("says when no setting matches, and Escape clears the search", () => {

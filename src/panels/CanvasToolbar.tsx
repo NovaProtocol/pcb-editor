@@ -603,26 +603,87 @@ export async function addReferenceImage(file: File): Promise<string | null> {
   return null
 }
 
-export function PcbToolbar() {
-  const tool = useUi((s) => s.pcbTool)
-  const setTool = useUi((s) => s.setPcbTool)
-  const layer = useUi((s) => s.activeLayer)
-  const setLayer = useUi((s) => s.setActiveLayer)
+/**
+ * What the board shows, as the toolbar's Layers menu (the eye) and the Layers panel of the right dock list it: the side the board is seen from,
+ * how the other copper layers and the pours are drawn, each copper layer (with `pick`, the one worked on chosen there too), the other layers'
+ * switches and the drawing layers the board uses. One list, so a layer is shown or hidden the same way from either.
+ */
+export function LayerViewOptions({ pick = false }: { pick?: boolean }) {
   const layers = useUi((s) => s.layers)
   const toggleLayer = useUi((s) => s.toggleLayer)
-  const viaKind = useUi((s) => s.viaKind)
-  const setViaKind = useUi((s) => s.setViaKind)
-  const viaTo = useUi((s) => s.viaTo)
-  const setViaTo = useUi((s) => s.setViaTo)
   const hiddenShapeLayers = useUi((s) => s.hiddenShapeLayers)
   const toggleShapeLayer = useUi((s) => s.toggleShapeLayer)
   const otherLayers = useUi((s) => s.settings.otherLayers)
   const pourLook = useUi((s) => s.settings.pours)
   const flipped = useUi((s) => s.boardFlipped)
-  const routeMode = useUi((s) => s.settings.routeMode)
   const updateSettings = useUi((s) => s.updateSettings)
   const project = useProjectStore((s) => s.project)
   const drawingLayers = useMemo(() => (project ? usedShapeLayers(worldShapes(project), worldTexts(project).map((t) => t.layer)) : []), [project])
+  return (
+    <>
+      <div className="space-y-2 px-2 pb-1.5 pt-1">
+        <div className="space-y-1">
+          <div className="text-[11px] font-medium uppercase tracking-wide text-ink-3">View from</div>
+          <Segmented size="sm" value={flipped ? "bottom" : "top"} onChange={(v) => flipBoardView(v === "bottom")} options={SIDE_CHOICES.map((c) => ({ ...c, shortcut: "⇧F" }))} />
+        </div>
+        <div className="space-y-1">
+          <div className="text-[11px] font-medium uppercase tracking-wide text-ink-3">Other layers</div>
+          <Segmented size="sm" value={otherLayers} onChange={(v) => updateSettings({ otherLayers: v })} options={OTHER_LAYER_CHOICES.map((c) => ({ ...c, shortcut: "⇧S" }))} />
+        </div>
+        <div className="space-y-1">
+          <div className="text-[11px] font-medium uppercase tracking-wide text-ink-3">Pours</div>
+          <Segmented size="sm" value={pourLook} onChange={(v) => updateSettings({ pours: v })} options={POUR_CHOICES} />
+        </div>
+      </div>
+      <div className="mx-2 my-1 border-t border-line" />
+      {project && <CopperLayerList board={project.board} pick={pick} />}
+      <div className="mx-2 my-1 border-t border-line" />
+      {LAYER_GROUPS.map((group, g) => (
+        <div key={g}>
+          {g > 0 && <div className="mx-2 my-1 border-t border-line" />}
+          {group.map(({ key, label, color, hole, edge, title }) => (
+            <label key={key} title={title} className="flex cursor-pointer items-center gap-2 rounded-[6px] px-2 py-1.5 text-[12.5px] hover:bg-chrome">
+              <input type="checkbox" checked={layers[key]} onChange={() => toggleLayer(key)} className="accent-select" />
+              <span className="min-w-0 flex-1 truncate whitespace-nowrap">{label}</span>
+              {color && (
+                <span className="flex h-2.5 w-2.5 items-center justify-center rounded-full" style={{ background: color, boxShadow: edge ? `inset 0 0 0 1px ${edge}` : undefined }} aria-hidden>
+                  {hole && <span className="h-1 w-1 rounded-full" style={{ background: hole }} />}
+                </span>
+              )}
+            </label>
+          ))}
+        </div>
+      ))}
+      {drawingLayers.length > 0 && (
+        <div className="mt-1 border-t border-line pt-1">
+          <div className="px-2 pb-0.5 pt-1 text-[11px] font-medium uppercase tracking-wide text-ink-3">Drawings</div>
+          <div className="max-h-[240px] overflow-y-auto">
+            {drawingLayers.map((l) => (
+              <label key={l.name} className="flex cursor-pointer items-center gap-2 rounded-[6px] px-2 py-1.5 text-[12.5px] hover:bg-chrome">
+                <input type="checkbox" checked={!hiddenShapeLayers[l.name]} onChange={() => toggleShapeLayer(l.name)} className="accent-select" />
+                <span className="min-w-0 flex-1 truncate whitespace-nowrap" title={l.label}>{l.label}</span>
+                <span className="h-2.5 w-2.5 rounded-full" style={{ background: shapeLayerColor(l.name) }} aria-hidden />
+              </label>
+            ))}
+          </div>
+        </div>
+      )}
+    </>
+  )
+}
+
+export function PcbToolbar() {
+  const tool = useUi((s) => s.pcbTool)
+  const setTool = useUi((s) => s.setPcbTool)
+  const layer = useUi((s) => s.activeLayer)
+  const setLayer = useUi((s) => s.setActiveLayer)
+  const viaKind = useUi((s) => s.viaKind)
+  const setViaKind = useUi((s) => s.setViaKind)
+  const viaTo = useUi((s) => s.viaTo)
+  const setViaTo = useUi((s) => s.setViaTo)
+  const routeMode = useUi((s) => s.settings.routeMode)
+  const updateSettings = useUi((s) => s.updateSettings)
+  const project = useProjectStore((s) => s.project)
   const [showLayers, setShowLayers] = useState(false)
   const [pickLayer, setPickLayer] = useState(false)
   // Both menus close on Escape or a press outside them, as the app's other menus do.
@@ -801,53 +862,7 @@ export function PcbToolbar() {
             </IconButton>
             {showLayers && (
               <div className="absolute right-0 top-10 max-h-[70vh] w-[236px] max-w-[calc(100vw-24px)] overflow-y-auto overflow-x-hidden rounded-[10px] border border-line bg-surface p-1.5 shadow-menu">
-                <div className="space-y-2 px-2 pb-1.5 pt-1">
-                  <div className="space-y-1">
-                    <div className="text-[11px] font-medium uppercase tracking-wide text-ink-3">View from</div>
-                    <Segmented size="sm" value={flipped ? "bottom" : "top"} onChange={(v) => flipBoardView(v === "bottom")} options={SIDE_CHOICES.map((c) => ({ ...c, shortcut: "⇧F" }))} />
-                  </div>
-                  <div className="space-y-1">
-                    <div className="text-[11px] font-medium uppercase tracking-wide text-ink-3">Other layers</div>
-                    <Segmented size="sm" value={otherLayers} onChange={(v) => updateSettings({ otherLayers: v })} options={OTHER_LAYER_CHOICES.map((c) => ({ ...c, shortcut: "⇧S" }))} />
-                  </div>
-                  <div className="space-y-1">
-                    <div className="text-[11px] font-medium uppercase tracking-wide text-ink-3">Pours</div>
-                    <Segmented size="sm" value={pourLook} onChange={(v) => updateSettings({ pours: v })} options={POUR_CHOICES} />
-                  </div>
-                </div>
-                <div className="mx-2 my-1 border-t border-line" />
-                {project && <CopperLayerList board={project.board} />}
-                <div className="mx-2 my-1 border-t border-line" />
-                {LAYER_GROUPS.map((group, g) => (
-                  <div key={g}>
-                    {g > 0 && <div className="mx-2 my-1 border-t border-line" />}
-                    {group.map(({ key, label, color, hole, edge, title }) => (
-                      <label key={key} title={title} className="flex cursor-pointer items-center gap-2 rounded-[6px] px-2 py-1.5 text-[12.5px] hover:bg-chrome">
-                        <input type="checkbox" checked={layers[key]} onChange={() => toggleLayer(key)} className="accent-select" />
-                        <span className="min-w-0 flex-1 truncate whitespace-nowrap">{label}</span>
-                        {color && (
-                          <span className="flex h-2.5 w-2.5 items-center justify-center rounded-full" style={{ background: color, boxShadow: edge ? `inset 0 0 0 1px ${edge}` : undefined }} aria-hidden>
-                            {hole && <span className="h-1 w-1 rounded-full" style={{ background: hole }} />}
-                          </span>
-                        )}
-                      </label>
-                    ))}
-                  </div>
-                ))}
-                {drawingLayers.length > 0 && (
-                  <div className="mt-1 border-t border-line pt-1">
-                    <div className="px-2 pb-0.5 pt-1 text-[11px] font-medium uppercase tracking-wide text-ink-3">Drawings</div>
-                    <div className="max-h-[240px] overflow-y-auto">
-                      {drawingLayers.map((l) => (
-                        <label key={l.name} className="flex cursor-pointer items-center gap-2 rounded-[6px] px-2 py-1.5 text-[12.5px] hover:bg-chrome">
-                          <input type="checkbox" checked={!hiddenShapeLayers[l.name]} onChange={() => toggleShapeLayer(l.name)} className="accent-select" />
-                          <span className="min-w-0 flex-1 truncate whitespace-nowrap" title={l.label}>{l.label}</span>
-                          <span className="h-2.5 w-2.5 rounded-full" style={{ background: shapeLayerColor(l.name) }} aria-hidden />
-                        </label>
-                      ))}
-                    </div>
-                  </div>
-                )}
+                <LayerViewOptions />
               </div>
             )}
           </div>

@@ -1,7 +1,17 @@
-import type { ProjectPage, View } from "../store/uiStore"
+import { isWorkstation, type ProjectPage, type View } from "../store/uiStore"
 
-/** The pages of the project's settings in the order of their bar, with their names. */
+/** The pages of the project's settings with their names: Overview is Properties with nothing selected, each other a tab of its own name. */
 export const PROJECT_PAGES: { id: ProjectPage; label: string }[] = [
+  { id: "overview", label: "Properties" },
+  { id: "layers", label: "Layers" },
+  { id: "nets", label: "Nets" },
+  { id: "rules", label: "Rules" },
+  { id: "copper", label: "Copper" },
+  { id: "board", label: "Board" },
+]
+
+/** The classic layout's pages, in the order of their bar over Inspect with nothing selected, with their names. */
+export const CLASSIC_PROJECT_PAGES: { id: ProjectPage; label: string }[] = [
   { id: "overview", label: "Overview" },
   { id: "board", label: "Board" },
   { id: "layers", label: "Layers" },
@@ -9,6 +19,9 @@ export const PROJECT_PAGES: { id: ProjectPage; label: string }[] = [
   { id: "copper", label: "Copper" },
   { id: "nets", label: "Nets" },
 ]
+
+/** The page a setting is on in the layout shown: the classic layout keeps the differential pairs on its Nets page, not under Rules. */
+export const settingPage = (e: SettingEntry): ProjectPage => (e.section === "diff-pairs" && !isWorkstation() ? "nets" : e.page)
 
 /** The titles of the sections a setting can be in, by section id; a group of the design rules is under Design rules. */
 export const SECTION_TITLES: Record<string, string> = {
@@ -130,7 +143,7 @@ export const PROJECT_SETTINGS: SettingEntry[] = [
   entry("nets", "nets", "Net trace width", "width of a net, power trace, current"),
   entry("nets", "nets", "Net class of a net", "assign class"),
   entry("nets", "nets", "Net on the schematic", "labels, ports, power port, tidy"),
-  entry("nets", "diff-pairs", "Differential pair nets", "diff pair, pair, usb, d+ d-, _p _n, positive, negative, swap"),
+  entry("rules", "diff-pairs", "Differential pair nets", "diff pair, pair, usb, d+ d-, _p _n, positive, negative, swap"),
 ]
 
 const words = (s: string) => s.toLowerCase().split(/[^\p{L}\p{N}.]+/u).filter(Boolean)
@@ -172,6 +185,7 @@ export function findSettings(query: string, entries: SettingEntry[] = PROJECT_SE
 
 /** Where a setting is, as the result list shows it: "Rules › Design rules › Vias". */
 export function settingCrumb(e: SettingEntry): string {
-  const page = PROJECT_PAGES.find((p) => p.id === e.page)?.label ?? e.page
+  const at = settingPage(e)
+  const page = (isWorkstation() ? PROJECT_PAGES : CLASSIC_PROJECT_PAGES).find((p) => p.id === at)?.label ?? at
   return `${page} › ${SECTION_TITLES[e.section] ?? e.section}`
 }

@@ -9,7 +9,7 @@ import { CommitInput, Section, useLengthUnit } from "../ui/form"
 import { Select } from "../ui/select"
 import { netNames } from "./NetClassesSection"
 
-// #436: the board's differential pairs in the Nets page: the ones the net names give and the ones paired by hand, each with its two nets and
+// #436: the board's differential pairs in the Rules tab: the ones the net names give and the ones paired by hand, each with its two nets and
 // the width and gap its class routes it at. A pair is added from two nets, renamed, turned round (positive and negative) or taken apart.
 
 const commit = (fn: (p: Project) => Project) => projectApi().commit((p) => ({ ...fn(p), updatedAt: Date.now() }))

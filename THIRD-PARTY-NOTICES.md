@@ -18,6 +18,7 @@ notice, not an endorsement or a statement of affiliation.
 | [polygon-clipping](https://github.com/mfogel/polygon-clipping) | Board and pour geometry | MIT |
 | [earcut](https://github.com/mapbox/earcut) | Triangulating the 3D board | ISC |
 | [tscircuit](https://github.com/tscircuit) packages: `@tscircuit/footprinter`, `@tscircuit/circuit-json-util`, `circuit-json`, `circuit-json-to-kicad`, `kicadts`, `schematic-symbols`, `format-si-unit` | Footprints, Circuit JSON, the KiCad export | MIT / ISC |
+| [EEcircuit-engine](https://github.com/eelab-dev/EEcircuit-engine), its WebAssembly build of [ngspice](https://ngspice.sourceforge.io) | SPICE simulation | MIT (ngspice: BSD-3-Clause, with LGPL, GPL-2.0+ and MPL parts) |
 | [JSZip](https://github.com/Stuk/jszip) | Zipped exports | MIT (dual MIT / GPL-3.0, used under MIT) |
 | [jsPDF](https://github.com/parallax/jsPDF) and [svg2pdf.js](https://github.com/yWorks/svg2pdf.js) | The schematic PDF and the assembly drawing | MIT |
 | [Noto Sans and Noto Sans Mono](https://github.com/notofonts/latin-greek-cyrillic), via [`@expo-google-fonts`](https://github.com/expo/google-fonts) | The typefaces embedded in exported PDFs | SIL OFL 1.1 (the packages: MIT) |

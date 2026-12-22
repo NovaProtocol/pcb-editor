@@ -3,8 +3,9 @@ import type { Box } from "../lib/geometry"
 import { DEFAULT_TEXT_SIZE } from "../model/drawings"
 import { composeOrientation } from "../model/ops"
 import type { CopperLayer, DimensionKind, DrawingStyle, DrawingText, Mirror, Rotation } from "../model/types"
-import { dockApi, DOCK_TABS, hasTab, isShown, useDock, type DockNode } from "./dock"
-import { loadSettings, OTHER_LAYERS, saveSettings, type Settings, type ToolPanelName } from "./settings"
+import { dockApi as classicDockApi, DOCK_TABS as CLASSIC_TABS, hasTab as classicHasTab, isShown as classicIsShown, useDock as useClassicDock, type DockNode, type DockTab as ClassicTab } from "./classicDock"
+import { defaultLayout, dockApi, DOCK_TABS, hasTab, isShown, useDock, type DockLayout, type DockTab } from "./dock"
+import { loadSettings, OTHER_LAYERS, saveSettings, type LeftPanel, type Settings, type ToolPanelName } from "./settings"
 
 export type View = "schematic" | "pcb" | "3d"
 /** The schematic's tools: editing, then the block tool, then the drawing tools. */
@@ -13,8 +14,15 @@ export type SchTool = "select" | "wire" | "label" | "block" | "text" | "line" | 
 export type LabelChoice = "net" | "global" | "port"
 const LABEL_CHOICES: LabelChoice[] = ["net", "global", "port"]
 export type PcbTool = "select" | "route" | "via" | "tune" | "line" | "arc" | "circle" | "rect" | "polygon" | "text" | "slot" | "dimension" | "zone" | "keepout" | "placement"
-/** The tool panels (Inspect, Parts, Rule checks, Version history), each a tab of the right panel's dock (`store/dock.ts`), opened from Tools, a group's +, I and P, or the clock beside Export. */
+/**
+ * The tool panels. In the workstation layout: Inspect, Layers, Nets, Rules, Copper, Board, Simulation and Version history, each a tab of the
+ * right panel's strip (`store/dock.ts`, one per view); Parts, the library in the left column; and Rule checks, the drawer under the canvas.
+ * Opened from the View menu, the strip's +, I and P, the rail, the status bar or the clock beside Export. In the classic layout: Inspect,
+ * Parts, Rule checks, Simulation and Version history, each a tab of the right panel's dock (`store/classicDock.ts`), opened from Tools, a
+ * group's +, I and P, or the clock beside Export; Layers, Nets, Rules, Copper and Board are pages of Inspect there.
+ */
 export type ToolPanel = ToolPanelName
+export type { LeftPanel }
 
 /** Properties and footprint a placed part starts with, e.g. from a "10k 0603" search. */
 export interface PartPreset {
@@ -60,8 +68,14 @@ export const copperShown = (s: { layers: LayerVisibility; hiddenCopper: Record<s
 /** What kind of via is placed: through, blind or buried (told by the layers), or micro. */
 export type ViaChoice = "through" | "blind" | "micro"
 
-/** The pages of the project's settings, the Inspector with nothing selected (`panels/ProjectInspector.tsx`). */
+/**
+ * The pages of the project's settings (`panels/ProjectInspector.tsx`). In the workstation layout, Overview is Inspect with nothing selected and
+ * each other one a tab of the right panel of its own name; in the classic one, they are pages of Inspect with nothing selected, one at a time.
+ */
 export type ProjectPage = "overview" | "board" | "layers" | "rules" | "copper" | "nets"
+
+/** The right panel's tab a page of the project's settings is on. */
+export const pageTab = (page: ProjectPage): DockTab => (page === "overview" ? "inspect" : page)
 
 export interface LayerVisibility {
   top: boolean
@@ -117,12 +131,23 @@ interface UiState {
   /** A cutout armed for a zone (#428), by its id: the next polygon the zone tool draws is cut out of that zone. Cleared when the zone tool is left. */
   cutoutOf: string | null
   /**
-   * The tool panels open in the right panel (parts library, Inspect, Checks, version history), shown or behind
-   * another tab: a mirror of `store/dock.ts`, which holds where each is. A double click on an object opens Inspect.
+   * The tool panels open. In the workstation layout: the parts library while the left column shows it, the right panel's tabs (shown or behind
+   * another tab: a mirror of `store/dock.ts`, which holds where each is), and Rule checks while its drawer is. In the classic one: the dock's
+   * tabs (a mirror of `store/classicDock.ts`). A double click on an object opens Inspect.
    */
   panels: ToolPanel[]
   /** The copilot (Sakura), a column of its own at the left of the canvas; closed by default, opened from its pill at the canvas's bottom-left (`panels/SakuraPill.tsx`), ⌃L or a hand-off. */
   copilotOpen: boolean
+  /**
+   * What the left column shows while Sakura isn't open there: the Project navigator (`panels/ProjectPanel.tsx`) or the parts library
+   * (`panels/LibraryPanel.tsx`), or nothing. Kept in this browser's settings once the user opens or closes one; until then the Project panel, on
+   * a window wide enough for it and both side panels.
+   */
+  leftPanel: LeftPanel | null
+  /** The right panel (the dock) shown: hiding it keeps its tabs. Opening a tab shows it again. */
+  rightOpen: boolean
+  /** The checks drawer under the canvas (`panels/ChecksDrawer.tsx`) open; closed on every load, and then nothing of it is drawn (Design > Rule checks opens it). */
+  checksOpen: boolean
   /** The menu of every sheet, over the left end of the sheet tabs (`panels/SheetMenu.tsx`); a project of one sheet has none. */
   sheetMenuOpen: boolean
   /** The keyboard shortcuts dialog (Settings, or `?`). */
@@ -150,7 +175,7 @@ interface UiState {
   partEditor: { id: string; remove?: true; tab?: "pins" | "footprint" } | null
   /** Inspector sections folded away, by id, for the session. */
   folded: Record<string, boolean>
-  /** The page of the project's settings shown with nothing selected. */
+  /** The classic layout's page of the project's settings shown with nothing selected. */
   projectPage: ProjectPage
   /** A section of the Inspector to scroll to and flash once (`Section` in `ui/form.tsx`), by id; `at` makes the same one flash again. */
   flashSection: { id: string; at: number } | null
@@ -190,12 +215,15 @@ interface UiState {
   setDimensionKind: (k: DimensionKind) => void
   setZoneDraft: (draft: { net: string; priority: number } | null) => void
   setCutoutOf: (zone: string | null) => void
-  /** Open a tool panel in the dock, or bring it in front of the tabs of its group. */
+  /** Open a tool panel in the right panel (its strip, or the classic layout's dock), or bring it in front of the other tabs. */
   openPanel: (p: ToolPanel) => void
   closePanel: (p: ToolPanel) => void
   togglePanel: (p: ToolPanel) => void
   setCopilotOpen: (open: boolean) => void
   toggleCopilot: () => void
+  setLeftPanel: (panel: LeftPanel | null) => void
+  setRightOpen: (open: boolean) => void
+  setChecksOpen: (open: boolean) => void
   setSheetMenu: (open: boolean) => void
   setShortcutsOpen: (open: boolean) => void
   setPaletteOpen: (open: boolean) => void
@@ -208,10 +236,17 @@ interface UiState {
   openPartEditor: (partId: string | null, opts?: { remove?: boolean; tab?: "pins" | "footprint" }) => void
   toggleFolded: (id: string) => void
   setProjectPage: (page: ProjectPage) => void
-  /** Show a page of the project's settings: nothing selected, Inspect open, and the section of that id (if any) unfolded, scrolled to and flashed. */
+  /**
+   * Show a page of the project's settings: its tab in front (Inspect with nothing selected for Overview; Layers and Copper on the PCB), or in
+   * the classic layout nothing selected, Inspect open and that page shown; and the section of that id (if any) unfolded, scrolled to and flashed.
+   */
   openProjectPage: (page: ProjectPage, section?: string) => void
   setDrawDefaults: (kind: keyof DrawDefaults, patch: Partial<DrawDefaults["text"]>) => void
+  /** Turn the workstation layout on or off: the user's switch in the Settings menu, kept in this browser. */
+  setWorkstation: (on: boolean) => void
 }
+
+const initialSettings = loadSettings()
 
 export const useUi = create<UiState>((set, get) => ({
   view: "schematic",
@@ -235,8 +270,13 @@ export const useUi = create<UiState>((set, get) => ({
   dimensionKind: "aligned",
   zoneDraft: null,
   cutoutOf: null,
-  panels: openPanels(useDock.getState().root),
+  panels: initialSettings.workstationLayout
+    ? openPanels(useDock.getState().layout, { leftPanel: initialLeft(), copilotOpen: false, checksOpen: false })
+    : classicPanels(useClassicDock.getState().root),
   copilotOpen: false,
+  leftPanel: initialLeft(),
+  rightOpen: initialSettings.rightPanel ?? roomForRight(),
+  checksOpen: false,
   sheetMenuOpen: false,
   shortcutsOpen: false,
   paletteOpen: false,
@@ -245,7 +285,7 @@ export const useUi = create<UiState>((set, get) => ({
   renamingSheet: null,
   cursor: null,
   focusRequest: null,
-  settings: loadSettings(),
+  settings: initialSettings,
   partEditor: null,
   folded: {},
   projectPage: "overview",
@@ -303,12 +343,58 @@ export const useUi = create<UiState>((set, get) => ({
   setDimensionKind: (dimensionKind) => set({ dimensionKind }),
   setZoneDraft: (zoneDraft) => set(zoneDraft ? { zoneDraft, cutoutOf: null } : { zoneDraft }),
   setCutoutOf: (cutoutOf) => set({ cutoutOf }),
-  openPanel: (p) => dockApi().reveal(p),
-  closePanel: (p) => dockApi().close(p),
-  // Shown, it closes; open behind another tab, it comes to the front.
-  togglePanel: (p) => (isShown(useDock.getState().root, p) ? dockApi().close(p) : dockApi().reveal(p)),
+  // Rule checks is the drawer under the canvas, Parts the left column (in front of Sakura, as the rail puts it); every other panel a tab of
+  // the right panel, which shows again for it. In the classic layout every panel is a tab of the dock, and the board's settings (Layers, Nets,
+  // Rules, Copper, Board) pages of Inspect.
+  openPanel: (p) => {
+    if (!isWorkstation()) return isClassicTab(p) ? classicDockApi().reveal(p) : get().openProjectPage(p)
+    if (p === "checks") return get().setChecksOpen(true)
+    if (p === "parts") {
+      if (get().copilotOpen) get().setCopilotOpen(false)
+      return get().setLeftPanel("parts")
+    }
+    if (!get().rightOpen) get().setRightOpen(true)
+    dockApi().reveal(p)
+  },
+  closePanel: (p) => {
+    if (!isWorkstation()) return void (isClassicTab(p) && classicDockApi().close(p))
+    if (p === "checks") return get().setChecksOpen(false)
+    if (p === "parts") return void (get().leftPanel === "parts" && get().setLeftPanel(null))
+    dockApi().close(p)
+  },
+  // Shown, it closes; open behind another tab (or Sakura), it comes to the front.
+  togglePanel: (p) => {
+    if (!isWorkstation()) {
+      if (isClassicTab(p) && classicIsShown(useClassicDock.getState().root, p)) return classicDockApi().close(p)
+      return get().openPanel(p)
+    }
+    if (p === "checks") return get().setChecksOpen(!get().checksOpen)
+    const shown = p === "parts" ? get().leftPanel === "parts" && !get().copilotOpen : get().rightOpen && isShown(useDock.getState().layout, p)
+    if (shown) get().closePanel(p)
+    else get().openPanel(p)
+  },
   setCopilotOpen: (copilotOpen) => set({ copilotOpen }),
-  toggleCopilot: () => set({ copilotOpen: !get().copilotOpen }),
+  // In the workstation layout Sakura is one of the left column's three, as the rail shows them: put away, the column folds, rather than
+  // showing the panel Sakura was in front of.
+  toggleCopilot: () => {
+    if (!get().copilotOpen) return set({ copilotOpen: true })
+    set({ copilotOpen: false })
+    if (isWorkstation() && get().leftPanel) get().setLeftPanel(null)
+  },
+  setLeftPanel: (leftPanel) => {
+    set({ leftPanel })
+    get().updateSettings({ leftPanel: leftPanel ?? "none" })
+  },
+  setRightOpen: (rightOpen) => {
+    set({ rightOpen })
+    get().updateSettings({ rightPanel: rightOpen })
+    // Shown with every tab closed, it opens as the view first had it.
+    if (rightOpen && !useDock.getState().layout) dockApi().setLayout(defaultLayout(get().view))
+  },
+  setChecksOpen: (checksOpen) => {
+    if (checksOpen === get().checksOpen) return
+    set({ checksOpen })
+  },
   setSheetMenu: (sheetMenuOpen) => set({ sheetMenuOpen }),
   setShortcutsOpen: (shortcutsOpen) => set({ shortcutsOpen }),
   setPaletteOpen: (paletteOpen) => set({ paletteOpen }),
@@ -329,32 +415,120 @@ export const useUi = create<UiState>((set, get) => ({
   setProjectPage: (projectPage) => set({ projectPage }),
   openProjectPage: (page, section) => {
     const ui = get()
-    ui.select([])
-    ui.openPanel("inspect")
-    if (!section) return set({ projectPage: page })
+    const workstation = isWorkstation()
+    if (!workstation) {
+      // The classic layout's pages are Inspect's with nothing selected; its differential pairs and net chains are on the Nets page.
+      if (section === "diff-pairs" || section === "net-chains") page = "nets"
+      ui.select([])
+      ui.openPanel("inspect")
+      set({ projectPage: page })
+    } else {
+      if (page === "overview") ui.select([])
+      // The stackup and the pours are the board's: shown on the PCB.
+      if ((page === "layers" || page === "copper") && ui.view !== "pcb") ui.setView("pcb")
+      ui.openPanel(pageTab(page))
+    }
+    if (!section) return
     // A group of the design rules (`rules-vias`) is inside the Design rules section: that unfolds too.
     const unfold = section.startsWith("rules-") ? [section, "rules"] : [section]
     const folded = unfold.some((id) => ui.folded[id]) ? { ...ui.folded, ...Object.fromEntries(unfold.map((id) => [id, false])) } : ui.folded
-    set({ projectPage: page, folded, flashSection: { id: section, at: Date.now() } })
+    set({ folded, flashSection: { id: section, at: Date.now() } })
   },
   setDrawDefaults: (kind, patch) => {
     const d = get().drawDefaults
     set({ drawDefaults: { ...d, [kind]: { ...d[kind], ...patch } } })
   },
+  setWorkstation: (on) => {
+    if (on === get().settings.workstationLayout) return
+    get().updateSettings({ workstationLayout: on })
+  },
 }))
 
 export const uiApi = () => useUi.getState()
 
-/** The tool panels open in the right panel's dock, shown or not. A declaration, hoisted: the store's first state reads it. */
-function openPanels(root: DockNode | null): ToolPanel[] {
-  return DOCK_TABS.filter((t) => hasTab(root, t))
+/**
+ * Whether the editor shows the workstation layout, the desktop app's default, unless the user turned it off in the Settings menu (New layout),
+ * kept in this app: then the classic layout.
+ */
+export const workstationOf = (s: Pick<UiState, "settings">) => s.settings.workstationLayout
+
+/** Whether the workstation layout is shown, for what reads it outside React. Hoisted: the store's actions read it. */
+export function isWorkstation(): boolean {
+  return workstationOf(useUi.getState())
 }
 
-// `panels` follows the dock: a tab closed by its x, dragged or opened from a group's + is the same as one opened from Tools or a key.
-useDock.subscribe((d, prev) => {
-  if (d.root === prev.root) return
-  const panels = openPanels(d.root)
-  if (panels.join() !== useUi.getState().panels.join()) useUi.setState({ panels })
+/** Whether the workstation layout is shown, as a hook. */
+export const useWorkstation = () => useUi(workstationOf)
+
+/** Whether a tool panel is a tab of the classic layout's dock. Hoisted. */
+function isClassicTab(p: ToolPanel): p is ClassicTab {
+  return (CLASSIC_TABS as string[]).includes(p)
+}
+
+/**
+ * Whether a tab of the right panel is shown, in the layout on screen: the strip's in the workstation layout, the dock's in the classic one
+ * (where Layers, Nets, Rules, Copper and Board are pages of Inspect, never tabs).
+ */
+export function useTabShown(tab: DockTab): boolean {
+  const workstation = useWorkstation()
+  const strip = useDock((s) => isShown(s.layout, tab))
+  const classic = useClassicDock((s) => isClassicTab(tab) && classicIsShown(s.root, tab))
+  return workstation ? strip : classic
+}
+
+/**
+ * The tool panels open: Parts while the left column shows it, the right panel's tabs, shown or not, then Rule checks while its drawer is
+ * open. A declaration, hoisted: the store's first state reads it.
+ */
+function openPanels(layout: DockLayout | null, ui: Pick<UiState, "leftPanel" | "copilotOpen" | "checksOpen">): ToolPanel[] {
+  const parts = ui.leftPanel === "parts" && !ui.copilotOpen
+  return [...(parts ? (["parts"] as const) : []), ...DOCK_TABS.filter((t) => hasTab(layout, t)), ...(ui.checksOpen ? (["checks"] as const) : [])]
+}
+
+/** The classic layout's tool panels open: the dock's tabs, shown or not. Hoisted, as `openPanels`. */
+function classicPanels(root: DockNode | null): ToolPanel[] {
+  return CLASSIC_TABS.filter((t) => classicHasTab(root, t))
+}
+
+/** The left column as the editor opens: as the user last left it, else the Project panel on a wide window. Hoisted, as `wideWindow`. */
+function initialLeft(): LeftPanel | null {
+  const saved = initialSettings.leftPanel
+  return saved === "none" ? null : (saved ?? (wideWindow() ? "project" : null))
+}
+
+/**
+ * A window with room for the Project panel beside both side panels and a canvas still wide enough to work in: a desktop monitor, not a
+ * laptop, where the panel waits on the rail. A declaration, hoisted: the store's first state reads it.
+ */
+function wideWindow(): boolean {
+  return typeof window === "undefined" || window.innerWidth >= 1600
+}
+
+/** A window with room for the right panel beside a canvas still wide enough to work in: not a phone, nor a tablet held upright. Hoisted. */
+function roomForRight(): boolean {
+  return typeof window === "undefined" || window.innerWidth >= 1024
+}
+
+// `panels` follows the strip and the left column (or the classic dock): a tab closed by its x or opened from the strip's + is the same as one
+// opened from the View menu or a key, and the library put away by the rail the same as by P.
+const syncPanels = () => {
+  const ui = useUi.getState()
+  const panels = workstationOf(ui) ? openPanels(useDock.getState().layout, ui) : classicPanels(useClassicDock.getState().root)
+  if (panels.join() !== ui.panels.join()) useUi.setState({ panels })
+}
+useDock.subscribe((d, prev) => d.layout !== prev.layout && syncPanels())
+useClassicDock.subscribe((d, prev) => d.root !== prev.root && syncPanels())
+useUi.subscribe((s, prev) => {
+  if (s.leftPanel !== prev.leftPanel || s.copilotOpen !== prev.copilotOpen || s.checksOpen !== prev.checksOpen || workstationOf(s) !== workstationOf(prev)) syncPanels()
+  // Something picked brings Inspect in front, as a workstation's properties follow the selection, and with nothing selected again the tab it
+  // covered is back: a track picked from Layers, then Escape, is Layers again. Never opens Inspect: a closed one stays closed. Before a view
+  // switch (which clears the selection), so the strip being left goes back to the tab Inspect covered there.
+  if (s.selection !== prev.selection && s.rightOpen && workstationOf(s)) {
+    if (s.selection.length) dockApi().peekInspect()
+    else if (prev.selection.length) dockApi().endPeek()
+  }
+  // The right panel is the view's: its own layout, as it was left there.
+  if (s.view !== prev.view) dockApi().showView(s.view)
 })
 
 /** Draw the other copper layers the next way (`⇧S`, Altium's key for its single layer mode): shown, dimmed, hidden, and shown again. */

@@ -40,13 +40,21 @@ export type ImportOutcome = {
 }
 
 export type WorkerEvent =
-  /** `format`: the tool the files turned out to be from, once that is known. */
-  | { type: "progress"; id: number; phase: Phase; format?: DesignFormat }
+  /**
+   * `format`: the tool the files turned out to be from, once that is known. `bytes`: the size of the files building reads (the board, and a project's other files), sent with "building",
+   * which the dialogs' bar sets its pace from (`progress.tsx`).
+   */
+  | { type: "progress"; id: number; phase: Phase; format?: DesignFormat; bytes?: number }
   | { type: "choose"; id: number; boards: BoardChoice[] }
   | { type: "done"; id: number; outcome: ImportOutcome }
 
+export type ProgressEvent = Extract<WorkerEvent, { type: "progress" }>
+
+/** Every step of an import the page shows: the worker's, then the page's own. */
+export type ImportStep = Phase | "matching" | "saving"
+
 /** The page's own steps after the importer's: looking up the parts' LCSC numbers (when the board has any), and saving. */
-export const PHASE_LABELS: Record<Phase | "matching" | "saving", string> = {
+export const PHASE_LABELS: Record<ImportStep, string> = {
   reading: "Reading the files",
   building: "Building the project and checking its size",
   matching: "Looking up the parts' LCSC numbers",

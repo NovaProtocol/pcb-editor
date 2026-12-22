@@ -5,7 +5,8 @@ import type { KicadImportController, ImportState } from "./controller"
 import { importingTitle, type DesignFormat } from "./formats"
 import { useModal } from "./focus"
 import { markJustImported } from "./justImported"
-import { PHASE_LABELS, type Phase } from "./protocol"
+import { ImportBar } from "./progress"
+import { PHASE_LABELS, type ImportStep } from "./protocol"
 import { sizeText } from "./save"
 import { formatOf } from "./summary"
 import { ReportView } from "./ReportView"
@@ -33,16 +34,24 @@ export function Shell({ onDismiss, label, children }: { onDismiss?: () => void; 
   )
 }
 
-const STEPS: (Phase | "matching" | "saving")[] = ["reading", "building", "saving"]
+const STEPS: ImportStep[] = ["reading", "building", "saving"]
 /** The steps while the LCSC numbers are being looked up, which only a board that has any does. */
-const STEPS_WITH_LOOKUP: (Phase | "matching" | "saving")[] = ["reading", "building", "matching", "saving"]
+const STEPS_WITH_LOOKUP: ImportStep[] = ["reading", "building", "matching", "saving"]
 
-function Progress({ phase, slow, format, onCancel }: { phase: Phase | "matching" | "saving"; slow: boolean; format?: DesignFormat; onCancel: () => void }) {
+function Progress({ phase, slow, format, bytes, onCancel }: { phase: ImportStep; slow: boolean; format?: DesignFormat; bytes?: number; onCancel: () => void }) {
   const steps = phase === "matching" ? STEPS_WITH_LOOKUP : STEPS
   const at = steps.indexOf(phase)
   return (
     <>
       <h2 className="text-[15px] font-[650] text-ink">{importingTitle(format)}</h2>
+      <ImportBar
+        step={phase}
+        bytes={bytes}
+        label={importingTitle(format)}
+        stepText={PHASE_LABELS[phase]}
+        className="mt-3 h-1.5 overflow-hidden rounded-full bg-chrome-2"
+        fillClassName="h-full w-full rounded-full bg-brand transition-transform ease-linear motion-reduce:transition-none"
+      />
       <ol className="mt-3 space-y-2" aria-live="polite">
         {steps.map((step, i) => (
           <li key={step} className={`flex items-center gap-2 text-[13px] ${i > at ? "text-ink-3" : "text-ink"}`}>
@@ -86,7 +95,7 @@ export function KicadImportDialog({ state, controller, onOpen }: { state: Import
     // save that has gone slow may be closed: it finishes on its own when the connection is back.
     return (
       <Shell key="working" label={importingTitle(state.format)} onDismiss={state.slow ? close : undefined}>
-        <Progress phase={state.phase} slow={!!state.slow} format={state.format} onCancel={() => controller.cancel()} />
+        <Progress phase={state.phase} slow={!!state.slow} format={state.format} bytes={state.bytes} onCancel={() => controller.cancel()} />
       </Shell>
     )
   }

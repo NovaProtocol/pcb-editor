@@ -18,6 +18,8 @@ import { ALL } from "./kicad-test-helpers"
 // bounds on what is kept in the browser.
 
 const empty = board({})
+/** The board's size, which the working state carries from "building" on (the bar's pace). */
+const emptyBytes = new TextEncoder().encode(empty).length
 const ctx = { used: ["b.kicad_pcb"], notRead: [], ignored: [], boardBytes: 1 }
 
 beforeEach(() => {
@@ -376,12 +378,29 @@ describe("a save that waits for the connection", () => {
     const h = held()
     const c = make(h.storage, 300)
     c.start([entry("p.kicad_pcb", empty)])
-    await vi.waitFor(() => expect(state(c)).toEqual({ step: "working", phase: "saving" }))
+    await vi.waitFor(() => expect(state(c)).toEqual({ step: "working", phase: "saving", bytes: expect.any(Number) }))
     c.cancel()
-    expect(state(c)).toEqual({ step: "working", phase: "saving" })
-    await vi.waitFor(() => expect(state(c)).toEqual({ step: "working", phase: "saving", slow: true }))
+    expect(state(c)).toEqual({ step: "working", phase: "saving", bytes: expect.any(Number) })
+    await vi.waitFor(() => expect(state(c)).toEqual({ step: "working", phase: "saving", slow: true, bytes: expect.any(Number) }))
     h.finish()
     await vi.waitFor(() => expect(state(c).step).toBe("report"))
+  })
+
+  it("the working state carries the files' size from building to the save, which adds the files it keeps, and the next import starts without it", async () => {
+    const h = held()
+    const c = make(h.storage, 60_000)
+    const seen: unknown[] = []
+    c.subscribe(() => seen.push(c.state))
+    c.start([entry("p.kicad_pcb", empty)])
+    await vi.waitFor(() => expect(state(c)).toEqual({ step: "working", phase: "saving", bytes: expect.any(Number) }))
+    expect(seen).toContainEqual({ step: "working", phase: "building", bytes: emptyBytes })
+    // The save adds the files it keeps beside the project (here a copy of the user's own board file) to the size its pace is set from.
+    expect((c.state as { bytes: number }).bytes).toBeGreaterThan(emptyBytes)
+    h.finish()
+    await vi.waitFor(() => expect(state(c).step).toBe("report"))
+    c.close()
+    c.start([entry("q.kicad_pcb", empty)])
+    expect(state(c)).toEqual({ step: "working", phase: "reading" })
   })
 
   it("closed while slow, the save is left to finish: it lands later, shows nothing, and is counted once", async () => {

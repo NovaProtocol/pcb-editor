@@ -2825,7 +2825,7 @@ function tuneHint(p: Project, conn: SchematicConnectivity, a: PcbAnalysis, net: 
   const { lengths, statuses } = boardLengths(p, conn, a)
   const s = statuses.get(net)
   const l = lengths.get(net)?.total ?? 0
-  // To the micrometre, as the Nets page, the Inspector and Checks give it.
+  // To the micrometre, as the Nets tab, the Inspector and Checks give it.
   const length = `${Number(l.toFixed(3))} mm`
   return [[net, s ? `${length}: ${standingWords(s)}, target ${targetWords(s)}` : `${length}, no length target in its class`]]
 }

@@ -1,7 +1,7 @@
 import { readFile, writeFile } from "node:fs/promises"
 import path from "node:path"
 import { fileURLToPath } from "node:url"
-import type { Page } from "@playwright/test"
+import type { ElectronApplication, Page } from "@playwright/test"
 import { expect, HOME, test, type Desktop } from "./launch"
 
 // The editor as the app runs it: bundled by Vite into the app's pages, served from its own origin
@@ -72,6 +72,14 @@ const onScreen = (page: Page, x: number, y: number) =>
 /** The window's size: an app's window has no emulated viewport (`page.viewportSize()` is null). */
 const windowSize = (page: Page) => page.evaluate(() => ({ width: window.innerWidth, height: window.innerHeight }))
 
+/** Sizes the app's window (its page, not its frame), as a hand dragging its corner would. */
+async function resizeWindow(app: ElectronApplication, page: Page, width: number, height: number) {
+  await app.evaluate(({ BrowserWindow }, [w, h]) => {
+    for (const window of BrowserWindow.getAllWindows()) if (window.isVisible()) window.setContentSize(w, h)
+  }, [width, height] as const)
+  await expect.poll(() => windowSize(page)).toEqual({ width, height })
+}
+
 const hook = (page: Page) => page.waitForFunction(() => "__cherryblossom" in window)
 
 async function newProject(page: Page) {
@@ -111,16 +119,26 @@ async function download(desktop: Desktop, click: () => Promise<unknown>, timeout
 }
 
 /** The panel each tool shows. */
-const TOOL_PANEL = { Parts: "Parts library", Inspect: "Inspect", "Rule checks": "Rule checks" } as const
+const TOOL_PANEL = { Parts: "Parts library", Properties: "Properties", "Rule checks": "Rule checks" } as const
 
-/** Shows one of the tool panels from the top bar's Tools menu, which hides it if it is already shown (the right panel opens with some). */
-async function openTool(page: Page, tool: "Parts" | "Inspect" | "Rule checks") {
+/**
+ * Shows one of the tool panels from the View menu, which hides it if it is already shown (the right panel opens with some, the left column
+ * with Parts). The workstation layout, the app's default; the classic layout's Tools menu is `openClassicTool`.
+ */
+async function openTool(page: Page, tool: "Parts" | "Properties" | "Rule checks") {
   if (await page.getByRole("complementary", { name: TOOL_PANEL[tool] }).isVisible()) return
+  await page.getByRole("menubar", { name: "Menus" }).getByRole("menuitem", { name: "View", exact: true }).click()
+  await page.getByRole("menu", { name: "View" }).getByRole("menuitemcheckbox", { name: tool, exact: true }).click()
+}
+
+/** The classic layout's tool panels, from the top bar's Tools menu (the right panel opens with some). */
+async function openClassicTool(page: Page, tool: "Parts" | "Inspect" | "Rule checks") {
+  if (await page.getByRole("complementary", { name: tool === "Parts" ? "Parts library" : tool }).isVisible()) return
   await page.getByRole("button", { name: "Tools", exact: true }).click()
   await page.getByRole("menu", { name: "Tools" }).getByRole("menuitemcheckbox", { name: tool }).click()
 }
 
-/** The parts library, a tool panel at the right of the canvas. */
+/** The parts library, in the left column. */
 async function openLibrary(page: Page) {
   await openTool(page, "Parts")
   await expect(page.getByRole("complementary", { name: "Parts library" })).toBeVisible()
@@ -132,13 +150,13 @@ async function openSakura(page: Page) {
   await expect(page.getByRole("complementary", { name: "Sakura" })).toBeVisible()
 }
 
-/** The Inspector, a tool panel at the right of the canvas. */
+/** The Inspector, the right panel's Properties tab. */
 async function openInspector(page: Page) {
-  await openTool(page, "Inspect")
-  await expect(page.getByRole("complementary", { name: "Inspect" })).toBeVisible()
+  await openTool(page, "Properties")
+  await expect(page.getByRole("complementary", { name: "Properties" })).toBeVisible()
 }
 
-/** The Rule checks panel, a tool panel at the right of the canvas. */
+/** The Rule checks panel, the drawer under the canvas. */
 async function openChecks(page: Page) {
   await openTool(page, "Rule checks")
   await expect(page.getByRole("complementary", { name: "Rule checks" })).toBeVisible()
@@ -441,10 +459,10 @@ test.describe("first-time tips", () => {
     await newProject(page)
     const parts = tip("Place a part")
     await expect(parts).toBeVisible()
-    // Parts comes to the front of the right panel (Inspect is first), with the card to its left.
+    // The library opens in the left column, with the card to its right, over the canvas.
     const search = page.getByRole("combobox", { name: "Search parts" })
     await expect(search).toBeVisible()
-    expect((await box(parts)).x + (await box(parts)).width).toBeLessThan((await box(search)).x)
+    expect((await box(parts)).x).toBeGreaterThan((await box(search)).x + (await box(search)).width)
 
     // Nothing is blocked meanwhile: the canvas's keys still work.
     await page.keyboard.press("w")
@@ -1090,26 +1108,40 @@ test.describe("parts and Sakura", () => {
     expect(await width()).toBe(368)
   })
 
-  test("Sakura opens over the canvas without moving it, and closes with its x", async ({ page }) => {
+  test("Sakura docks in the left column beside the canvas, and closes from its button on the rail, folding the column, its header having no x", async ({ page }) => {
     await newProject(page)
     const canvas = page.getByRole("main")
+    const rail = page.getByRole("navigation", { name: "Left panels" })
+    // The library in the left column first, for Sakura to come in front of.
+    await openTool(page, "Parts")
+    const library = page.getByRole("complementary", { name: TOOL_PANEL.Parts })
+    await expect(library).toBeVisible()
     const before = (await canvas.boundingBox())!
     await openSakura(page)
     const sakura = page.getByRole("complementary", { name: "Sakura" })
-    // The canvas keeps its place and size; the panel lies over its left side.
-    expect(await canvas.boundingBox()).toEqual(before)
-    expect(Math.round((await sakura.boundingBox())!.x)).toBe(Math.round(before.x))
-    // The canvas's toolbar moves to the room beside the panel.
+    const panel = (await sakura.boundingBox())!
+    const after = (await canvas.boundingBox())!
+    // Docked: the canvas starts where the panel ends, and keeps its right edge.
+    expect(Math.round(after.x)).toBeGreaterThanOrEqual(Math.round(panel.x + panel.width) - 1)
+    expect(Math.round(after.x + after.width)).toBe(Math.round(before.x + before.width))
+    // The canvas's toolbar is beside the panel, not under it.
     const select = page.getByRole("button", { name: "Select", exact: true })
-    expect((await select.boundingBox())!.x).toBeGreaterThan((await sakura.boundingBox())!.width)
-    await sakura.getByRole("button", { name: "Close Sakura" }).click()
+    expect((await select.boundingBox())!.x).toBeGreaterThan(panel.x + panel.width)
+    await expect(sakura.getByRole("button", { name: "Close Sakura" })).toHaveCount(0)
+    await rail.getByRole("button", { name: "Sakura" }).click()
     await expect(sakura).toHaveCount(0)
+    // The whole column folds, rather than the library Sakura was in front of coming back: the canvas starts at the rail.
+    await expect(library).toHaveCount(0)
+    const edge = (await rail.boundingBox())!
+    const folded = (await canvas.boundingBox())!
+    expect(Math.abs(folded.x - (edge.x + edge.width))).toBeLessThanOrEqual(1)
+    expect(Math.round(folded.x + folded.width)).toBe(Math.round(before.x + before.width))
   })
 
-  test("the right panel lies over the canvas, is as wide as its left edge is dragged, stays so, and goes when its last tab closes", async ({ page }) => {
+  test("the right panel docks beside the canvas, is as wide as its left edge is dragged, stays so, and goes when its last tab closes", async ({ page }) => {
     await newProject(page)
-    const strip = page.getByRole("tablist", { name: "Inspect group" })
-    const grip = page.getByRole("separator", { name: "Resize tool panels" })
+    const strip = page.getByRole("tablist", { name: "Tool panels" })
+    const grip = page.getByRole("separator", { name: "Resize the right panel" })
     const width = async () => Math.round((await strip.boundingBox())!.width)
     const first = await width()
 
@@ -1126,58 +1158,99 @@ test.describe("parts and Sakura", () => {
     await grip.dblclick()
     expect(await width()).toBe(first)
 
-    // It lies over the canvas's right side: the canvas runs under it, and keeps its place and size
-    // when every tab closes and when Tools brings one back.
+    // Docked: the canvas ends where the panel starts, takes the room when the last tab closes, and gives it back when View brings one.
     const canvas = page.getByRole("main")
     const before = (await canvas.boundingBox())!
     const panel = (await strip.boundingBox())!
-    expect(Math.round(before.x + before.width)).toBe(Math.round(panel.x + panel.width))
-    for (const name of ["Inspect", "Parts", "Rule checks"]) await page.getByRole("tab", { name, exact: true }).getByRole("button", { name: `Close ${name}` }).click({ force: true })
+    expect(Math.round(before.x + before.width)).toBeLessThanOrEqual(Math.round(panel.x))
+    // The schematic's: Properties, Nets and Simulation (closed first, so it never comes in front to run).
+    for (const name of ["Simulation", "Nets", "Properties"]) await page.getByRole("tab", { name, exact: true }).click({ button: "middle" })
     await expect(grip).toHaveCount(0)
+    expect((await canvas.boundingBox())!.width).toBeGreaterThan(before.width)
+    await openTool(page, "Properties")
+    await expect(page.getByRole("complementary", { name: "Properties" })).toBeVisible()
     expect(await canvas.boundingBox()).toEqual(before)
-    await openTool(page, "Rule checks")
-    await expect(page.getByRole("complementary", { name: "Rule checks" })).toBeVisible()
+    // The layout switch hides it, tabs kept.
+    await page.getByRole("button", { name: "Hide the right panel" }).click()
+    await expect(page.getByRole("complementary", { name: "Properties" })).toHaveCount(0)
+    await page.getByRole("button", { name: "Show the right panel" }).click()
+    await expect(page.getByRole("complementary", { name: "Properties" })).toBeVisible()
+  })
+
+  test("the checks drawer is nothing until Design > Rule checks opens it under the canvas, is as tall as its top edge is dragged, and closes for good", async ({ page }) => {
+    await newProject(page)
+    const canvas = page.getByRole("main")
+    const before = (await canvas.boundingBox())!
+    await expect(page.getByRole("region", { name: "Checks" })).toHaveCount(0)
+    await page.getByRole("menubar", { name: "Menus" }).getByRole("menuitem", { name: "Design", exact: true }).click()
+    await page.getByRole("menu", { name: "Design" }).getByRole("menuitemcheckbox", { name: "Rule checks", exact: true }).click()
+    const drawer = page.getByRole("complementary", { name: "Rule checks" })
+    await expect(drawer).toBeVisible()
+    const open = (await canvas.boundingBox())!
+    expect(open.height).toBeLessThan(before.height)
+    expect(Math.round(open.y + open.height)).toBeLessThanOrEqual(Math.round((await drawer.boundingBox())!.y))
+    const height = async () => Math.round((await drawer.boundingBox())!.height)
+    const first = await height()
+    const grip = page.getByRole("separator", { name: "Resize the checks" })
+    const g = (await grip.boundingBox())!
+    await page.mouse.move(g.x + g.width / 2, g.y + g.height / 2)
+    await page.mouse.down()
+    await page.mouse.move(g.x + g.width / 2, g.y + g.height / 2 - 80, { steps: 6 })
+    await page.mouse.up()
+    expect(await height()).toBe(first + 80)
+    await page.getByRole("button", { name: "Close the checks" }).click()
+    await expect(page.getByRole("region", { name: "Checks" })).toHaveCount(0)
     expect(await canvas.boundingBox()).toEqual(before)
   })
 
-  test("a tab dragged to a group's edge splits the right panel, and dragged onto a group joins it", async ({ page }) => {
+  test("the right panel is one strip of tabs per view, never split: the PCB's layers, nets, rules, copper and board; a tab dragged along it moves", async ({ page }) => {
     await newProject(page)
-    const tab = (name: string) => page.locator(`[role=tablist][aria-label$=" group"] [role=tab][title^="${name}"]`)
-    const groups = page.locator("[role=tablist][aria-label$=\" group\"]")
-    await expect(groups).toHaveCount(1)
-    // Rule checks onto Inspect's bottom edge: a group of its own, under it.
-    const inspect = page.getByRole("tabpanel", { name: "Inspect" })
-    const box = (await inspect.boundingBox())!
-    await tab("Rule checks").dragTo(inspect, { targetPosition: { x: box.width / 2, y: box.height - 20 } })
-    await expect(groups).toHaveCount(2)
-    await expect(page.getByRole("complementary", { name: "Rule checks" })).toBeVisible()
-    await expect(page.getByRole("complementary", { name: "Inspect" })).toBeVisible()
-    const top = (await page.getByRole("tabpanel", { name: "Inspect" }).boundingBox())!
-    const below = (await page.getByRole("tabpanel", { name: "Rule checks" }).boundingBox())!
-    expect(below.y).toBeGreaterThanOrEqual(top.y + top.height)
-    // Parts onto the middle of Rule checks' group: one more tab there, in front.
-    const checks = page.getByRole("tabpanel", { name: "Rule checks" })
-    const cbox = (await checks.boundingBox())!
-    await tab("Parts").dragTo(checks, { targetPosition: { x: cbox.width / 2, y: cbox.height / 2 } })
-    await expect(page.getByRole("complementary", { name: "Parts" })).toBeVisible()
-    await expect(page.getByRole("complementary", { name: "Rule checks" })).toHaveCount(0)
-    await expect(groups).toHaveCount(2)
+    const strip = page.getByRole("tablist", { name: "Tool panels" })
+    const tabs = () => strip.getByRole("tab").evaluateAll((els) => els.map((e) => e.getAttribute("aria-label")))
+    await expect(page.getByRole("tablist", { name: "Tool panels" })).toHaveCount(1)
+    expect(await tabs()).toEqual(["Properties", "Nets", "Simulation"])
+    await page.getByRole("tab", { name: "PCB" }).click()
+    await expect.poll(tabs).toEqual(["Properties", "Layers", "Nets", "Rules", "Copper", "Board"])
+    // Nothing splits it: no line between panels to drag.
+    await expect(page.getByRole("separator", { name: "Resize panels" })).toHaveCount(0)
+    // Each tab is its panel, whole: Layers has the layers shown and the stackup; Rules the design rules; Board the manufacturer.
+    await strip.getByRole("tab", { name: "Layers", exact: true }).click()
+    await expect(page.getByRole("complementary", { name: "Layers" }).getByRole("heading", { name: "Copper layers" })).toBeVisible()
+    await strip.getByRole("tab", { name: "Rules", exact: true }).click()
+    await expect(page.getByRole("tabpanel", { name: "Rules" }).getByRole("heading", { name: "Design rules" })).toBeVisible()
+    await strip.getByRole("tab", { name: "Board", exact: true }).click()
+    await expect(page.getByRole("tabpanel", { name: "Board" }).getByRole("heading", { name: "Manufacturer" })).toBeVisible()
+    // Board dragged before Layers: it moves there, in front.
+    await strip.getByRole("tab", { name: "Board", exact: true }).dragTo(strip.getByRole("tab", { name: "Layers", exact: true }), { targetPosition: { x: 4, y: 10 } })
+    await expect.poll(tabs).toEqual(["Properties", "Board", "Layers", "Nets", "Rules", "Copper"])
+    // The schematic keeps its own strip, untouched by the PCB's.
+    await page.getByRole("tab", { name: "Schematic" }).click()
+    await expect.poll(tabs).toEqual(["Properties", "Nets", "Simulation"])
+    // With nothing selected, Properties is the project: no bar of pages, a search over every setting, which opens the setting's tab.
+    await strip.getByRole("tab", { name: "Properties", exact: true }).click()
+    const inspect = page.getByRole("complementary", { name: "Properties" })
+    await expect(inspect.getByRole("tablist", { name: "Project settings" })).toHaveCount(0)
+    await expect(inspect.getByRole("heading", { name: "Project", exact: true })).toBeVisible()
+    await inspect.getByRole("combobox", { name: "Find a setting" }).fill("via drill")
+    await inspect.getByRole("combobox", { name: "Find a setting" }).press("Enter")
+    await expect(strip.getByRole("tab", { name: "Rules", exact: true })).toHaveAttribute("aria-selected", "true")
+    await expect(page.getByLabel("Via drill", { exact: true })).toBeVisible()
   })
 
-  test("I and P show and hide Inspect and Parts, ⇧P is the line tool, and ? lists every key", async ({ page }) => {
+  test("I and P show and hide Properties and Parts, ⇧P is the line tool, and ? lists every key", async ({ page }) => {
     await newProject(page)
-    const inspect = page.getByRole("complementary", { name: "Inspect" })
+    const inspect = page.getByRole("complementary", { name: "Properties" })
     const parts = page.getByRole("complementary", { name: "Parts" })
-    // The right panel opens with the tools, Inspect in front.
+    // The right panel opens with the tools, Properties in front.
     await expect(inspect).toBeVisible()
     await page.keyboard.press("i")
     await expect(inspect).toHaveCount(0)
     await page.keyboard.press("i")
     await expect(inspect).toBeVisible()
-    // Parts is a tab of the same group: P brings it to the front, then hides it.
+    // Parts is the library in the left column: P shows it there, beside Properties, then hides it.
     await page.keyboard.press("p")
     await expect(parts).toBeVisible()
-    await expect(inspect).toHaveCount(0)
+    await expect(inspect).toBeVisible()
     await page.keyboard.press("p")
     await expect(parts).toHaveCount(0)
 
@@ -1578,15 +1651,15 @@ test.describe("tooltips", () => {
 
   test("a button's tooltip stays off the menu it opened", async ({ page }) => {
     await newProject(page)
-    const tools = page.getByRole("button", { name: "Tools", exact: true })
-    // The pointer is still where New project was, which in the app's window is where Tools comes: off it first, as a hand would be.
+    const tools = page.getByRole("button", { name: "Settings", exact: true })
+    // The pointer is still where New project was: off it first, as a hand would be.
     await page.mouse.move(600, 500)
     await tools.hover()
     await expect(page.getByRole("tooltip")).toBeVisible({ timeout: 1_000 })
 
     // Opening the menu puts the tooltip away.
     await tools.click()
-    await expect(page.getByRole("menu", { name: "Tools" })).toBeVisible()
+    await expect(page.getByRole("menu", { name: "Settings" })).toBeVisible()
     await expect(page.getByRole("tooltip")).toBeHidden()
     await page.waitForTimeout(500)
     await expect(page.getByRole("tooltip")).toHaveCount(0)
@@ -1694,5 +1767,252 @@ test.describe("3D models", () => {
     expect(doc.parts![0].source).toEqual({ pins: "file", land: "file", file: { symbol: "AP2204K-1.5", footprint: "SOT-23-5" } })
     expect(doc.models).toEqual([expect.objectContaining({ part: doc.parts![0].id, model: expect.objectContaining({ source: "file", name: "Cube 10x10.stp" }) })])
     expect(pageErrors, `unexpected page errors: ${pageErrors.join("\n")}`).toEqual([])
+  })
+})
+
+test.describe("the layout", () => {
+  test("the workstation layout is the default; Settings > New layout turns it off for the classic one, kept on reload, and back on", async ({ page }) => {
+    await newProject(page)
+    const tools = page.getByRole("button", { name: "Tools", exact: true })
+    const menus = page.getByRole("menubar", { name: "Menus" })
+    const layoutSwitch = page.getByRole("menu", { name: "Settings" }).getByRole("menuitemcheckbox", { name: "New layout" })
+    await expect(menus).toBeVisible()
+    await expect(tools).toHaveCount(0)
+
+    await page.getByRole("button", { name: "Settings", exact: true }).click()
+    await expect(layoutSwitch).toHaveAttribute("aria-checked", "true")
+    await layoutSwitch.click()
+    await expect(tools).toBeVisible()
+    await expect(menus).toHaveCount(0)
+    await expect(page.getByRole("textbox", { name: "Project name" })).toBeVisible()
+    expect(await page.evaluate(() => JSON.parse(localStorage.getItem("cherryblossom:editor:settings") ?? "{}").workstationLayout)).toBe(false)
+
+    await page.reload()
+    await expect(tools).toBeVisible()
+    await page.getByRole("button", { name: "Settings", exact: true }).click()
+    await expect(layoutSwitch).toHaveAttribute("aria-checked", "false")
+    await layoutSwitch.click()
+    await expect(menus).toBeVisible()
+    await expect(tools).toHaveCount(0)
+  })
+})
+
+test.describe("the workstation layout's top bar", () => {
+  test("in a narrow window the menus fold into one button and nothing in the top bar overlaps; in a wider one, Search says its name", async ({ page, app }) => {
+    // The right panel waits on a window this narrow when the editor loads: the canvas has it all.
+    await resizeWindow(app, page, 820, 700)
+    await page.reload()
+    await newProject(page)
+    const menus = page.getByRole("menubar", { name: "Menus" })
+    await expect(menus.getByRole("menuitem")).toHaveCount(1)
+    await expect(page.getByRole("complementary", { name: "Properties" })).toBeHidden()
+    const overlaps = () =>
+      page.evaluate(() => {
+        const groups = [...document.querySelector("header")!.children].map((c) => c.getBoundingClientRect()).filter((r) => r.width > 0)
+        return groups.some((r, i) => i > 0 && r.left < groups[i - 1].right - 1) || document.documentElement.scrollWidth > innerWidth
+      })
+    expect(await overlaps()).toBe(false)
+    await menus.getByRole("menuitem", { name: "Menu" }).click()
+    await page.getByRole("menu", { name: "Menus" }).getByRole("menuitem", { name: "View" }).click()
+    await page.getByRole("menu", { name: "View" }).getByRole("menuitemradio", { name: "PCB" }).click()
+    await expect(page.getByRole("tab", { name: "PCB", exact: true })).toHaveAttribute("aria-selected", "true")
+
+    await resizeWindow(app, page, 1280, 720)
+    await expect(menus.getByRole("menuitem")).toHaveCount(6)
+    await expect(page.getByRole("button", { name: "Search commands" })).toContainText("Search")
+    expect(await overlaps()).toBe(false)
+  })
+})
+
+test.describe("the classic layout", () => {
+  // Back from the Settings menu (New layout off), kept for whoever prefers it; the rest of the suite runs in the workstation layout, the default.
+  test.use({ classic: true })
+
+  test("Sakura opens over the canvas without moving it, and closes with its x", async ({ page }) => {
+    await newProject(page)
+    const canvas = page.getByRole("main")
+    const before = (await canvas.boundingBox())!
+    await openSakura(page)
+    const sakura = page.getByRole("complementary", { name: "Sakura" })
+    // The canvas keeps its place and size; the panel lies over its left side.
+    expect(await canvas.boundingBox()).toEqual(before)
+    expect(Math.round((await sakura.boundingBox())!.x)).toBe(Math.round(before.x))
+    // The canvas's toolbar moves to the room beside the panel.
+    const select = page.getByRole("button", { name: "Select", exact: true })
+    expect((await select.boundingBox())!.x).toBeGreaterThan((await sakura.boundingBox())!.width)
+    await sakura.getByRole("button", { name: "Close Sakura" }).click()
+    await expect(sakura).toHaveCount(0)
+  })
+
+  test("the right panel lies over the canvas, is as wide as its left edge is dragged, stays so, and goes when its last tab closes", async ({ page }) => {
+    await newProject(page)
+    const strip = page.getByRole("tablist", { name: "Inspect group" })
+    const grip = page.getByRole("separator", { name: "Resize tool panels" })
+    const width = async () => Math.round((await strip.boundingBox())!.width)
+    const first = await width()
+
+    const box = (await grip.boundingBox())!
+    await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2)
+    await page.mouse.down()
+    await page.mouse.move(box.x + box.width / 2 - 100, box.y + box.height / 2, { steps: 6 })
+    await page.mouse.up()
+    expect(await width()).toBe(first + 100)
+
+    // Kept when the window loads again; a double-click puts it back.
+    await page.reload()
+    expect(await width()).toBe(first + 100)
+    await grip.dblclick()
+    expect(await width()).toBe(first)
+
+    // It lies over the canvas's right side: the canvas runs under it, and keeps its place and size
+    // when every tab closes and when Tools brings one back.
+    const canvas = page.getByRole("main")
+    const before = (await canvas.boundingBox())!
+    const panel = (await strip.boundingBox())!
+    expect(Math.round(before.x + before.width)).toBe(Math.round(panel.x + panel.width))
+    for (const name of ["Inspect", "Parts", "Rule checks"]) await page.getByRole("tab", { name, exact: true }).getByRole("button", { name: `Close ${name}` }).click({ force: true })
+    await expect(grip).toHaveCount(0)
+    expect(await canvas.boundingBox()).toEqual(before)
+    await openClassicTool(page, "Rule checks")
+    await expect(page.getByRole("complementary", { name: "Rule checks" })).toBeVisible()
+    expect(await canvas.boundingBox()).toEqual(before)
+  })
+
+  test("a tab dragged to a group's edge splits the right panel, and dragged onto a group joins it", async ({ page }) => {
+    await newProject(page)
+    const tab = (name: string) => page.locator(`[role=tablist][aria-label$=" group"] [role=tab][title^="${name}"]`)
+    const groups = page.locator("[role=tablist][aria-label$=\" group\"]")
+    await expect(groups).toHaveCount(1)
+    // Rule checks onto Inspect's bottom edge: a group of its own, under it.
+    const inspect = page.getByRole("tabpanel", { name: "Inspect" })
+    const box = (await inspect.boundingBox())!
+    await tab("Rule checks").dragTo(inspect, { targetPosition: { x: box.width / 2, y: box.height - 20 } })
+    await expect(groups).toHaveCount(2)
+    await expect(page.getByRole("complementary", { name: "Rule checks" })).toBeVisible()
+    await expect(page.getByRole("complementary", { name: "Inspect" })).toBeVisible()
+    const top = (await page.getByRole("tabpanel", { name: "Inspect" }).boundingBox())!
+    const below = (await page.getByRole("tabpanel", { name: "Rule checks" }).boundingBox())!
+    expect(below.y).toBeGreaterThanOrEqual(top.y + top.height)
+    // Parts onto the middle of Rule checks' group: one more tab there, in front.
+    const checks = page.getByRole("tabpanel", { name: "Rule checks" })
+    const cbox = (await checks.boundingBox())!
+    await tab("Parts").dragTo(checks, { targetPosition: { x: cbox.width / 2, y: cbox.height / 2 } })
+    await expect(page.getByRole("complementary", { name: "Parts" })).toBeVisible()
+    await expect(page.getByRole("complementary", { name: "Rule checks" })).toHaveCount(0)
+    await expect(groups).toHaveCount(2)
+  })
+
+  test("I and P show and hide Inspect and Parts, ⇧P is the line tool, and ? lists every key", async ({ page }) => {
+    await newProject(page)
+    const inspect = page.getByRole("complementary", { name: "Inspect" })
+    const parts = page.getByRole("complementary", { name: "Parts" })
+    // The right panel opens with the tools, Inspect in front.
+    await expect(inspect).toBeVisible()
+    await page.keyboard.press("i")
+    await expect(inspect).toHaveCount(0)
+    await page.keyboard.press("i")
+    await expect(inspect).toBeVisible()
+    // Parts is a tab of the same group: P brings it to the front, then hides it.
+    await page.keyboard.press("p")
+    await expect(parts).toBeVisible()
+    await expect(inspect).toHaveCount(0)
+    await page.keyboard.press("p")
+    await expect(parts).toHaveCount(0)
+
+    // ⇧P picks the schematic's line tool and leaves the panels alone.
+    await page.keyboard.press("Shift+P")
+    await expect(parts).toHaveCount(0)
+    await expect(page.getByRole("button", { name: "Line", exact: true })).toHaveAttribute("aria-pressed", "true")
+
+    await page.keyboard.press("?")
+    const dialog = page.getByRole("dialog", { name: "Keyboard shortcuts" })
+    await expect(dialog).toBeVisible()
+    await expect(dialog.getByRole("region", { name: "PCB" })).toContainText("Polygon⇧P")
+    // Keys go to the dialog, not to the canvas behind it.
+    await page.keyboard.press("p")
+    await expect(parts).toHaveCount(0)
+    await page.keyboard.press("Escape")
+    await expect(dialog).toHaveCount(0)
+
+    // And from the Settings menu.
+    await page.getByRole("button", { name: "Settings", exact: true }).click()
+    await page.getByRole("menu", { name: "Settings" }).getByRole("menuitem", { name: "Keyboard shortcuts" }).click()
+    await expect(dialog).toBeVisible()
+  })
+
+  test("a button's tooltip stays off the menu it opened", async ({ page }) => {
+    await newProject(page)
+    const tools = page.getByRole("button", { name: "Tools", exact: true })
+    // The pointer is still where New project was, which in the app's window is where Tools comes: off it first, as a hand would be.
+    await page.mouse.move(600, 500)
+    await tools.hover()
+    await expect(page.getByRole("tooltip")).toBeVisible({ timeout: 1_000 })
+
+    // Opening the menu puts the tooltip away.
+    await tools.click()
+    await expect(page.getByRole("menu", { name: "Tools" })).toBeVisible()
+    await expect(page.getByRole("tooltip")).toBeHidden()
+    await page.waitForTimeout(500)
+    await expect(page.getByRole("tooltip")).toHaveCount(0)
+
+    // Closed again, it explains itself as before.
+    await page.keyboard.press("Escape")
+    await expect(tools).toHaveAttribute("aria-expanded", "false")
+    await page.mouse.move(600, 500)
+    await tools.hover()
+    await expect(page.getByRole("tooltip")).toBeVisible({ timeout: 1_000 })
+  })
+
+  test.describe("first-time tips", () => {
+    test.use({ tips: true })
+
+    test("first-time tips point at Parts, the wire tool and Sakura once, without getting in the way", async ({ page }) => {
+      const tip = (name: string | RegExp) => page.getByRole("dialog", { name })
+      const box = async (locator: ReturnType<Page["locator"]>) => (await locator.boundingBox())!
+
+      // Not on the dashboard: the first project to open shows them.
+      await expect(page.locator("[data-first-tip]")).toHaveCount(0)
+      await newProject(page)
+      const parts = tip("Place a part")
+      await expect(parts).toBeVisible()
+      // Parts comes to the front of the right panel (Inspect is first), with the card to its left.
+      const search = page.getByRole("combobox", { name: "Search parts" })
+      await expect(search).toBeVisible()
+      expect((await box(parts)).x + (await box(parts)).width).toBeLessThan((await box(search)).x)
+
+      // Nothing is blocked meanwhile: the canvas's keys still work.
+      await page.keyboard.press("w")
+      const wireButton = page.getByRole("button", { name: "Wire", exact: true })
+      await expect(wireButton).toHaveAttribute("aria-pressed", "true")
+      await page.keyboard.press("v")
+
+      await parts.getByRole("button", { name: "Next" }).click()
+      const wire = tip("Wire it up")
+      await expect(wire).toBeVisible()
+      expect((await box(wire)).y).toBeGreaterThan((await box(wireButton)).y + (await box(wireButton)).height)
+
+      await wire.getByRole("button", { name: "Next" }).click()
+      const sakura = tip(/^Ask Sakura/)
+      await expect(sakura).toBeVisible()
+      const pill = page.getByRole("button", { name: "Ask Sakura" })
+      expect((await box(sakura)).y + (await box(sakura)).height).toBeLessThan((await box(pill)).y)
+      await sakura.getByRole("button", { name: "Back" }).click()
+      await expect(wire).toBeVisible()
+      await wire.getByRole("button", { name: "Next" }).click()
+      await sakura.getByRole("button", { name: "Done" }).click()
+      await expect(page.locator("[data-first-tip]")).toHaveCount(0)
+
+      // Once per app: not again when the window loads again or another project opens, but the Settings menu brings them back.
+      await page.reload()
+      await expect(search).toBeVisible()
+      await expect(page.locator("[data-first-tip]")).toHaveCount(0)
+      await newProject(page)
+      await expect(page.locator("[data-first-tip]")).toHaveCount(0)
+      await page.getByRole("button", { name: "Settings", exact: true }).click()
+      await page.getByRole("menu", { name: "Settings" }).getByRole("menuitem", { name: "Show tips" }).click()
+      await expect(parts).toBeVisible()
+      await parts.getByRole("button", { name: "Close tips" }).click()
+      await expect(page.locator("[data-first-tip]")).toHaveCount(0)
+    })
   })
 })

@@ -1,3 +1,4 @@
+import { SIM_ORIGINAL, SIM_TEXT } from "../sim/attached"
 import { CircuitBoard, Eye, EyeOff, FilePlus2, FlipHorizontal2, FlipVertical2, Group, MousePointer2, Pencil, Plus, RotateCw, Spline, Trash2, Ungroup } from "lucide-react"
 import { useState } from "react"
 import { groupSelected, ungroupSelected } from "../editor/schematic/blockActions"
@@ -735,7 +736,14 @@ function ComponentInspector({ c, project }: { c: ComponentInstance; project: Pro
             />
           </Field>
         )}
-        {Object.entries(c.props).map(([key, value]) => (
+        {/* A model taken off a part that carries one by default is written empty: nothing to say. */}
+        {Object.entries(c.props).filter(([key, value]) => key !== SIM_ORIGINAL && !(key === SIM_TEXT && !value)).map(([key, value]) =>
+          // A maker's SPICE model is many lines: said in a few words here, edited in the Simulation panel.
+          key === SIM_TEXT ? (
+            <Field key={key} label="SPICE model">
+              <span className="truncate text-[12px] text-ink-2">{c.props["Sim.Name"] || "attached"}, edited in Simulation</span>
+            </Field>
+          ) : (
           <Field key={key} label={propLabel(key)}>
             <CommitInput
               mono={key === "net" || key === "mpn"}
@@ -743,7 +751,8 @@ function ComponentInspector({ c, project }: { c: ComponentInstance; project: Pro
               onCommit={(v) => update({ props: { ...c.props, [key]: key === "net" && !project.netNames ? v.trim().toUpperCase() : v.trim() } })}
             />
           </Field>
-        ))}
+          ),
+        )}
         {view === "schematic" && (
           <Field label="Block">
             <Select

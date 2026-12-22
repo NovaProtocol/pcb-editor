@@ -2,6 +2,9 @@ import { expandPinNumber } from "./pinNumbers"
 import { symbolOf, unitLetters } from "./symbolDrawing"
 import type { ComponentInstance, LabelKind, Net, PartDef } from "./types"
 
+/** Ground and its usual spellings, as the checks and the simulation read them: GND, AGND, GNDA, SGND, VSS, VSSA, 0V, GROUND, EARTH. */
+export const GROUND_NAME = /^(?:[ADPSC]?GND|GND[\w-]*|[\w-]*_GND|VSS\w*|0V|GROUND|EARTH)$/i
+
 // S2: the names KiCad gives nets, for a project that is named that way (`Project.netNames`).
 //
 // KiCad names a net after its driver: the item on it of the highest priority (a global label, a global

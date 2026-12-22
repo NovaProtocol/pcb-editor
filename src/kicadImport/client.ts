@@ -1,6 +1,6 @@
 import type { DesignFormat } from "./formats"
 import type { BoardChoice } from "./pick"
-import type { ImportOutcome, InputEntry, Phase, StartRequest, WorkerEvent } from "./protocol"
+import type { ImportOutcome, InputEntry, ProgressEvent, StartRequest, WorkerEvent } from "./protocol"
 import { stoppedSummary } from "./summary"
 
 // The page's side of an import job: start it in a worker, pass its progress on, and end it on
@@ -30,7 +30,7 @@ export interface StartOptions {
   choice?: string
   /** The tool the user picked the files for, from the import menu. */
   format?: DesignFormat
-  onProgress?: (phase: Phase, format?: DesignFormat) => void
+  onProgress?: (event: ProgressEvent) => void
   /** Made for each job; `null` runs the job on the page, for a browser with no workers. */
   createWorker?: (() => WorkerLike) | null
   /**
@@ -75,7 +75,7 @@ export function startImport(files: InputEntry[], options: StartOptions = {}): Im
   const onEvent = (e: WorkerEvent) => {
     if (e.id !== id || over) return
     watch()
-    if (e.type === "progress") options.onProgress?.(e.phase, e.format)
+    if (e.type === "progress") options.onProgress?.(e)
     else if (e.type === "choose") settle({ kind: "choose", boards: e.boards })
     else settle({ kind: "done", outcome: e.outcome, durationMs: 0 })
   }

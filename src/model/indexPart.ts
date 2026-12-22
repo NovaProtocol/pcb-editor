@@ -1,4 +1,5 @@
-import type { PartIndexPart } from "@cherryblossom/api-contract"
+import type { PartIndexPart, PartIndexSpice } from "@cherryblossom/api-contract"
+import { SIM_FIELDS, SIM_ORIGINAL, SIM_TEXT } from "../sim/attached"
 import { buildCustomPart, CUSTOM_CATEGORIES, CUSTOM_SYMBOLS, customPartId, customPartProblems, DEFAULT_REF_PREFIX } from "./customParts"
 import { registerProjectFootprints } from "./footprints"
 import { registerPart } from "./library"
@@ -40,6 +41,29 @@ export interface IndexDraft {
   model: Model3D | null
 }
 
+/** KiCad's simulation fields a stored part's model comes with: what a part's own fields say about a model (`sim/attached.ts`). */
+const KICAD_SIM_FIELDS = SIM_FIELDS.filter((k) => k !== SIM_TEXT && k !== SIM_ORIGINAL && k !== "Sim.Enable")
+
+/**
+ * A stored part's SPICE model as the part's own simulation fields, as KiCad keeps a model and as a maker's model added in the
+ * Simulation panel is kept: KiCad's fields, and the model's text in `Sim.Text`, which the netlist reads through `checkModel` at
+ * every run like any maker's model. Fields that name a library model the server couldn't send are kept too, so the simulation
+ * names the file the part needs. KiCad's fields alone for a built-in device (a diode's `Sim.Device` D) are left out: they tell
+ * the simulator nothing it doesn't read from the part itself, and would make a part picked before and after them two parts (a
+ * part's id is its spec's).
+ */
+function spiceProps(spice: PartIndexSpice | undefined): Record<string, string> {
+  if (!spice?.fields || typeof spice.fields !== "object") return {}
+  const fields: Record<string, string> = {}
+  for (const k of KICAD_SIM_FIELDS) {
+    const v = spice.fields[k]
+    if (typeof v === "string") fields[k] = v
+  }
+  const model = spice.model
+  if (typeof model?.text === "string" && model.text && typeof model.name === "string") return { ...fields, "Sim.Name": model.name, [SIM_TEXT]: model.text }
+  return fields["Sim.Name"] && fields["Sim.Library"] ? fields : {}
+}
+
 const categoryOf = (part: PartIndexPart): PartCategory =>
   (CUSTOM_CATEGORIES as string[]).includes(part.category ?? "") ? (part.category as PartCategory) : "ICs"
 
@@ -53,6 +77,7 @@ export function draftFromIndexPart(part: PartIndexPart): IndexDraft | { error: s
   if (part.manufacturer) props.manufacturer = part.manufacturer
   if (part.datasheet) props.datasheet = part.datasheet
   if (part.lcsc) props.lcsc = part.lcsc
+  Object.assign(props, spiceProps(part.spice))
   const keywords = [...new Set(part.keywords)].slice(0, 24)
   // A kept supplier record is drawn as the supplier draws it, as the library panel's From LCSC rows and create_part lcsc draw it.
   const symbol = supplierDrawnSymbol(part.symbol, part.pins.length)

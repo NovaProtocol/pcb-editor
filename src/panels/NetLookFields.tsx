@@ -5,7 +5,7 @@ import type { DesignRules, NetClass, Project } from "../model/types"
 import { projectApi } from "../store/projectStore"
 import { Group, Switch } from "../ui/form"
 
-// #434: a net's or a net class's colour on the board and whether the board draws its ratsnest, as the Nets page, the Net classes section and
+// #434: a net's or a net class's colour on the board and whether the board draws its ratsnest, as the Nets tab, the Net classes section and
 // the Inspector of a selected track, via, pad or zone set them (`model/netColors.ts`).
 
 const commitRules = (fn: (r: DesignRules) => DesignRules) =>
@@ -74,7 +74,7 @@ export function NetColorSwatches({ label, value, inherited, onPick }: { label: s
   )
 }
 
-/** One net's colour and ratsnest: for the Inspector of a selected track, via, pad or zone, and the Nets page's highlighted net. */
+/** One net's colour and ratsnest: for the Inspector of a selected track, via, pad or zone, and the Nets tab's lit net. */
 export function NetLookFields({ project, net }: { project: Project; net: string }) {
   const rules = project.rules
   const source = netColorSource(rules, net)

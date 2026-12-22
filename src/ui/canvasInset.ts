@@ -1,9 +1,9 @@
 /**
- * Sakura's panel lies over the canvas's left side, and the right panel (the tool tabs) over its right
- * side, instead of pushing it aside, so opening or closing either moves nothing on the canvas. The
- * editor page sets `--canvas-inset` (Sakura's width, 0 when closed) and `--canvas-inset-right` (the
- * right panel's, 0 when it has no tab) on the canvas's column, and what floats on the canvas anchors
- * to the room between the panels with these.
+ * The room a panel lying over the canvas takes from its sides. In the classic layout (`pages/ClassicEditor.tsx`) Sakura's panel lies over
+ * the canvas's left side, and the right panel (the tool tabs) over its right side, instead of pushing it aside, so opening or closing either
+ * moves nothing on the canvas: the page sets `--canvas-inset` (Sakura's width, 0 when closed) and `--canvas-inset-right` (the right panel's,
+ * 0 when it has no tab) on the canvas's column, and what floats on the canvas anchors to the room between the panels with these. The
+ * workstation layout docks every panel beside the canvas, so it sets neither and both read 0.
  */
 
 /** In place of `left-3`: 12 px in from the canvas's visible left edge. */

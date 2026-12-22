@@ -1,3 +1,4 @@
+import { useWorkstation } from "../store/uiStore"
 import { Bone } from "../ui/Bone"
 
 // Sakura's skeletons, in a file of their own: `CopilotSkeleton` stands in while the panel's code arrives (`pages/Editor.tsx`
@@ -36,6 +37,8 @@ export function ChatListBones() {
 
 /** Sakura's panel while its code arrives: the header, an empty thread and the composer. */
 export function CopilotSkeleton() {
+  // The classic layout's header has a close button too.
+  const workstation = useWorkstation()
   return (
     <div className="flex min-h-0 flex-1 flex-col bg-surface">
       <span className="sr-only">Opening Sakura…</span>
@@ -44,7 +47,7 @@ export function CopilotSkeleton() {
         <div className="ml-auto flex items-center gap-2">
           <Bone className="size-6" round="rounded-[6px]" />
           <Bone className="size-6" round="rounded-[6px]" />
-          <Bone className="size-6" round="rounded-[6px]" />
+          {!workstation && <Bone className="size-6" round="rounded-[6px]" />}
         </div>
       </div>
       <div className="flex-1" />

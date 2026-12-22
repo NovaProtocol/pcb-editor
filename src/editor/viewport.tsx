@@ -13,6 +13,7 @@ import {
 import type { Box } from "../lib/geometry"
 import type { TextExtent } from "../model/symbols"
 import type { Vec2 } from "../model/types"
+import { isWorkstation } from "../store/uiStore"
 import { canvasInsets } from "../ui/canvasInset"
 import { isTyping } from "../ui/keys"
 import { wheelAction } from "./wheel"
@@ -213,11 +214,23 @@ export const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewp
   useLayoutEffect(() => {
     const el = hostRef.current
     if (!el) return
-    const ro = new ResizeObserver(() => setSize({ w: el.clientWidth, h: el.clientHeight }))
+    // The workstation layout's panels are docked beside the canvas: opening, closing or resizing one resizes it. The drawing at the canvas's
+    // middle stays at its middle, so a panel opening never pushes what the user was looking at under it or off the other side. Not while
+    // hidden (no size). The classic layout's lie over the canvas, which keeps its top left as the window resizes.
+    let last = { w: el.clientWidth, h: el.clientHeight }
+    const ro = new ResizeObserver(() => {
+      const next = { w: el.clientWidth, h: el.clientHeight }
+      if (isWorkstation() && fitted.current && last.w && last.h && next.w && next.h && (next.w !== last.w || next.h !== last.h)) {
+        const cur = tRef.current
+        jump({ ...cur, tx: cur.tx + (next.w - last.w) / 2, ty: cur.ty + (next.h - last.h) / 2 })
+      }
+      if (next.w && next.h) last = next
+      setSize(next)
+    })
     ro.observe(el)
-    setSize({ w: el.clientWidth, h: el.clientHeight })
+    setSize(last)
     return () => ro.disconnect()
-  }, [])
+  }, [jump])
 
   useEffect(() => {
     if (fitted.current || !size.w || !size.h) return

@@ -4,7 +4,7 @@ import { classIndex, type ClassValues } from "./netClasses"
 import type { DesignRules, DiffPair, Net, Project } from "./types"
 
 // #436: differential pairs. Two nets are a pair when their names say so, as KiCad's router reads them (`USB_DP` and `USB_DN`, `TX_P` and `TX_N`,
-// `D+` and `D-`, `CLKP` and `CLKN`), or when the user pairs them in the Nets page; a pair found by name can be taken apart there, and renamed. What
+// `D+` and `D-`, `CLKP` and `CLKN`), or when the user pairs them in the Rules tab; a pair found by name can be taken apart there, and renamed. What
 // the user changed is kept in `Project.diffPairs`; every other pair is worked out from the names each time, so a net renamed in the schematic
 // finds its partner again. The route tool routes a pair's two traces together at its class's pair width and gap, and the checks hold the pair to
 // its gap and, where the class says, to the most it may run uncoupled.

@@ -1,3 +1,4 @@
+import { isSimField, SIM_TEXT } from "../sim/attached"
 import { carriedModelLines, halfTurned, type CarriedModels } from "./kicadModels"
 import type { AnyCircuitElement } from "circuit-json"
 import { round, mm6 } from "../lib/geometry"
@@ -92,7 +93,8 @@ export function symbolFields(c: ComponentInstance, footprintIds: Map<string, str
   if (named("lcsc")) extra.push([fromKicad ? keyOf("lcsc")! : "LCSC", named("lcsc")!])
   for (const [key, value] of Object.entries(props)) {
     // (A field a KiCad symbol had empty stays: the file said it was there.)
-    if ((!value && !fromKicad) || HANDLED_PROPS.has(key.toLowerCase()) || key === part?.valueProp || key === valueKey(c, part) || RESERVED.has(key.toLowerCase())) continue
+    // A maker's model pasted here is ours: KiCad keeps a model in a file, which there is none of, so none of its fields go.
+    if ((!value && !fromKicad) || HANDLED_PROPS.has(key.toLowerCase()) || key === part?.valueProp || key === valueKey(c, part) || RESERVED.has(key.toLowerCase()) || (props[SIM_TEXT] !== undefined && isSimField(key))) continue
     // A field of a KiCad symbol keeps the name it had; the editor's own properties are capitalised.
     extra.push([fromKicad ? key : capitalise(key), value])
   }

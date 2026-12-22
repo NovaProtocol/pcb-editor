@@ -1,3 +1,4 @@
+import { SIM_TEXT } from "../../sim/attached"
 import { orientPoint, round } from "../../lib/geometry"
 import { blockFrames } from "../../model/blocks"
 import type { SchematicConnectivity } from "../../model/connectivity"
@@ -636,7 +637,8 @@ function writePart(s: Sheet, ctx: SchContext, c: ComponentInstance, part: PartDe
   const params = new Map<string, string>()
   if (value) params.set("Value", value)
   if (part.mpn) params.set("Manufacturer Part Number", part.mpn)
-  for (const [k, v] of Object.entries(c.props)) if (v && k !== part.valueProp && k !== valueKey(c, part) && k !== "net") params.set(paramName(k), v)
+  // A maker's SPICE model is no parameter Altium could show (it can be 64 KB): left out.
+  for (const [k, v] of Object.entries(c.props)) if (v && k !== part.valueProp && k !== valueKey(c, part) && k !== "net" && k !== SIM_TEXT) params.set(paramName(k), v)
   for (const [name, v] of params) {
     const shown = fields.find((f) => f.name !== "Reference" && f.name !== "Value" && paramName(f.name) === name)
     const at = shown ? { at: s.at({ x: c.sch.x + shown.place.x, y: c.sch.y + shown.place.y }), place: placement(shown.extent, shown.vertical) } : null

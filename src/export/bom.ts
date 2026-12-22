@@ -1,3 +1,4 @@
+import { isSimField } from "../sim/attached"
 import { isSchematicPart, valueText } from "../model/instances"
 import { valueKey } from "../model/symbolDrawing"
 import { findPart } from "../model/library"
@@ -43,7 +44,8 @@ export function bomLines(source: Project): BomLine[] {
     // Every property can pick a different physical part (a 16 V and a 50 V 10uF cap), so all of
     // them are in the key, and the ones the other columns don't show are listed.
     const properties = Object.entries(c.props)
-      .filter(([k, v]) => k !== part.valueProp && k !== valueKey(c, part) && k !== "mpn" && !(k === "Footprint" && v === footprint) && v !== "")
+      // Simulation fields (KiCad's Sim.*, a maker's model) pick no physical part: two parts that differ only there are one line.
+      .filter(([k, v]) => k !== part.valueProp && k !== valueKey(c, part) && k !== "mpn" && !isSimField(k) && !(k === "Footprint" && v === footprint) && v !== "")
       .sort(([a], [b]) => a.localeCompare(b))
       .map(([k, v]) => `${k}=${v}`)
       .join("; ")

@@ -164,6 +164,31 @@ describe("the commands", () => {
     useUi.setState({ exportOpen: false })
   })
 
+  it("copies, duplicates and pastes on the schematic as ⌘C, ⌘D and ⌘V do there, from the same Edit menu as the board's", () => {
+    const { project, ids: parts } = board()
+    useProjectStore.getState().open(project)
+    useUi.setState({ view: "schematic", sheet: "", selection: [] })
+    const none = ctxOf(project, { view: "schematic" })
+    expect(ids(availableCommands(none))).not.toContain("sch-copy")
+    expect(ids(availableCommands(none))).not.toContain("sch-paste")
+    useUi.setState({ selection: [`c:${parts[0]}`] })
+    const ctx = ctxOf(project, { view: "schematic", selection: [`c:${parts[0]}`] })
+    const on = ids(availableCommands(ctx))
+    expect(on).toEqual(expect.arrayContaining(["sch-copy", "sch-duplicate"]))
+    expect(on.some((id) => /^pcb-(copy|duplicate|paste)$/.test(id))).toBe(false)
+    byId(buildCommands(ctx), "sch-duplicate")!.run(ctx)
+    expect(useProjectStore.getState().project!.components).toHaveLength(4)
+    expect(ids(availableCommands(ctx))).toContain("sch-paste")
+    byId(buildCommands(ctx), "sch-paste")!.run(ctx)
+    expect(useProjectStore.getState().project!.components).toHaveLength(5)
+    // A viewer copies but changes nothing.
+    const viewer = ids(availableCommands({ ...ctx, viewer: true }))
+    expect(viewer).toContain("sch-copy")
+    expect(viewer).not.toContain("sch-paste")
+    expect(viewer).not.toContain("sch-duplicate")
+    useUi.setState({ view: "pcb", selection: [] })
+  })
+
   it("says what a layer template with fewer layers deleted, as the Inspector warns before it", () => {
     const { project } = board()
     const six = setCopperLayerCount(project, 6).project

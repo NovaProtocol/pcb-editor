@@ -71,6 +71,24 @@ export interface Settings {
   copilotWidth: number
   /** Width of the right panel (the tool panels' dock) in pixels, as its left edge was last dragged to. */
   toolsWidth: number
+  /** Width of the Project panel (the navigator at the left, beside its rail) in pixels. */
+  projectWidth: number
+  /** Width of the parts library in the left column, in pixels. */
+  partsWidth: number
+  /**
+   * What the left column shows while Sakura doesn't (`LeftPanel`), or `none` once the user put it away; null until the user opens or closes
+   * one: then the Project panel opens on a wide window only.
+   */
+  leftPanel: LeftPanel | "none" | null
+  /**
+   * Whether the right panel is shown; hiding it keeps its tabs and their layout for when it is shown again. Null until the user shows or
+   * hides it: then it opens on a window with room for it beside the canvas.
+   */
+  rightPanel: boolean | null
+  /** How tall the checks drawer under the canvas is in pixels, as its top edge was last dragged to. It opens closed on every load. */
+  checksHeight: number
+  /** The workstation layout, the desktop app's default; turned off from the Settings menu (New layout), the classic layout. */
+  workstationLayout: boolean
   /** The PCB view's other copper layers (`⇧S` goes through them). */
   otherLayers: OtherLayers
   pours: PourLook
@@ -90,13 +108,32 @@ export const COPILOT_WIDTH = { min: 280, max: 800, initial: 368 }
 
 export const clampCopilotWidth = (w: number) => Math.round(Math.min(COPILOT_WIDTH.max, Math.max(COPILOT_WIDTH.min, w)))
 
-/** The tool panels, each a tab of the right panel's dock (`ToolPanel` in `uiStore.ts`, `store/dock.ts`). */
-export type ToolPanelName = "parts" | "inspect" | "checks" | "history"
+/**
+ * The tool panels (`ToolPanel` in `uiStore.ts`): each a tab of the right panel's strip (`store/dock.ts`), but Parts, the library in the left
+ * column, and Rule checks, the drawer under the canvas (`panels/ChecksDrawer.tsx`).
+ */
+export type ToolPanelName = "parts" | "inspect" | "layers" | "nets" | "rules" | "copper" | "board" | "checks" | "simulate" | "history"
 
-/** How wide the right panel can be dragged, and how wide it starts; groups side by side in it make it wider still. */
+/** What the left column holds besides Sakura, one at a time: the Project navigator or the parts library. */
+export type LeftPanel = "project" | "parts"
+const LEFT_PANELS: (LeftPanel | "none")[] = ["project", "parts", "none"]
+
+/** How wide the right panel can be dragged, and how wide it starts. */
 export const TOOLS_WIDTH = { min: 240, max: 800, initial: 368 }
 
 const clampToolsWidth = (w: number) => Math.round(Math.min(TOOLS_WIDTH.max, Math.max(TOOLS_WIDTH.min, w)))
+
+/** How wide the Project panel can be dragged, and how wide it starts. */
+export const PROJECT_WIDTH = { min: 200, max: 480, initial: 248 }
+
+/** How wide the parts library can be dragged, and how wide it starts: room for a part's symbol beside its name and value. */
+export const PARTS_WIDTH = { min: 240, max: 560, initial: 304 }
+
+/** How tall the open checks drawer can be dragged, and how tall it starts. */
+export const CHECKS_HEIGHT = { min: 96, max: 640, initial: 200 }
+
+const clamp = (w: number, { min, max }: { min: number; max: number }) => Math.round(Math.min(max, Math.max(min, w)))
+const finite = (v: unknown): v is number => typeof v === "number" && Number.isFinite(v)
 
 export const DEFAULT_SETTINGS: Settings = {
   model: AUTO_MODEL,
@@ -111,6 +148,12 @@ export const DEFAULT_SETTINGS: Settings = {
   projectsView: "grid",
   copilotWidth: COPILOT_WIDTH.initial,
   toolsWidth: TOOLS_WIDTH.initial,
+  projectWidth: PROJECT_WIDTH.initial,
+  partsWidth: PARTS_WIDTH.initial,
+  leftPanel: null,
+  rightPanel: null,
+  checksHeight: CHECKS_HEIGHT.initial,
+  workstationLayout: true,
   otherLayers: "show",
   pours: "filled",
   pcbGrid: 0.25,
@@ -138,6 +181,12 @@ export function loadSettings(): Settings {
     projectsView: stored?.projectsView === "list" ? "list" : "grid",
     copilotWidth: typeof stored?.copilotWidth === "number" && Number.isFinite(stored.copilotWidth) ? clampCopilotWidth(stored.copilotWidth) : COPILOT_WIDTH.initial,
     toolsWidth: typeof stored?.toolsWidth === "number" && Number.isFinite(stored.toolsWidth) ? clampToolsWidth(stored.toolsWidth) : TOOLS_WIDTH.initial,
+    projectWidth: finite(stored?.projectWidth) ? clamp(stored.projectWidth, PROJECT_WIDTH) : PROJECT_WIDTH.initial,
+    partsWidth: finite(stored?.partsWidth) ? clamp(stored.partsWidth, PARTS_WIDTH) : PARTS_WIDTH.initial,
+    leftPanel: leftPanelOf(stored),
+    rightPanel: typeof stored?.rightPanel === "boolean" ? stored.rightPanel : null,
+    checksHeight: finite(stored?.checksHeight) ? clamp(stored.checksHeight, CHECKS_HEIGHT) : CHECKS_HEIGHT.initial,
+    workstationLayout: stored?.workstationLayout !== false,
     otherLayers: oneOf(stored?.otherLayers, OTHER_LAYERS, DEFAULT_SETTINGS.otherLayers),
     pours: oneOf(stored?.pours, POUR_LOOKS, DEFAULT_SETTINGS.pours),
     pcbGrid: typeof stored?.pcbGrid === "number" && stored.pcbGrid >= 0.01 && stored.pcbGrid <= 10 ? stored.pcbGrid : DEFAULT_SETTINGS.pcbGrid,
@@ -149,6 +198,13 @@ export function loadSettings(): Settings {
   // The copilot used to take an Anthropic key pasted in here; don't leave one sitting in storage.
   if (stored && "anthropicApiKey" in stored) saveSettings(settings)
   return settings
+}
+
+/** The left column as last left; a setting of the Project panel alone (`projectPanel`, before the parts library moved there) reads as it. */
+function leftPanelOf(stored: Record<string, unknown> | null): Settings["leftPanel"] {
+  if (LEFT_PANELS.includes(stored?.leftPanel as LeftPanel)) return stored!.leftPanel as LeftPanel | "none"
+  if (typeof stored?.projectPanel === "boolean") return stored.projectPanel ? "project" : "none"
+  return null
 }
 
 function stringsOf(v: unknown): Record<string, string> {

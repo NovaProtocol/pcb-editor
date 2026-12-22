@@ -31,7 +31,7 @@ import { FabOrders } from "./FabOrders"
 
 type Group = "Manufacturing" | "Documents" | "Other tools" | "Mechanical" | "Project"
 
-interface FormatInfo {
+export interface FormatInfo {
   id: ExportFormat
   group: Group
   title: string
@@ -47,7 +47,7 @@ interface FormatInfo {
   beta?: boolean
 }
 
-const FORMATS: FormatInfo[] = [
+export const FORMATS: FormatInfo[] = [
   {
     id: "fabrication",
     group: "Manufacturing",

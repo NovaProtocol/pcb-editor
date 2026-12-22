@@ -4,7 +4,9 @@ import { removeItems } from "../../model/ops"
 import { addSheetInFreeSpace, addSheetPin, addSheetUse, removalNote, removeSheetPin, removeSheetSymbols, syncSheetEntry, type SheetSide } from "../../model/sheetOps"
 import { moveToNewSheet, type MoveToSheetResult } from "../../model/sheetRefactor"
 import { commitOnUse, hasUse, sheetIdOf, useAt, usesOfSheet } from "../../model/sheets"
-import type { LabelShape, Project, Vec2 } from "../../model/types"
+import type { ComponentInstance, LabelShape, Project, Vec2 } from "../../model/types"
+import { findPart } from "../../model/library"
+import { schematicBounds } from "../../model/instances"
 import { projectApi } from "../../store/projectStore"
 import { onShownSheet, shownPath } from "../../store/sheetScope"
 import { selectionIds, uiApi } from "../../store/uiStore"
@@ -155,6 +157,15 @@ export function commitPort(edit: (view: Project) => Project, name: string, shape
 export function addSheetEntry(symbolId: string, name: string, side: SheetSide, at?: Vec2) {
   const shape: LabelShape = "bidirectional"
   commitInStep((v) => addSheetPin(v, symbolId, name, shape, side, at), (p) => p.sheetSymbols?.find((s) => s.id === symbolId)?.child ?? "", name, shape)
+}
+
+/** Show a part on the schematic, selected: its sheet, then the view on it. */
+export function revealComponent(c: ComponentInstance) {
+  const part = findPart(c.partId)
+  uiApi().setSheet(c.inst ?? "")
+  // Focus first: a change of view drops the selection, so the part is selected after it.
+  uiApi().focus("schematic", c.sch.x, c.sch.y, part ? schematicBounds(c, part) : undefined)
+  uiApi().select([`c:${c.id}`])
 }
 
 /** Show a use of a sheet with a label of it selected and in view. */

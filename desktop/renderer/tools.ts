@@ -1,5 +1,6 @@
 import { registerBrowserRenderer } from "../../src/ai/vision/encode"
 import { useScopeStorage, type Scope } from "../../src/model/scope"
+import { registerBrowserSimEngine } from "../../src/sim/engine"
 import { browserModelFiles, connectModelFiles } from "../../src/store/modelFiles"
 import { connectPartModels } from "../../src/store/partModels"
 import { callTool, type CallHost } from "../mcp/calls"
@@ -10,6 +11,8 @@ import "./desktop.css"
 // a page, with no editor shown. `look` draws on this page, as Sakura's does in the editor's.
 
 registerBrowserRenderer(async () => (await import("../../src/ai/vision/browserRenderer")).browserRenderer)
+// `simulate`'s ngspice, in a Web Worker of this page, loaded the first time a circuit is simulated.
+registerBrowserSimEngine(async () => (await import("../../src/sim/browserEngine")).browserSimEngine)
 // The 3D model files the user added, and KiCad's, which `look`'s 3D board and the STEP export read.
 connectModelFiles(browserModelFiles())
 connectPartModels(desktopPartModels(window.desktop.models))

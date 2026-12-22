@@ -18,6 +18,7 @@ const READS = new Set([
   "get_design",
   "get_wiring",
   "run_checks",
+  "simulate",
   "look",
   "search_parts",
   "find_part",

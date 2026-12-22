@@ -7,11 +7,14 @@
  * implements `ProjectStorage` against a type-only import, which starts nothing.
  */
 import { registerBrowserRenderer } from "./ai/vision/encode"
+import { registerBrowserSimEngine } from "./sim/engine"
 import { watchTheme } from "./store/themeStore"
 
 watchTheme()
 // Sakura's pictures (`look`), drawn on this page's canvas and WebGL; loaded the first time one is taken.
 registerBrowserRenderer(async () => (await import("./ai/vision/browserRenderer")).browserRenderer)
+// Simulation's ngspice, in a Web Worker; the worker loads the engine the first time a circuit is simulated.
+registerBrowserSimEngine(async () => (await import("./sim/browserEngine")).browserSimEngine)
 
 if (process.env.NODE_ENV === "development") {
   // Test hook for driving the editor from browser automation during development.

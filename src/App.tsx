@@ -6,7 +6,7 @@ import { connectAgents, type AgentSource } from "./ai/agents"
 import { createProject } from "./model/ops"
 import { ProjectFileError } from "./model/projectFile"
 import { Dashboard } from "./pages/Dashboard"
-import { Editor } from "./pages/Editor"
+import { EditorSession } from "./pages/EditorSession"
 import { EditorSkeleton } from "./pages/EditorSkeleton"
 import { AccountContext, type EditorAccount } from "./store/account"
 import { takeSakuraHandover, useCopilot } from "./store/copilotStore"
@@ -21,7 +21,7 @@ import { connectTips } from "./store/tips"
 import { localSharing } from "./store/sharing"
 import { connectProjectStorage, settleSaves, useProjectStore } from "./store/projectStore"
 import { browserProjectStorage, inInstalledApp, movedProjectId, moveBrowserProjects, openStoredProject, projectRecord, storageAdvice, type ProjectStorage } from "./store/storage"
-import { useUi, type View } from "./store/uiStore"
+import { useUi, useWorkstation, type View } from "./store/uiStore"
 
 /** Where the host mounts the editor (`AppProps.basePath`). */
 let basePath = ""
@@ -224,6 +224,9 @@ export function App({ managedAi, storage: given, initialPrompt, supplierParts, w
   projectsUrl = account?.projectsUrl
   basePath = base
 
+  // The layout the open project is shown in, which its skeleton takes the shape of while it loads.
+  const workstation = useWorkstation()
+
   const [route, setRoute] = useState(parseRoute)
   // A project being made for the handed-over prompt: until it opens, there is no project to show
   // and the host's projects page is not where to send anyone.
@@ -340,7 +343,7 @@ export function App({ managedAi, storage: given, initialPrompt, supplierParts, w
       if (!hostHome) return <Dashboard storage={storage} places={places} />
       // With a host projects page the home route is leaving for it, unless it is making the handed-over prompt's project,
       // which opens next.
-      return handingOff ? <EditorSkeleton /> : null
+      return handingOff ? <EditorSkeleton workstation={workstation} /> : null
     }
     if (load.state === "missing") {
       return (
@@ -354,10 +357,10 @@ export function App({ managedAi, storage: given, initialPrompt, supplierParts, w
       )
     }
     if (load.state === "failed") return <Notice>{load.message}</Notice>
-    if (project?.id !== route.id) return <EditorSkeleton />
+    if (project?.id !== route.id) return <EditorSkeleton workstation={workstation} />
     return (
       <EditorBoundary key={route.id}>
-        <Editor />
+        <EditorSession />
       </EditorBoundary>
     )
   }

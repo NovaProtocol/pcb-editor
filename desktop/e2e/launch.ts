@@ -63,7 +63,14 @@ type Notes = { __e2e: { opened: string[]; downloads: Download[] } }
  */
 const TIPS_SEEN_KEY = "cherryblossom:editor:tips-seen"
 
-export async function launch(options: { tips?: boolean } = {}): Promise<Desktop> {
+/** The editor's settings, where the layout is kept (`workstationLayout`, the Settings menu's New layout). */
+const SETTINGS_KEY = "cherryblossom:editor:settings"
+
+/**
+ * `tips`: the first-time tips, which the other tests have marked as seen. `classic`: the classic layout, as for someone who turned New layout
+ * off in the Settings menu; without it, the workstation layout, the app's default.
+ */
+export async function launch(options: { tips?: boolean; classic?: boolean } = {}): Promise<Desktop> {
   const root = await mkdtemp(path.join(os.tmpdir(), "cb-desktop-e2e-"))
   const dirs: Folders = { root, user: path.join(root, "user"), projects: path.join(root, "Projects"), downloads: path.join(root, "Downloads") }
   const home = path.join(root, "home")
@@ -93,6 +100,12 @@ export async function launch(options: { tips?: boolean } = {}): Promise<Desktop>
   const page = await app.firstWindow()
   await expect(page.getByRole("heading", { name: "Projects", level: 1 })).toBeVisible({ timeout: 30_000 })
   if (!options.tips) await page.evaluate((key) => localStorage.setItem(key, "1"), TIPS_SEEN_KEY)
+  if (options.classic) {
+    // The page reads its settings as it loads: the dashboard loads again with the classic layout's.
+    await page.evaluate((key) => localStorage.setItem(key, JSON.stringify({ workstationLayout: false })), SETTINGS_KEY)
+    await page.reload()
+    await expect(page.getByRole("heading", { name: "Projects", level: 1 })).toBeVisible({ timeout: 30_000 })
+  }
   return {
     app,
     page,
@@ -109,12 +122,13 @@ export async function launch(options: { tips?: boolean } = {}): Promise<Desktop>
 /**
  * The editor's suites: a fresh app for each test, with its own folders, as the browser suite had a
  * fresh browser context for each. `page` is its first window. A test about the first-time tips asks
- * for them with `test.use({ tips: true })`.
+ * for them with `test.use({ tips: true })`, one about the classic layout for it with `test.use({ classic: true })`.
  */
-export const test = base.extend<{ tips: boolean; desktop: Desktop; app: ElectronApplication; dirs: Folders }>({
+export const test = base.extend<{ tips: boolean; classic: boolean; desktop: Desktop; app: ElectronApplication; dirs: Folders }>({
   tips: [false, { option: true }],
-  desktop: async ({ tips }, use) => {
-    const desktop = await launch({ tips })
+  classic: [false, { option: true }],
+  desktop: async ({ tips, classic }, use) => {
+    const desktop = await launch({ tips, classic })
     await use(desktop)
     await desktop.close()
   },

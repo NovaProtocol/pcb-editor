@@ -1,10 +1,9 @@
 import { X } from "lucide-react"
 import { useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode, type RefObject } from "react"
 import { copilotAccess, useAccount } from "../store/accountStore"
-import { dockApi } from "../store/dock"
 import { useProjectStore } from "../store/projectStore"
 import { tipsApi, useTips } from "../store/tips"
-import { useUi } from "../store/uiStore"
+import { isWorkstation, uiApi, useUi } from "../store/uiStore"
 import { Kbd } from "../ui/controls"
 import { placeLoose, placeTip, type TipSide } from "../ui/tipPlacement"
 import type { Box } from "../ui/tooltipPlacement"
@@ -12,7 +11,8 @@ import type { Box } from "../ui/tooltipPlacement"
 /** What a card points at: the first of its targets on screen (`data-tip` on the control). */
 interface Target {
   selector: string
-  side: TipSide
+  /** The side of the control the card goes on, or which, worked out as the card shows (the parts library's turns on the layout). */
+  side: TipSide | (() => TipSide)
   /** The control is a pill, so its highlight is too. */
   round?: boolean
 }
@@ -29,8 +29,9 @@ const TIPS: Tip[] = [
   {
     title: "Place a part",
     body: "Search for anything, like a 10k 0603, a 555 or an LCSC number. Click a part, then click the sheet to drop it.",
-    targets: [{ selector: '[data-tip="parts"]', side: "left" }],
-    enter: () => dockApi().reveal("parts"),
+    // The workstation layout's library is in the left column, the card to its right; the classic one's a tab of the right panel, the card to its left.
+    targets: [{ selector: '[data-tip="parts"]', side: () => (isWorkstation() ? "right" : "left") }],
+    enter: () => uiApi().openPanel("parts"),
   },
   {
     title: "Wire it up",
@@ -113,7 +114,7 @@ function TipCard({ step, area }: { step: number; area: RefObject<HTMLElement | n
       const size = { width: el.offsetWidth, height: el.offsetHeight }
       const found = findTarget(tip.targets)
       const next: Placed = found
-        ? { ...placeTip(found.box, size, boxOf(bounds), found.target.side), ring: found.box, round: !!found.target.round }
+        ? { ...placeTip(found.box, size, boxOf(bounds), typeof found.target.side === "function" ? found.target.side() : found.target.side), ring: found.box, round: !!found.target.round }
         : { ...placeLoose(size, boxOf(bounds)), side: null, caret: 0, ring: null, round: false }
       setPlaced((cur) => (samePlace(cur, next) ? cur : next))
     }

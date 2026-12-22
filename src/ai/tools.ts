@@ -84,6 +84,9 @@ import { isHierarchical, sheetUses, sheetView, syncEdited, useAt, type SheetUse 
 import { splitIgnored } from "../model/erc"
 import { looseIslands, takenCount, withoutTaken, wiringAt, type Taken } from "../model/unwire"
 import { lookTool } from "./lookTool"
+import { simulateTool } from "../sim/tool"
+import { shownProps, SIM_TEXT, withoutShownModel } from "../sim/attached"
+import { checkModel } from "../sim/spiceText"
 import { readDatasheetTool } from "./datasheetTool"
 import { pcbDrawTool } from "./boardDrawTool"
 import { WEB_TOOLS, webToolLabel } from "./webTools"
@@ -93,6 +96,14 @@ import { arrangeBlocksTool } from "./arrangeTool"
 import { drawWiringTool, editNetTool, getWiringTool } from "./wiringTools"
 import { VERSION_TOOLS } from "./versionTools"
 import { fail, ok, pinList, stringProps, type JsonSchema, type ToolContext, type ToolInput, type ToolOutcome, type ToolSpec } from "./toolKit"
+
+/** Why a maker's model in these props can't be used, said when it is set (simulate says it again at a run: a file may hold an old one). */
+function modelProblem(props: Record<string, string>): string | undefined {
+  const text = props[SIM_TEXT]
+  if (!text?.trim()) return undefined
+  const checked = checkModel(text)
+  return "error" in checked ? `Sim.Text: this SPICE model can't be used: ${checked.error}` : undefined
+}
 
 export type { JsonSchema, ToolContext, ToolInput, ToolOutcome } from "./toolKit"
 
@@ -410,7 +421,7 @@ const getDesign: ToolSpec = {
         ...base,
         ...(kicad && part ? symbolFacts(project, c, part) : {}),
         footprint: c.footprint,
-        props: c.props,
+        props: shownProps(c.props),
         // Where it stands on the PCB (mm, y up): enough to reason about placement, small per part.
         ...(c.pcb.placed && onBoard(c) && { pcb: { x: round(c.pcb.x, 2), y: round(c.pcb.y, 2), rot: c.pcb.rot, side: c.pcb.side, ...(c.pcb.locked && { locked: true }) } }),
         // Read for some parts only: their 3D model and its placement, what set_3d_model adjusts (none: only the pads are drawn).
@@ -849,8 +860,12 @@ const addComponentTool: ToolSpec = {
     const partId = byName.length === 1 ? byName[0].id : asked
     const part = findPart(partId)
     if (!part) return fail(project, `Unknown part "${partId}".${partSuggestions(project, partId)}`)
-    const props = stringProps(input.props)
-    if (!props) return fail(project, "props must be an object of string values")
+    // Props copied from get_design carry a maker's model as a few words, not the model: it isn't copied.
+    const given = stringProps(input.props)
+    if (!given) return fail(project, "props must be an object of string values")
+    const props = withoutShownModel(given)
+    const unusable = modelProblem(props)
+    if (unusable) return fail(project, unusable)
     const ref = typeof input.ref === "string" && input.ref.trim() ? input.ref.trim() : undefined
     const existing = ref ? findByRef(project, ref) : undefined
     const existingPart = existing && findPart(existing.partId)
@@ -1001,8 +1016,12 @@ const updateComponentTool: ToolSpec = {
     if (typeof picked === "string") return fail(project, picked)
     const c = picked
     const part = findPart(c.partId)
-    const props = stringProps(input.props)
-    if (!props) return fail(project, "props must be an object of string values")
+    // get_design writes a maker's model in a few words: those words given back are no new model.
+    const given = stringProps(input.props)
+    if (!given) return fail(project, "props must be an object of string values")
+    const props = withoutShownModel(given)
+    const unusable = modelProblem(props)
+    if (unusable) return fail(project, unusable)
     const changes: string[] = []
     let next = project
     const group = unitGroup(project, c)
@@ -1052,7 +1071,7 @@ const updateComponentTool: ToolSpec = {
     const patch: Parameters<typeof updateComponent>[2] = {}
     if (Object.keys(props).length) {
       patch.props = { ...c.props, ...props }
-      changes.push(Object.entries(props).map(([k, v]) => `${k}=${v}`).join(", "))
+      changes.push(Object.entries(shownProps(props)).map(([k, v]) => `${k}=${v}`).join(", "))
     }
     if (typeof input.footprint === "string" && input.footprint.trim()) {
       const fp = input.footprint.trim()
@@ -2741,6 +2760,7 @@ const SPECS: ToolSpec[] = [
   tidyTool,
   ...drawingToolSpecs,
   runChecksTool,
+  simulateTool,
   lookTool,
   layoutPcbTool,
   routePcbTool,
@@ -3170,6 +3190,8 @@ export function toolActivityLabel(name: string, input: unknown): string {
       return typeof i.rename_to === "string" ? `Renaming ${String(i.net ?? "a net")} to ${i.rename_to}` : `Editing the net ${String(i.net ?? "")}`
     case "look":
       return `Looking at the ${i.target === "pcb" ? "PCB" : i.target === "3d" ? "3D board" : "schematic"}`
+    case "simulate":
+      return "Simulating the circuit"
     case "group_parts":
       return `Grouping parts into ${String(i.block ?? "a block")}`
     case "edit_block":
@@ -3258,6 +3280,7 @@ export function toolPhase(name: string): string {
     case "tidy_schematic":
       return "Tidying"
     case "run_checks":
+    case "simulate":
       return "Checking"
     case "layout_pcb":
     case "place_parts":

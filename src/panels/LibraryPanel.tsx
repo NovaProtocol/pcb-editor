@@ -8,7 +8,7 @@ import { searchLibrary, type PartHit } from "../model/search"
 import type { PartDef } from "../model/types"
 import { askCopilot, useCopilot } from "../store/copilotStore"
 import { useProjectStore } from "../store/projectStore"
-import { PART_MIME, PRESET_MIME, useUi } from "../store/uiStore"
+import { PART_MIME, PRESET_MIME, useUi, useWorkstation } from "../store/uiStore"
 import { Tooltip } from "../ui/Tooltip"
 import { ImportNotice, useKicadImport } from "./ImportKicad"
 import { IndexNotice, IndexResults, indexPicker, useIndexSearch } from "./IndexResults"
@@ -18,6 +18,7 @@ import { usePartPlace, wantsSupplier } from "./partSearch"
 import { SupplierResults, supplierPicker, useSupplierSearch } from "./SupplierResults"
 
 export function LibraryPanel() {
+  const workstation = useWorkstation()
   const [query, setQuery] = useState("")
   const [active, setActive] = useState(0)
   const placing = useUi((s) => s.placing)
@@ -151,6 +152,12 @@ export function LibraryPanel() {
           e.target.value = ""
         }}
       />
+      {/* Named as the left column's other panels are, Project and Sakura, by the rail's word for it. The classic layout's dock tab names it. */}
+      {workstation && (
+        <div className="flex h-11 shrink-0 items-center border-b border-line bg-surface pl-3.5 pr-1.5">
+          <h2 className="text-[13px] font-[650] text-ink">Parts</h2>
+        </div>
+      )}
       <div className="px-3 pb-2 pt-2.5">
         <label className="relative block" data-tip="parts">
           <Search size={14} className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 text-ink-3" />

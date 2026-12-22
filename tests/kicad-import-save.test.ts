@@ -184,7 +184,7 @@ describe("the flow, from files to a saved project", () => {
     connectAnalytics((name, props) => events.push(`${name}:${props.outcome}`))
     const c = new KicadImportController(storage, { worker: workers.create })
     c.start([entry("p.kicad_pcb", empty)])
-    await vi.waitFor(() => expect(c.state).toEqual({ step: "working", phase: "building" }))
+    await vi.waitFor(() => expect(c.state).toEqual({ step: "working", phase: "building", bytes: new TextEncoder().encode(empty).length }))
     c.cancel()
     expect(c.state).toEqual({ step: "idle" })
     expect(workers.made[0].terminated).toBe(true)

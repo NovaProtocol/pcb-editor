@@ -403,6 +403,30 @@ export interface PartIndexPart {
   /** The 3D model the part is drawn with, placed on `land`; null when none is stored. */
   model3d: PartIndexModel | null;
   provenance: PartIndexProvenance;
+  /**
+   * How the part's source simulates it, when it stores that (a KiCad symbol's `Sim.*` fields): absent
+   * when nothing is stored, and from servers older than it.
+   */
+  spice?: PartIndexSpice;
+}
+
+/**
+ * A stored part's SPICE model, as KiCad's library keeps it: the symbol's own fields, and the one model they
+ * name, cut from the library file (never the whole file). The text is the source's, not checked here: the
+ * editor reads it as it reads any maker's model, line by line, before any of it reaches the simulator.
+ */
+export interface PartIndexSpice {
+  /** The symbol's simulation fields as KiCad writes them: `Sim.Device`, `Sim.Type`, `Sim.Pins`, `Sim.Params`, `Sim.Name`, `Sim.Library`. */
+  fields: Record<string, string>;
+  /**
+   * The model `Sim.Name` names, from the library `Sim.Library` names: its `.subckt` with the subcircuits and
+   * `.model`s it uses, or its `.model`. Null when the fields name no library model (a built-in device such as
+   * a diode), the library isn't stored whole, it doesn't hold that name, or the cut is over 64 KB.
+   */
+  model: { name: string; library: string; text: string } | null;
+  /** The licence the model's text is under, as an SPDX expression, and the credit it asks for: kept with the text. */
+  licence: string;
+  attribution: string;
 }
 
 /**

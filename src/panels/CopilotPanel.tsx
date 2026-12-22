@@ -6,7 +6,7 @@ import { copilotAccess, useAccount, type CopilotAccess, type LimitOffer } from "
 import type { ChatSummary } from "../store/chats"
 import { activeEntries, useCopilot, type Entry } from "../store/copilotStore"
 import { useProjectStore } from "../store/projectStore"
-import { useUi } from "../store/uiStore"
+import { useUi, useWorkstation } from "../store/uiStore"
 import { Button, IconButton, useDismiss } from "../ui/controls"
 import { AgentLogo, AgentPicker } from "./AgentPicker"
 import { AssistantChip } from "./AssistantChip"
@@ -28,6 +28,7 @@ type Gate = "signin" | "viewer" | "agent" | "looking" | Exclude<CopilotAccess, "
 
 export function CopilotPanel() {
   const projectId = useProjectStore((s) => s.project?.id ?? null)
+  const workstation = useWorkstation()
   const status = useAccount((s) => s.status)
   const account = useAccount((s) => s.account)
   const entries = useCopilot((s) => (projectId ? activeEntries(s, projectId) : undefined)) ?? EMPTY
@@ -233,9 +234,12 @@ export function CopilotPanel() {
             {historyOpen && <ChatHistory projectId={projectId} activeChat={activeChat} onPick={pick} />}
           </div>
           {account && !agent && !looking && <UsageMenu account={account} disabled={!ready} />}
-          <IconButton label="Close Sakura" shortcut="⌃L" onClick={() => useUi.getState().setCopilotOpen(false)}>
-            <X size={14} />
-          </IconButton>
+          {/* The classic layout's Sakura lies over the canvas and closes here; the workstation's closes from its button on the rail. */}
+          {!workstation && (
+            <IconButton label="Close Sakura" shortcut="⌃L" onClick={() => useUi.getState().setCopilotOpen(false)}>
+              <X size={14} />
+            </IconButton>
+          )}
         </div>
       </div>
 

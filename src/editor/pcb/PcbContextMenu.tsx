@@ -1,3 +1,4 @@
+import { revealComponent } from "../schematic/sheetActions"
 import {
   ArrowDownToLine,
   ArrowUpToLine,
@@ -33,8 +34,6 @@ import {
 } from "lucide-react"
 import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from "react"
 import { selectedChannel } from "../../model/channelLayout"
-import { findPart } from "../../model/library"
-import { schematicBounds } from "../../model/instances"
 import { partEditorEntry } from "../../panels/partMenu"
 import type { PcbAnalysis } from "../../model/pcb"
 import { copperLayers, layerLabel } from "../../model/stack"
@@ -50,7 +49,7 @@ import { fenceAlongSelection, removeFence, selectFence } from "../../panels/fenc
 import { openFenceDialog } from "../../store/fenceUi"
 import { projectApi } from "../../store/projectStore"
 import type { PourLook } from "../../store/settings"
-import { uiApi, useUi } from "../../store/uiStore"
+import { isWorkstation, uiApi, useUi } from "../../store/uiStore"
 import { canvasInsets } from "../../ui/canvasInset"
 import { useDismiss } from "../../ui/controls"
 import { onMenuKeyDown } from "../../ui/menuKeys"
@@ -204,7 +203,7 @@ function netLookItems(project: Project, name: string | null, viewer: boolean): M
 /** The rows of the menu for what was right-clicked. */
 export function menuEntries(target: MenuTarget, env: MenuEnv): MenuEntry[] {
   const { project, viewer } = env
-  const inspect = item("Inspect", <PanelRight size={ICON} />, env.inspect)
+  const inspect = item(isWorkstation() ? "Properties" : "Inspect", <PanelRight size={ICON} />, env.inspect)
   const remove = (label = "Delete") =>
     item(
       label,
@@ -247,15 +246,7 @@ export function menuEntries(target: MenuTarget, env: MenuEnv): MenuEntry[] {
   if (target.kind === "parts") {
     const count = selectedParts().length
     const c = project.components.find((x) => x.id === target.clicked)
-    const showInSchematic = () => {
-      if (!c) return
-      const part = findPart(c.partId)
-      const ui = uiApi()
-      ui.setSheet(c.inst ?? "")
-      // Focus first: a change of view drops the selection, so the part is selected again after it.
-      ui.focus("schematic", c.sch.x, c.sch.y, part ? schematicBounds(c, part) : undefined)
-      ui.select([`c:${c.id}`])
-    }
+    const showInSchematic = () => c && revealComponent(c)
     // A right click on a pad: its net, as a right click on a track offers it.
     const padNet = target.netId ?? null
     const padNetName = env.netName(padNet)
@@ -594,10 +585,10 @@ function SubRow({ entry, index, open, run, setSub }: { entry: Extract<MenuEntry,
 }
 
 /**
- * The status bar's "grid 0.25 mm, top layer", whose grid is a button: a click opens the snap grids to pick from, as the right-click menu's
- * Grid and the command palette offer them.
+ * The status bar's "Grid 0.25 mm", a button: a click opens the snap grids to pick from, as the right-click menu's Grid and the command palette
+ * offer them. With `classicLayer`, the classic layout's floating status: "grid 0.25 mm, top layer", the grid the button.
  */
-export function PcbGridStatus({ layer }: { layer: string }) {
+export function PcbGridStatus({ className = "", classicLayer }: { className?: string; classicLayer?: string }) {
   const grid = useUi((s) => s.settings.pcbGrid)
   const units = useUi((s) => s.settings.units)
   const [open, setOpen] = useState(false)
@@ -616,17 +607,23 @@ export function PcbGridStatus({ layer }: { layer: string }) {
         aria-expanded={open}
         title="Snap grid"
         onClick={() => setOpen(!open)}
-        className={`-mx-1 rounded-[5px] px-1 transition-colors hover:bg-chrome-2 hover:text-ink ${open ? "bg-chrome-2 text-ink" : ""}`}
+        className={`${classicLayer === undefined ? className : "-mx-1 rounded-[5px] px-1 transition-colors hover:bg-chrome-2 hover:text-ink"} ${open ? "bg-chrome-2 text-ink" : ""}`}
       >
-        grid {gridLabel(grid)}
+        {classicLayer === undefined ? (
+          <>
+            Grid <span className="mono">{gridLabel(grid)}</span>
+          </>
+        ) : (
+          `grid ${gridLabel(grid)}`
+        )}
       </button>
-      , {layer} layer
+      {classicLayer !== undefined && `, ${classicLayer} layer`}
       {open && (
         <div
           ref={menu}
           role="menu"
           aria-label="Snap grid"
-          className="absolute bottom-[calc(100%+10px)] right-0 w-[148px] origin-bottom-right animate-pop-in rounded-[10px] border border-line bg-surface p-1 font-sans shadow-menu"
+          className={`absolute right-0 w-[148px] ${classicLayer === undefined ? "bottom-[calc(100%+6px)] z-50" : "bottom-[calc(100%+10px)]"} origin-bottom-right animate-pop-in rounded-[10px] border border-line bg-surface p-1 font-sans shadow-menu`}
           onKeyDown={(e) => onMenuKeyDown(e, menu.current, () => setOpen(false))}
         >
           <div className="px-2.5 pb-1 pt-1 text-[11px] font-medium uppercase tracking-wide text-ink-3">Snap grid</div>

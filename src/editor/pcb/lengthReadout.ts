@@ -5,7 +5,7 @@ import type { Project } from "../../model/types"
 
 export { standingWords, targetWords } from "../../model/lengthTargets"
 
-// #433: the lengths the views show (the Nets page, the Inspector, the tune tool's and the route's hint line), made once for the analysis shown.
+// #433: the lengths the views show (the Nets tab, the Inspector, the tune tool's and the route's hint line), made once for the analysis shown.
 
 export interface BoardLengths {
   /** Every net with copper, by name. */

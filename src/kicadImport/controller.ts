@@ -5,7 +5,7 @@ import { trackImport } from "./analytics"
 import { startImport, type ImportJob, type StartOptions } from "./client"
 import type { DesignFormat } from "./formats"
 import type { BoardChoice } from "./pick"
-import type { InputEntry, Phase } from "./protocol"
+import type { ImportStep, InputEntry, ProgressEvent } from "./protocol"
 import { attachLcsc, hasLcscNumbers } from "./lcsc"
 import { saveImported, SaveRefused, type SaveKind } from "./save"
 import { reportName, stoppedSummary, type ImportSummary } from "./summary"
@@ -19,9 +19,10 @@ export type ImportState =
   | { step: "choose"; boards: BoardChoice[] }
   /**
    * `slow`: the save has taken a while (a connection that is down holds it), and the dialog may be closed. `format`: the tool the files are from,
-   * once known (the menu's choice until the files say otherwise; none yet for a drop).
+   * once known (the menu's choice until the files say otherwise; none yet for a drop). `bytes`: the size the bar sets its pace from (`progress.tsx`):
+   * the files building reads, once the worker has said, and on saving those and the files kept beside the project.
    */
-  | { step: "working"; phase: Phase | "matching" | "saving"; slow?: boolean; format?: DesignFormat }
+  | { step: "working"; phase: ImportStep; slow?: boolean; format?: DesignFormat; bytes?: number }
   | {
       step: "report"
       summary: ImportSummary
@@ -45,6 +46,8 @@ export class KicadImportController {
   private hint: DesignFormat | undefined
   /** The tool the files are from, as the import found it. */
   private format: DesignFormat | undefined
+  /** The size the bar sets its pace from: the files building reads, as the worker said, and on saving the files kept beside the project too. */
+  private bytes: number | undefined
   private job: ImportJob | null = null
   private choice: string | undefined
   /** Counts drops being read, so one that is cancelled or replaced is not started when it finishes. */
@@ -76,9 +79,9 @@ export class KicadImportController {
     for (const l of this.listeners) l()
   }
 
-  /** The working state at `phase`, with the tool when it is known. */
-  private working(phase: Extract<ImportState, { step: "working" }>["phase"], slow?: boolean): ImportState {
-    return { step: "working", phase, ...(slow ? { slow } : {}), ...(this.format ? { format: this.format } : {}) }
+  /** The working state at `phase`, with the tool and the size when they are known. */
+  private working(phase: ImportStep, slow?: boolean): ImportState {
+    return { step: "working", phase, ...(slow ? { slow } : {}), ...(this.format ? { format: this.format } : {}), ...(this.bytes ? { bytes: this.bytes } : {}) }
   }
 
   /** Start with files from a picker (`format`: the import menu's item it was opened from) or a drop. */
@@ -99,6 +102,7 @@ export class KicadImportController {
     const drop = ++this.drops
     this.hint = undefined
     this.format = undefined
+    this.bytes = undefined
     this.set(this.working("reading"))
     entries.then(
       (files) => {
@@ -165,11 +169,13 @@ export class KicadImportController {
   private async run(choice?: string) {
     this.choice = choice
     if (!choice) this.format = this.hint
+    this.bytes = undefined
     this.set(this.working("reading"))
-    const onProgress = (phase: Phase, format?: DesignFormat) => {
+    const onProgress = ({ phase, format, bytes }: ProgressEvent) => {
       if (this.job !== job) return
       if (format) this.format = format
-      if (this.state.step === "working" && this.state.phase === phase && this.state.format === this.format) return
+      if (bytes) this.bytes = bytes
+      if (this.state.step === "working" && this.state.phase === phase && this.state.format === this.format && this.state.bytes === this.bytes) return
       this.set(this.working(phase))
     }
     const job = startImport(this.files, { choice, format: this.hint, createWorker: this.deps.worker, onProgress })
@@ -199,6 +205,9 @@ export class KicadImportController {
       outcome = matched.outcome
     }
     const { summary } = outcome
+    // The save sends the files the project keeps (the user's own KiCad files, 3D models) beside it, so its pace counts them.
+    const kept = (outcome.files ?? []).reduce((n, f) => n + f.bytes.length, 0)
+    if (kept) this.bytes = (this.bytes ?? 0) + kept
     this.set(this.working("saving"))
     const name = outcome.project!.name
     const mine = (this.saving = ++this.saves)

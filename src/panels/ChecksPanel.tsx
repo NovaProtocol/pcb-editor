@@ -1,15 +1,17 @@
 import { ChevronRight, CircleAlert, CircleCheck, TriangleAlert } from "lucide-react"
-import { useMemo, useState } from "react"
+import { useEffect, useMemo, useState } from "react"
+import { create } from "zustand"
 import { describeVerify, verifyProjectParts, withPartChecks } from "../ai/partTools"
 import { lookupFailure, supplierParts } from "../ai/supplierParts"
 import { unconnectedPinSeverity } from "../model/checkRules"
+import type { SchematicConnectivity } from "../model/connectivity"
 import { ignoreCheck, restoreCheck, splitIgnored, type ErcFinding } from "../model/erc"
 import { needsCheck, partFindings } from "../model/partChecks"
-import type { DrcViolation } from "../model/pcb"
+import type { DrcViolation, PcbAnalysis } from "../model/pcb"
 import type { Project } from "../model/types"
-import { useConnectivity, useErc, usePcbAnalysis } from "../store/analysis"
+import { getConnectivity, getErc, getLiveAnalysis, peekPcbAnalysis, useConnectivity, useErc, useFillTick, usePcbAnalysis } from "../store/analysis"
 import { projectApi, useProjectStore } from "../store/projectStore"
-import { uiApi } from "../store/uiStore"
+import { uiApi, useUi } from "../store/uiStore"
 import { TrustActions } from "./PinoutTrust"
 
 export interface CheckItem {
@@ -49,80 +51,140 @@ export function useIgnoredChecks(): CheckItem[] {
   return useMemo(() => (erc ? splitIgnored(erc, ignoredKeys).ignored.map(ercItem) : []), [erc, ignoredKeys])
 }
 
+/**
+ * Every finding of the checks, errors first: the schematic's (unconnected pins, electrical checks, where project parts came from) and, with
+ * `pcb`, the board's. Without it (counted outside the PCB view, `useCheckCounts`) the board's are left out.
+ */
+export function checksOf(project: Project, conn: SchematicConnectivity, pcb: PcbAnalysis | null, erc: ErcFinding[]): CheckItem[] {
+  const refOf = new Map(project.components.map((c) => [c.id, c.ref]))
+  const items: CheckItem[] = []
+  const byMessage = new Map<string, CheckItem>()
+  const add = (item: Omit<CheckItem, "ats" | "count">) => {
+    const key = `${item.severity}:${item.where}:${item.message}`
+    const same = byMessage.get(key)
+    if (same) {
+      same.count++
+      if (item.at) same.ats.push(item.at)
+      return
+    }
+    const full = { ...item, ats: item.at ? [item.at] : [], count: 1 }
+    byMessage.set(key, full)
+    items.push(full)
+  }
+  // A pin left open is a warning here; on a project from KiCad it is what the project makes KiCad's `pin_not_connected`, and not listed when it ignores it.
+  const openPin = unconnectedPinSeverity(project)
+  for (const p of openPin ? conn.unconnectedPins : []) {
+    add({
+      id: `u${p.componentId}${p.pin}`,
+      severity: openPin!,
+      message: `${refOf.get(p.componentId)} pin ${p.pin} (${p.name}) isn't connected`,
+      where: "schematic",
+      at: p.pos,
+    })
+  }
+  // One row each: their messages name the part, so there is nothing to group.
+  for (const f of splitIgnored(erc, project.ignoredChecks).active) items.push(ercItem(f))
+  // A big board's checks are made in the background: say so while they are, so no finding below is taken for one of the board as it is now.
+  if (!pcb) {
+    // Not analysed here (counting outside the PCB view): the board's findings are left out, not taken for none.
+  } else if (pcb.opening) {
+    items.push({ id: "checks-opening", severity: "warning", message: "The board is being checked in the background: its connections and checks show here in a few seconds.", where: "pcb", at: null, ats: [], count: 1 })
+  } else if (pcb.checksPending) {
+    items.push({ id: "checks-pending", severity: "warning", message: "The board checks are running in the background. Those below are of the board before your last edit and will update.", where: "pcb", at: null, ats: [], count: 1 })
+  }
+  // The pours of an edit are being filled again: say so, so no finding below is taken for one of the new fill.
+  if (pcb?.zonesPending) {
+    items.push({ id: "pours-pending", severity: "warning", message: "Copper pours are being refilled. The board checks below are of the last fill and will update.", where: "pcb", at: null, ats: [], count: 1 })
+  }
+  // Pours with no fill yet join nothing, so the connections of their nets are left out until they are filled: say which.
+  if (pcb?.connectionsPending?.length) {
+    const names = pcb.connectionsPending.map((id) => conn.nets.find((n) => n.id === id)?.name ?? id)
+    const named = names.length > 3 ? `${names.slice(0, 3).join(", ")} and ${names.length - 3} more` : names.join(", ")
+    items.push({ id: "connections-pending", severity: "warning", message: `Copper pours are being filled. Unrouted connections on ${named} are counted once they are.`, where: "pcb", at: null, ats: [], count: 1 })
+  }
+  const unrouted = pcb?.violations.filter((v) => v.kind === "unrouted") ?? []
+  if (unrouted.length) {
+    items.push({
+      id: "unrouted",
+      severity: unrouted[0].severity,
+      message: `${unrouted.length} ${unrouted.length === 1 ? "connection is" : "connections are"} not routed yet`,
+      where: "pcb",
+      at: unrouted[0].at,
+      ats: unrouted.map((v) => v.at),
+      count: 1,
+    })
+  }
+  for (const v of pcb?.violations.filter((x: DrcViolation) => x.kind !== "unrouted") ?? []) {
+    add({ id: v.id, severity: v.severity, message: v.message, where: "pcb", at: v.at })
+  }
+  // Project parts: where their pinout and land came from, and whether a supplier contradicts
+  // them. First among their severity: one unverified part outweighs its unconnected pins.
+  const parts: CheckItem[] = partFindings(project).map((f) => {
+    const ats = project.components.filter((c) => f.componentIds.includes(c.id)).map((c) => ({ x: c.sch.x, y: c.sch.y }))
+    return { id: `part:${f.partId}:${f.message}`, severity: f.severity, message: f.message, where: "schematic", at: ats[0] ?? null, ats, count: 1, ...(f.trust && { trustPart: f.partId }) }
+  })
+  return [...parts, ...items].sort((a, b) => (a.severity === b.severity ? 0 : a.severity === "error" ? -1 : 1))
+}
+
 export function useChecks(): CheckItem[] {
   const project = useProjectStore((s) => s.project)
   const conn = useConnectivity()
   const pcb = usePcbAnalysis()
   const erc = useErc()
-  return useMemo(() => {
-    if (!project || !conn || !pcb || !erc) return []
-    const refOf = new Map(project.components.map((c) => [c.id, c.ref]))
-    const items: CheckItem[] = []
-    const byMessage = new Map<string, CheckItem>()
-    const add = (item: Omit<CheckItem, "ats" | "count">) => {
-      const key = `${item.severity}:${item.where}:${item.message}`
-      const same = byMessage.get(key)
-      if (same) {
-        same.count++
-        if (item.at) same.ats.push(item.at)
-        return
-      }
-      const full = { ...item, ats: item.at ? [item.at] : [], count: 1 }
-      byMessage.set(key, full)
-      items.push(full)
+  return useMemo(() => (project && conn && pcb && erc ? checksOf(project, conn, pcb, erc) : []), [project, conn, pcb, erc])
+}
+
+export interface CheckCounts {
+  errors: number
+  warnings: number
+  /** Connections left to route, or null where the board's analysis isn't known yet. */
+  unrouted: number | null
+  /** The board's findings are counted in (`false`: of the schematic alone, the board not analysed yet). */
+  board: boolean
+}
+
+/** How long after the last edit the counts outside the checks list are made again: typing a value doesn't count problems at every key. */
+const COUNT_SETTLE_MS = 300
+
+const useCounts = create<{ counts: CheckCounts | null }>(() => ({ counts: null }))
+const setCounts = (counts: CheckCounts | null) => useCounts.setState({ counts })
+
+/**
+ * The problems the checks find, counted for what shows them while the list is closed or elsewhere: the checks drawer's header, the status bar
+ * and the Project panel. Made by `CheckCounter`, once for all of them.
+ */
+export const useCheckCounts = (): CheckCounts | null => useCounts((s) => s.counts)
+
+/**
+ * Counts the checks' findings for `useCheckCounts`: the same findings the list shows, a moment after the last edit settles, on the page's idle
+ * time. Outside the PCB view the board isn't analysed for them (that held the page 0.2 to 0.6 s an edit on a board of a hundred parts): its
+ * findings are of the last analysis the views made, and none until the PCB has been opened. Mounted once, by the editor.
+ */
+export function CheckCounter() {
+  const project = useProjectStore((s) => s.project)
+  const view = useUi((s) => s.view)
+  const tick = useFillTick((s) => s.tick)
+  useEffect(() => {
+    if (!project) return setCounts(null)
+    let idle = 0
+    const run = () => {
+      const pcb = view === "pcb" ? getLiveAnalysis(project) : peekPcbAnalysis(project)
+      const checks = checksOf(project, getConnectivity(project), pcb, getErc(project))
+      // A big board's analysis while it opens has no connections or checks yet: nothing is known of them, rather than none left.
+      const known = pcb && !pcb.opening ? pcb : null
+      const unrouted = known ? known.violations.filter((v) => v.kind === "unrouted").length : null
+      setCounts({ ...checkTotals(checks), unrouted, board: !!known })
     }
-    // A pin left open is a warning here; on a project from KiCad it is what the project makes KiCad's `pin_not_connected`, and not listed when it ignores it.
-    const openPin = unconnectedPinSeverity(project)
-    for (const p of openPin ? conn.unconnectedPins : []) {
-      add({
-        id: `u${p.componentId}${p.pin}`,
-        severity: openPin!,
-        message: `${refOf.get(p.componentId)} pin ${p.pin} (${p.name}) isn't connected`,
-        where: "schematic",
-        at: p.pos,
-      })
+    const timer = window.setTimeout(() => {
+      if (typeof window.requestIdleCallback === "function") idle = window.requestIdleCallback(run, { timeout: 1000 })
+      else run()
+    }, COUNT_SETTLE_MS)
+    return () => {
+      window.clearTimeout(timer)
+      if (idle && typeof window.cancelIdleCallback === "function") window.cancelIdleCallback(idle)
     }
-    // One row each: their messages name the part, so there is nothing to group.
-    for (const f of splitIgnored(erc, project.ignoredChecks).active) items.push(ercItem(f))
-    // A big board's checks are made in the background: say so while they are, so no finding below is taken for one of the board as it is now.
-    if (pcb.opening) {
-      items.push({ id: "checks-opening", severity: "warning", message: "The board is being checked in the background: its connections and checks show here in a few seconds.", where: "pcb", at: null, ats: [], count: 1 })
-    } else if (pcb.checksPending) {
-      items.push({ id: "checks-pending", severity: "warning", message: "The board checks are running in the background. Those below are of the board before your last edit and will update.", where: "pcb", at: null, ats: [], count: 1 })
-    }
-    // The pours of an edit are being filled again: say so, so no finding below is taken for one of the new fill.
-    if (pcb.zonesPending) {
-      items.push({ id: "pours-pending", severity: "warning", message: "Copper pours are being refilled. The board checks below are of the last fill and will update.", where: "pcb", at: null, ats: [], count: 1 })
-    }
-    // Pours with no fill yet join nothing, so the connections of their nets are left out until they are filled: say which.
-    if (pcb.connectionsPending?.length) {
-      const names = pcb.connectionsPending.map((id) => conn.nets.find((n) => n.id === id)?.name ?? id)
-      const named = names.length > 3 ? `${names.slice(0, 3).join(", ")} and ${names.length - 3} more` : names.join(", ")
-      items.push({ id: "connections-pending", severity: "warning", message: `Copper pours are being filled. Unrouted connections on ${named} are counted once they are.`, where: "pcb", at: null, ats: [], count: 1 })
-    }
-    const unrouted = pcb.violations.filter((v) => v.kind === "unrouted")
-    if (unrouted.length) {
-      items.push({
-        id: "unrouted",
-        severity: unrouted[0].severity,
-        message: `${unrouted.length} ${unrouted.length === 1 ? "connection is" : "connections are"} not routed yet`,
-        where: "pcb",
-        at: unrouted[0].at,
-        ats: unrouted.map((v) => v.at),
-        count: 1,
-      })
-    }
-    for (const v of pcb.violations.filter((x: DrcViolation) => x.kind !== "unrouted")) {
-      add({ id: v.id, severity: v.severity, message: v.message, where: "pcb", at: v.at })
-    }
-    // Project parts: where their pinout and land came from, and whether a supplier contradicts
-    // them. First among their severity: one unverified part outweighs its unconnected pins.
-    const parts: CheckItem[] = partFindings(project).map((f) => {
-      const ats = project.components.filter((c) => f.componentIds.includes(c.id)).map((c) => ({ x: c.sch.x, y: c.sch.y }))
-      return { id: `part:${f.partId}:${f.message}`, severity: f.severity, message: f.message, where: "schematic", at: ats[0] ?? null, ats, count: 1, ...(f.trust && { trustPart: f.partId }) }
-    })
-    return [...parts, ...items].sort((a, b) => (a.severity === b.severity ? 0 : a.severity === "error" ? -1 : 1))
-  }, [project, conn, pcb, erc])
+  }, [project, view, tick])
+  return null
 }
 
 /** Parts made from memory and never checked: what the "Check against supplier data" button checks. */
@@ -174,7 +236,11 @@ export const checkTotals = (checks: CheckItem[]) => {
   return { errors, warnings: checks.reduce((n, c) => n + c.count, 0) - errors }
 }
 
-export function ChecksPanel() {
+/**
+ * The checks' findings, each a row that goes to where it is. `dense` is the drawer under the canvas (`ChecksDrawer`): a table of one line a
+ * finding (severity, where, what, how many places), as a workstation's messages list.
+ */
+export function ChecksPanel({ dense = false }: { dense?: boolean }) {
   const checks = useChecks()
   const ignored = useIgnoredChecks()
   const viewer = useProjectStore((s) => s.role === "viewer")
@@ -226,6 +292,19 @@ export function ChecksPanel() {
       )}
     </section>
   )
+  if (!checks.length && dense) {
+    return (
+      <div>
+        <p className="flex items-center gap-2 px-3 py-2.5 text-[12.5px] text-ink-2">
+          <CircleCheck size={14} className="shrink-0 text-ok" />
+          <span>
+            <span className="font-[600] text-ink">No problems found.</span> Every pin is connected, every net is routed and the board meets its design rules.
+          </span>
+        </p>
+        {ignoredList}
+      </div>
+    )
+  }
   if (!checks.length) {
     return (
       <div>
@@ -234,6 +313,82 @@ export function ChecksPanel() {
           <p className="mt-3 font-[600] text-ink">No problems found</p>
           <p className="mt-1 text-[12.5px] text-ink-2">Every pin is connected, every net is routed and the board meets its design rules.</p>
         </div>
+        {ignoredList}
+      </div>
+    )
+  }
+  if (dense) {
+    return (
+      <div>
+        <VerifyParts />
+        <table className="w-full table-fixed border-collapse text-left text-[12.5px]">
+          <thead className="sticky top-0 z-[1] bg-surface text-[11.5px] text-ink-3">
+            <tr className="h-7 border-b border-line">
+              <th scope="col" className="w-8 font-normal">
+                <span className="sr-only">Severity</span>
+              </th>
+              <th scope="col" className="w-[92px] font-normal">Where</th>
+              <th scope="col" className="font-normal">
+                {errors ? `${errors} ${errors === 1 ? "error blocks" : "errors block"} fabrication` : "No errors"} · select a row to go to it
+              </th>
+              <th scope="col" className="w-[72px] pr-3 text-right font-normal">Places</th>
+              <th scope="col" className="w-[84px] font-normal">
+                <span className="sr-only">Actions</span>
+              </th>
+            </tr>
+          </thead>
+          <tbody>
+            {checks.map((c) => (
+              // The whole row takes a click; its message is the button, for the keyboard and a screen reader.
+              <tr
+                key={c.id}
+                onClick={() => c.ats.length && jump(c)}
+                className={`border-b border-chrome-2 align-top focus-within:bg-select-soft ${c.ats.length ? "cursor-pointer hover:bg-chrome" : ""}`}
+              >
+                <td className="py-1.5 pl-3">
+                  {c.severity === "error" ? <CircleAlert size={14} className="mt-px text-danger" aria-label="Error" /> : <TriangleAlert size={14} className="mt-px text-warn" aria-label="Warning" />}
+                </td>
+                <td className="py-1.5 text-ink-2">{c.where === "pcb" ? "PCB" : "Schematic"}</td>
+                <td className="py-1.5 pr-3 text-ink">
+                  <button
+                    type="button"
+                    disabled={!c.ats.length}
+                    onClick={(e) => {
+                      e.stopPropagation()
+                      jump(c)
+                    }}
+                    className="w-full text-left outline-none disabled:cursor-default"
+                  >
+                    {c.message}
+                    {c.count > 1 && <span className="sr-only"> · {c.count} places, select to step through them</span>}
+                  </button>
+                  {/* A part's pinout nobody checked: the part editor's pins, or the user's word for it (issue #230). */}
+                  {c.trustPart && !viewer && partsById.get(c.trustPart) && (
+                    <div className="pt-1" onClick={(e) => e.stopPropagation()}>
+                      <TrustActions spec={partsById.get(c.trustPart)!} quiet onFix={() => uiApi().openPartEditor(c.trustPart!, { tab: "pins" })} />
+                    </div>
+                  )}
+                </td>
+                <td className="mono py-1.5 pr-3 text-right text-ink-2">{c.count > 1 ? c.count : ""}</td>
+                <td className="py-1 pr-2 text-right">
+                  {c.ignoreKey && (
+                    <button
+                      type="button"
+                      title="Stop warning about this. It stays under Ignored, where you can restore it."
+                      className="rounded px-1.5 py-0.5 text-[11.5px] text-ink-3 hover:bg-chrome-2 hover:text-ink"
+                      onClick={(e) => {
+                        e.stopPropagation()
+                        projectApi().commit((p) => ignoreCheck(p, c.ignoreKey!))
+                      }}
+                    >
+                      Ignore
+                    </button>
+                  )}
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
         {ignoredList}
       </div>
     )

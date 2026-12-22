@@ -380,6 +380,15 @@ export function getLiveAnalysis(p: Project): PcbAnalysis {
   return shown(p, value)
 }
 
+/**
+ * The board's analysis as far as it is known without making one: this project's, or the last one shown of it (before its latest edits), or
+ * null. For what counts problems outside the PCB view (the status bar, the checks drawer's header), where analysing the board after every
+ * schematic edit would hold the page for nothing on screen.
+ */
+export function peekPcbAnalysis(p: Project): PcbAnalysis | null {
+  return pcbCache.get(p) ?? liveCache.get(p)?.value ?? (lastShown?.project.id === p.id ? lastShown.value : null)
+}
+
 /** The parts, tracks and vias past which a board's checks (`getLiveAnalysis`) and its 3D board (`BoardScene`) are made off the page's thread. */
 const BACKGROUND_CHECKS_SIZE = 3000
 export const bigBoard = (p: Project) => p.components.length + p.traces.length + p.vias.length > BACKGROUND_CHECKS_SIZE

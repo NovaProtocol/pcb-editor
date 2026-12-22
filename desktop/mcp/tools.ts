@@ -37,7 +37,7 @@ const LEFT_OUT = new Set([
 ])
 
 /** Sakura's tools that only read the project. */
-export const READ_ONLY_TOOLS = new Set(["get_design", "get_wiring", "search_parts", "run_checks", "look"])
+export const READ_ONLY_TOOLS = new Set(["get_design", "get_wiring", "search_parts", "run_checks", "simulate", "look"])
 
 /** Lookups in the built-in library, which need no project. */
 export const PROJECTLESS_TOOLS = new Set(["search_parts"])

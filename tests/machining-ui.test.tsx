@@ -8,7 +8,7 @@ import { addComponent, addTrace, addVia, createProject } from "../src/model/ops"
 import { registerProjectFootprints } from "../src/model/footprints"
 import type { FootprintDef, Project } from "../src/model/types"
 import { PartPadsSection } from "../src/panels/PadPanels"
-import { ProjectInspector } from "../src/panels/ProjectInspector"
+import { SettingsPage } from "../src/panels/ProjectInspector"
 import { ViaMachiningSection } from "../src/panels/MachiningPanels"
 import { projectApi } from "../src/store/projectStore"
 import { uiApi } from "../src/store/uiStore"
@@ -158,15 +158,14 @@ describe("the pad panel", () => {
 describe("the board's rule", () => {
   it("switches the board's protection on and off, and a via that says nothing follows it", () => {
     viaProject()
-    // The board's rule is in the design rules' mask group, on the Rules page.
-    uiApi().setProjectPage("rules")
-    mount(<ProjectInspector project={projectApi().project!} />)
+    // The board's rule is in the design rules' mask group, on the Rules tab.
+    mount(<SettingsPage page="rules" project={projectApi().project!} />)
     click(el('button[aria-label="Rule: filling"]'))
     expect(projectApi().project!.rules.viaProtect).toMatchObject({ fill: true })
     showFirst()
     expect(shownIn("Via filling")).toMatch(/Board's default \(on\)/)
     expect(document.body.textContent).toMatch(/Result: filled/)
-    mount(<ProjectInspector project={projectApi().project!} />)
+    mount(<SettingsPage page="rules" project={projectApi().project!} />)
     click(el('button[aria-label="Rule: filling"]'))
     expect(projectApi().project!.rules.viaProtect?.fill).toBeFalsy()
   })

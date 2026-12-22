@@ -181,7 +181,9 @@ export async function runImport(req: StartRequest, post: (e: WorkerEvent) => voi
     }
     const hasProject = !!(projectFile || schematics.length || rules)
     const projectImporter = (hasProject || !files.board) && load ? await load() : null
-    post({ type: "progress", id, phase: "building" })
+    // The bar's pace (`progress.tsx`): the size of what building reads, the board, and a project's file, schematics, rules and libraries when a project is read.
+    const buildBytes = context.boardBytes + sizeOf(projectImporter ? [projectFile, ...schematics, rules, ...files.libraries] : [])
+    post({ type: "progress", id, phase: "building", ...(buildBytes ? { bytes: buildBytes } : {}) })
     // The 3D model files the board's footprints name among the files given (a project's `3d models/` folder): the 3D view draws them, from the file store.
     const { boardModels } = await import("../export/keep/pack")
     const models = files.board && bytes ? await boardModels(expanded.files, files.board.path, bytes) : null
@@ -387,6 +389,9 @@ function fromForeign(project: Project): Project {
   return { ...rest, properties: properties.length ? properties : undefined }
 }
 
+/** The size of `files` in bytes, for the bar's pace; a file whose source does not say (a zip entry without a size field) counts as none. */
+const sizeOf = (files: (InputFile | null)[]) => files.reduce((n, f) => n + (f?.size ?? 0), 0)
+
 /**
  * An import of Altium's or EAGLE's files: pick the design among the files, convert it to KiCad files, and read those with the KiCad importer, as
  * a KiCad project of the same parts would be read. A schematic that will not come in leaves the board, which comes in alone with a schematic
@@ -408,7 +413,9 @@ async function runForeign(req: StartRequest, expanded: ExpandResult, detected: A
   const input = await readInput(picked.files)
   context.boardBytes = input.board?.bytes.length ?? 0
 
-  post({ type: "progress", id, phase: "building", format })
+  // The bar's pace (`progress.tsx`), as for KiCad's files: the board as read, and the size of the files beside it.
+  const buildBytes = context.boardBytes + sizeOf([picked.files.project, ...picked.files.schematics])
+  post({ type: "progress", id, phase: "building", format, ...(buildBytes ? { bytes: buildBytes } : {}) })
   const convert = await (options.loadConverter ?? loadConverter)(format)
   let design: ConvertedDesign
   try {

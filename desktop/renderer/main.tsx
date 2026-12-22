@@ -5,6 +5,7 @@ import { leaveFor } from "../../src/App"
 import { EditorSkeleton } from "../../src/pages/EditorSkeleton"
 import { useAccount } from "../../src/store/accountStore"
 import { browserModelFiles } from "../../src/store/modelFiles"
+import { useWorkstation } from "../../src/store/uiStore"
 import type { UpdateStatus } from "../main/updater"
 import type { AccountState } from "../shared/api"
 import { desktopAgents } from "./agents"
@@ -239,6 +240,8 @@ function DesktopApp({ initial }: { initial: AccountState }) {
   const account = useMemo(() => editorAccount(state), [state])
   const places = useMemo(() => placesFor(state), [state])
   const updates = useUpdates()
+  // The skeleton shown while the account connects is the layout the project opens in, as the editor's own is.
+  const workstation = useWorkstation()
 
   const [cloud, setCloud] = useState<Cloud>({ state: "connecting" })
   const [attempt, setAttempt] = useState(0)
@@ -258,7 +261,7 @@ function DesktopApp({ initial }: { initial: AccountState }) {
 
   if (place === "cloud") {
     if (!state.user) return <CloudSignIn state={state} />
-    if (cloud.state === "connecting") return <EditorSkeleton />
+    if (cloud.state === "connecting") return <EditorSkeleton workstation={workstation} />
     if (cloud.state === "failed") return <CloudUnreachable message={cloud.message} retry={() => setAttempt((n) => n + 1)} />
   }
   const inAccount = place === "cloud" && cloud.state === "ready" ? cloud.value : null

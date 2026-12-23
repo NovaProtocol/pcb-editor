@@ -10,7 +10,8 @@ import { useProjectStore } from "../store/projectStore"
 import { Button } from "../ui/controls"
 import { JlcpcbFiles } from "./JlcpcbFiles"
 
-// The fabs to order the board from, under the fabrication files in the Export dialog, in this order: PCBWay, JLCPCB, OSH Park.
+// The fabs to order the board from, under the fabrication files in the Export dialog, in this order: PCBWay, JLCPCB, OSH Park. The Fabrication
+// panel (`FabricationPanel.tsx`) shows the same in its own rows, on the hooks here (`usePcbwayQuote`, `useSendBoard`).
 // PCBWay's row has its price (since December 4, 2026; none from November 27): PCBWay's quote, asked by the host
 // (`FabQuoteSource.quote`), at a quantity picked in the row. The other fabs show none: each prices the board on its own site.
 // "Order on PCBWay" sends the Gerbers, drill files, BOM and pick-and-place file through the host to a cart on PCBWay's site;
@@ -19,9 +20,12 @@ import { JlcpcbFiles } from "./JlcpcbFiles"
 // own account.
 
 /** Quantities PCBWay's quote lists, from its smallest, the one its own order page starts on. */
-const QUANTITIES = [5, 10, 15, 20, 25, 30, 50, 100, 200, 500, 1000]
+export const QUANTITIES = [5, 10, 15, 20, 25, 30, 50, 100, 200, 500, 1000]
 
-const usd = new Intl.NumberFormat("en-US", { style: "currency", currency: "USD" })
+export const usd = new Intl.NumberFormat("en-US", { style: "currency", currency: "USD" })
+
+const PCBWAY_HINT = "Sends the fabrication files, the BOM and the pick-and-place file to PCBWay, whose page fills in the size and layers; you set the rest there and order, with assembly if you want it."
+export const OSH_PARK_HINT = "Uploads the Gerbers and drill files to OSH Park, where you check the board and order."
 
 export function FabOrders({ placed, disabled }: { placed: () => Project; disabled: boolean }) {
   const project = useProjectStore((s) => s.project)
@@ -44,7 +48,7 @@ export function FabOrders({ placed, disabled }: { placed: () => Project; disable
             <OrderButton
               fab="PCBWay"
               what="files"
-              hint="Sends the fabrication files, the BOM and the pick-and-place file to PCBWay, whose page fills in the size and layers; you set the rest there and order, with assembly if you want it."
+              hint={PCBWAY_HINT}
               send={async () => toPcbway(await pcbwayUpload(placed()))}
               disabled={disabled}
             />
@@ -68,7 +72,7 @@ export function FabOrders({ placed, disabled }: { placed: () => Project; disable
                 <OrderButton
                   fab="OSH Park"
                   what="Gerbers"
-                  hint="Uploads the Gerbers and drill files to OSH Park, where you check the board and order."
+                  hint={OSH_PARK_HINT}
                   send={() => sendToOshPark(placed())}
                   disabled={disabled}
                 />
@@ -87,12 +91,8 @@ function FabName({ children }: { children: string }) {
 
 type Asked = { state: "loading" } | { state: "done"; quote: FabQuote | null; message: string | null } | { state: "failed"; message: string }
 
-/**
- * PCBWay's name and its price for the bare boards: its cheapest build that isn't express, the shipping to where the user
- * connects from, and what the board was priced as. A host that has no key for it answers no PCBWay result, and the row then
- * shows no price.
- */
-function PcbwayPrice({ source, board, disabled }: { source: FabQuoteSource; board: FabQuoteBoard; disabled: boolean }) {
+/** PCBWay's price for the bare boards at a quantity the user picks, asked again when a figure of the board that moves it changes. */
+export function usePcbwayQuote(source: FabQuoteSource, board: FabQuoteBoard) {
   const [quantity, setQuantity] = useState(QUANTITIES[0])
   const [asked, setAsked] = useState<Asked>({ state: "loading" })
   // The board's figures as a key: an edit elsewhere on the board that changes none of them asks nothing again.
@@ -119,7 +119,19 @@ function PcbwayPrice({ source, board, disabled }: { source: FabQuoteSource; boar
     }
   }, [source, key, quantity])
 
-  const q = asked.state === "done" ? asked.quote : null
+  return { quantity, setQuantity, asked, quote: asked.state === "done" ? asked.quote : null }
+}
+
+/** "3-5 days", or as PCBWay words it. */
+export const shippingDays = (days: string) => (/\d$/.test(days) ? `${days} days` : days)
+
+/**
+ * PCBWay's name and its price for the bare boards: its cheapest build that isn't express, the shipping to where the user
+ * connects from, and what the board was priced as. A host that has no key for it answers no PCBWay result, and the row then
+ * shows no price.
+ */
+function PcbwayPrice({ source, board, disabled }: { source: FabQuoteSource; board: FabQuoteBoard; disabled: boolean }) {
+  const { quantity, setQuantity, asked, quote: q } = usePcbwayQuote(source, board)
   const shipping = q?.shipping
   return (
     <>
@@ -153,7 +165,7 @@ function PcbwayPrice({ source, board, disabled }: { source: FabQuoteSource; boar
           <div className="mt-0.5 text-[12px] leading-[1.45] text-ink-2">
             {[
               q.buildDays !== null && `Made in ${q.buildDays} ${q.buildDays === 1 ? "day" : "days"}`,
-              shipping && `${shipping.method} to ${shipping.country} ${usd.format(shipping.cost)}${shipping.days ? `, ${/\d$/.test(shipping.days) ? `${shipping.days} days` : shipping.days}` : ""}`,
+              shipping && `${shipping.method} to ${shipping.country} ${usd.format(shipping.cost)}${shipping.days ? `, ${shippingDays(shipping.days)}` : ""}`,
               "PCBWay's live price",
             ]
               .filter(Boolean)
@@ -176,10 +188,10 @@ function PcbwayPrice({ source, board, disabled }: { source: FabQuoteSource; boar
   )
 }
 
-type Sending = { state: "idle" } | { state: "sending" } | { state: "sent"; url: string; opened: boolean } | { state: "failed"; message: string }
+export type Sending = { state: "idle" } | { state: "sending" } | { state: "sent"; url: string; opened: boolean } | { state: "failed"; message: string }
 
-/** Order on a fab: sends the board, then opens the fab's page with it, in a tab opened on the click so no popup blocker takes it. */
-function OrderButton({ fab, what, hint, send, disabled }: { fab: string; what: string; hint: string; send: () => Promise<string>; disabled: boolean }) {
+/** Send the board to a fab, then open the fab's page with it, in a tab opened on the click so no popup blocker takes it. */
+export function useSendBoard(fab: string, send: () => Promise<string>) {
   const [sending, setSending] = useState<Sending>({ state: "idle" })
 
   async function order() {
@@ -203,6 +215,13 @@ function OrderButton({ fab, what, hint, send, disabled }: { fab: string; what: s
     }
   }
 
+  return { sending, order }
+}
+
+/** Order on a fab: a button and, beside it, what it does or how the sending went. */
+function OrderButton({ fab, what, hint, send, disabled }: { fab: string; what: string; hint: string; send: () => Promise<string>; disabled: boolean }) {
+  const { sending, order } = useSendBoard(fab, send)
+
   return (
     <div className="mt-2 flex flex-wrap items-center gap-2">
       <Button onClick={() => void order()} disabled={disabled || sending.state === "sending"} aria-label={`Order on ${fab}`}>
@@ -210,17 +229,21 @@ function OrderButton({ fab, what, hint, send, disabled }: { fab: string; what: s
         {sending.state === "sending" ? `Sending the ${what}…` : `Order on ${fab}`}
       </Button>
       <span className="text-[11.5px] leading-[1.45] text-ink-3" role={sending.state === "failed" ? "alert" : "status"}>
-        {sending.state === "idle" && hint}
-        {sending.state === "sent" &&
-          (sending.opened ? (
-            `Opened on ${fab} in a new tab.`
-          ) : (
-            <a className="underline hover:text-ink" href={sending.url} target="_blank" rel="noreferrer">
-              Open your board on {fab}
-            </a>
-          ))}
-        {sending.state === "failed" && <span className="text-danger">{sending.message}</span>}
+        <SendingWords fab={fab} hint={hint} sending={sending} />
       </span>
     </div>
+  )
+}
+
+/** What ordering on a fab does, then how the sending went. */
+export function SendingWords({ fab, hint, sending }: { fab: string; hint: string; sending: Sending }) {
+  if (sending.state === "failed") return <span className="text-danger">{sending.message}</span>
+  if (sending.state !== "sent") return sending.state === "idle" ? hint : null
+  return sending.opened ? (
+    `Opened on ${fab} in a new tab.`
+  ) : (
+    <a className="underline hover:text-ink" href={sending.url} target="_blank" rel="noreferrer">
+      Open your board on {fab}
+    </a>
   )
 }

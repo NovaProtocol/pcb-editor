@@ -1,33 +1,24 @@
 import { AlertTriangle, Box, Braces, CheckCircle2, CircuitBoard, ClipboardList, Download, FileJson, FileSpreadsheet, FileText, Loader2, Package, X } from "lucide-react"
 import { useEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from "react"
 import { isTyping } from "../ui/keys"
-import { buildFabricationZip, downloadBlob, downloadProjectFile, downloadText, fabricationAssembly, projectFileName } from "../export/bundle"
-import { circuitJsonFile } from "../export/circuitJson"
-import { outlineWarning } from "../export/outlineGuard"
-import { bomCsv } from "../export/bom"
-import type { PdfFace } from "../export/pdfFaces"
-import { pnpCsv } from "../export/pnp"
 import { pagesPastEdge } from "../export/schematicPages"
-import { placedParts } from "../export/placedModels"
-import type { ModelProgress } from "../export/placedModels"
+import { placedParts, type ModelProgress } from "../export/placedModels"
 import { componentModel } from "../model/models3d"
-import { naturalCompare } from "../lib/natural"
-import { ensureTextFont } from "../model/textFont"
-import { onBoard } from "../model/partFlags"
-import { autoPlacePcb } from "../model/ops"
-import { resolvedComponents } from "../model/ruleAreas"
 import { sheetUses } from "../model/sheets"
-import type { Project } from "../model/types"
-import { getLiveAnalysis, getPcbAnalysis, useFillTick } from "../store/analysis"
+import { ensureTextFont } from "../model/textFont"
+import { useFillTick } from "../store/analysis"
 import { projectApi, useProjectStore } from "../store/projectStore"
 import type { ExportFormat, ExportModelSettings } from "../store/settings"
 import { useUi } from "../store/uiStore"
 import { Button } from "../ui/controls"
+import { exportFormat, listRefs, placedProject, plural } from "./exportFiles"
 import { FabOrders } from "./FabOrders"
+import { boardReadiness, unplacedParts } from "./fabReadiness"
 
 // The Export dialog: every file the editor makes, in one place, each with what is in it, what it needs from the board, and the
 // options it has (the KiCad and Altium projects' 3D models). It was a menu of eight rows until the exports began to have options.
-// What each export writes is `src/export`; this only asks for it, and remembers the format and the options for the browser.
+// What each export writes is `src/export`, and `exportFiles.ts` makes and downloads it; this only asks for it, and remembers the format and the
+// options for the browser. In the workstation layout each file of the Fabrication panel (`FabricationPanel.tsx`) opens it on that file.
 
 type Group = "Manufacturing" | "Documents" | "Other tools" | "Mechanical" | "Project"
 
@@ -35,6 +26,8 @@ export interface FormatInfo {
   id: ExportFormat
   group: Group
   title: string
+  /** Its name where there is little room (the Fabrication panel's rows). */
+  brief: string
   icon: ReactNode
   /** One line under the title, in the list. */
   short: string
@@ -52,6 +45,7 @@ export const FORMATS: FormatInfo[] = [
     id: "fabrication",
     group: "Manufacturing",
     title: "Fabrication files",
+    brief: "Fabrication files",
     icon: <Package size={16} />,
     short: "Gerbers, drill, BOM and pick-and-place",
     detail: "Everything a board house needs to make and assemble the board, in one .zip to upload as it is.",
@@ -68,6 +62,7 @@ export const FORMATS: FormatInfo[] = [
     id: "bom",
     group: "Manufacturing",
     title: "Bill of materials",
+    brief: "BOM",
     icon: <FileSpreadsheet size={16} />,
     short: "CSV, one line per distinct part",
     detail: "The parts to buy: one line per distinct part, with its designators, quantity, value, footprint and part numbers.",
@@ -78,6 +73,7 @@ export const FORMATS: FormatInfo[] = [
     id: "pnp",
     group: "Manufacturing",
     title: "Pick and place",
+    brief: "Pick and place",
     icon: <FileSpreadsheet size={16} />,
     short: "CSV of part positions for assembly",
     detail: "Where each part sits for an assembly machine: designator, position, rotation and side.",
@@ -88,6 +84,7 @@ export const FORMATS: FormatInfo[] = [
     id: "assembly",
     group: "Manufacturing",
     title: "Assembly drawing",
+    brief: "Assembly",
     icon: <ClipboardList size={16} />,
     short: "PDF of each side's parts, pin 1 and polarity",
     detail: "A drawing to build the board from, by hand or at an assembly house: a page for each side that has parts, the bottom seen from below.",
@@ -102,6 +99,7 @@ export const FORMATS: FormatInfo[] = [
     id: "schematic-pdf",
     group: "Documents",
     title: "Schematic PDF",
+    brief: "Schematic",
     icon: <FileText size={16} />,
     short: "Every sheet as a page, with its border and title block",
     detail: "The whole schematic to review or print: every use of every sheet is a page at its own size, in the order of the sheet tree. Lines stay sharp at any zoom, and the text can be selected and searched for a reference or a net.",
@@ -112,6 +110,7 @@ export const FORMATS: FormatInfo[] = [
     id: "kicad",
     group: "Other tools",
     title: "KiCad project",
+    brief: "KiCad",
     icon: <CircuitBoard size={16} />,
     short: "Schematic, board and project for KiCad 9",
     detail: "The schematic, the board and the project as KiCad 9 files, to open in KiCad or keep working there.",
@@ -123,6 +122,7 @@ export const FORMATS: FormatInfo[] = [
     id: "altium",
     group: "Other tools",
     title: "Altium project",
+    brief: "Altium",
     icon: <CircuitBoard size={16} />,
     short: "Schematic, board and project for Altium Designer",
     detail: "The schematic, the board and the project as Altium Designer documents.",
@@ -134,6 +134,7 @@ export const FORMATS: FormatInfo[] = [
     id: "circuit-json",
     group: "Other tools",
     title: "Circuit JSON (tscircuit)",
+    brief: "Circuit JSON",
     icon: <Braces size={16} />,
     short: "Parts, nets, schematic and board for tscircuit tools",
     detail: "The parts, nets, schematic and board in tscircuit's Circuit JSON, which its tools read.",
@@ -144,6 +145,7 @@ export const FORMATS: FormatInfo[] = [
     id: "step",
     group: "Mechanical",
     title: "3D model (STEP)",
+    brief: "3D (STEP)",
     icon: <Box size={16} />,
     short: "The board and every part, for mechanical CAD",
     detail: "The board as an exact solid with its holes, and every part that has a 3D model where it sits, as one assembly for SolidWorks, Fusion, FreeCAD or Onshape.",
@@ -154,6 +156,7 @@ export const FORMATS: FormatInfo[] = [
     id: "project",
     group: "Project",
     title: "Project file",
+    brief: "Project file",
     icon: <FileJson size={16} />,
     short: "Cherry Blossom .json you can import later",
     detail: "The whole project as a Cherry Blossom file: a backup, or a copy to import into another account.",
@@ -164,28 +167,6 @@ export const FORMATS: FormatInfo[] = [
 
 const GROUPS: Group[] = ["Manufacturing", "Documents", "Other tools", "Mechanical", "Project"]
 const formatOf = (id: ExportFormat) => FORMATS.find((f) => f.id === id) ?? FORMATS[0]
-
-/**
- * Exports need every part on the board; place stragglers first so nothing lands at the origin. A
- * viewer can't place them in the project, so their export places them in the copy it writes.
- */
-function placedProject(): Project {
-  const p = projectApi().project!
-  if (resolvedComponents(p).some((c) => !c.pcb.placed && onBoard(c))) {
-    if (projectApi().role === "viewer") return autoPlacePcb(p)
-    projectApi().commit((x) => autoPlacePcb(x))
-  }
-  return projectApi().project!
-}
-
-/** "J1, R3 and U2", or the first few and how many more. */
-function listRefs(refs: string[], most = 6): string {
-  const sorted = [...refs].sort(naturalCompare)
-  if (sorted.length <= most) return sorted.length > 1 ? `${sorted.slice(0, -1).join(", ")} and ${sorted[sorted.length - 1]}` : sorted.join("")
-  return `${sorted.slice(0, most).join(", ")} and ${sorted.length - most} more`
-}
-
-const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`
 
 /**
  * The Export dialog as the top bar's Export button opens it, and after a download a line saying what was exported, and nothing more: the
@@ -306,7 +287,7 @@ export function ExportDialog({ onClose, onDone }: { onClose: () => void; onDone:
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-start justify-center overflow-y-auto bg-black/40 p-4 pt-[10vh]"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4"
       onMouseDown={(e) => {
         if (e.target === e.currentTarget) close()
       }}
@@ -317,8 +298,11 @@ export function ExportDialog({ onClose, onDone }: { onClose: () => void; onDone:
         aria-modal="true"
         aria-labelledby="export-title"
         onKeyDown={(e) => e.key !== "Escape" && e.stopPropagation()}
-        className="flex w-full max-w-[760px] animate-pop-in flex-col overflow-hidden rounded-[var(--radius-panel)] border border-line bg-surface shadow-dialog">
-        <div className="flex items-center justify-between border-b border-line px-5 py-3.5">
+        // One height whatever the format, never past the screen: the formats and the one chosen scroll, each on its own, and the title and the
+        // buttons stay. Narrow, where the one is under the other, they scroll together.
+        className="flex h-[min(764px,100%)] w-full max-w-[760px] animate-pop-in flex-col overflow-hidden rounded-[var(--radius-panel)] border border-line bg-surface shadow-dialog"
+      >
+        <div className="flex shrink-0 items-center justify-between border-b border-line px-5 py-3.5">
           <h2 id="export-title" className="text-[15px] font-[600] text-ink">
             Export
           </h2>
@@ -326,8 +310,8 @@ export function ExportDialog({ onClose, onDone }: { onClose: () => void; onDone:
             <X size={15} />
           </button>
         </div>
-        <div className="flex min-h-[400px] flex-col sm:flex-row">
-          <div ref={list} role="listbox" aria-label="Formats" onKeyDown={onListKey} className="shrink-0 border-b border-line bg-chrome p-2 sm:w-[256px] sm:border-b-0 sm:border-r">
+        <div className="scroll-thin min-h-0 flex-1 overflow-y-auto sm:flex sm:overflow-hidden">
+          <div ref={list} role="listbox" aria-label="Formats" onKeyDown={onListKey} className="scroll-thin shrink-0 border-b border-line bg-chrome p-2 sm:w-[256px] sm:overflow-y-auto sm:border-b-0 sm:border-r">
             {GROUPS.map((g) => (
               <div key={g} role="group" aria-label={g} className="mb-1.5 last:mb-0">
                 <div className="px-2.5 pb-1 pt-1.5 text-[11px] font-[600] uppercase tracking-[0.04em] text-ink-3">{g}</div>
@@ -356,13 +340,16 @@ export function ExportDialog({ onClose, onDone }: { onClose: () => void; onDone:
               </div>
             ))}
           </div>
-          <div className="flex min-w-0 flex-1 flex-col p-5">
+          {/* Keyed, so another format is read from its top. */}
+          <div key={format} data-testid="export-format" className="scroll-thin min-w-0 flex-1 p-5 sm:overflow-y-auto">
             <div className="flex items-center gap-2 text-[15px] font-[600] text-ink">
               <span className="text-ink-2">{info.icon}</span>
               {info.title}
               {info.beta && <Beta />}
             </div>
             <p className="mt-1.5 text-[13px] leading-[1.5] text-ink-2">{info.detail}</p>
+            {/* First, where it shows without scrolling. */}
+            <BoardStatus format={format} models={models} />
             <h3 className="mt-4 text-[11px] font-[600] uppercase tracking-[0.04em] text-ink-3">What's in it</h3>
             <ul className="mt-1.5 space-y-1 text-[12.5px] text-ink">
               {info.contents.map((c) => (
@@ -385,10 +372,9 @@ export function ExportDialog({ onClose, onDone }: { onClose: () => void; onDone:
               </fieldset>
             )}
             {format === "fabrication" && <FabOrders placed={placedProject} disabled={busy} />}
-            <BoardStatus format={format} models={models} />
           </div>
         </div>
-        <div className="flex items-center gap-3 border-t border-line px-5 py-3">
+        <div className="flex shrink-0 items-center gap-3 border-t border-line px-5 py-3">
           <div role={failure ? "alert" : undefined} aria-live="polite" className={`min-w-0 flex-1 truncate text-[12.5px] ${failure ? "text-danger" : "text-ink-2"}`} title={failure ?? undefined}>
             {failure ?? progress ?? (busy ? "Writing the files…" : "")}
           </div>
@@ -463,7 +449,7 @@ function BoardStatus({ format, models }: { format: ExportFormat; models: ExportM
   const lines = useMemo(() => {
     if (!project) return []
     const out: { tone: "warn" | "ok" | "wait"; text: string }[] = []
-    const unplaced = resolvedComponents(project).filter((c) => !c.pcb.placed && onBoard(c)).length
+    const unplaced = unplacedParts(project).length
     const board = format === "fabrication" || format === "bom" || format === "pnp" || format === "assembly" || format === "kicad" || format === "altium" || format === "step" || format === "circuit-json"
     if (format === "schematic-pdf") {
       const pages = sheetUses(project).length
@@ -473,18 +459,11 @@ function BoardStatus({ format, models }: { format: ExportFormat; models: ExportM
     }
     if (board && unplaced) out.push({ tone: "warn", text: `${plural(unplaced, "part isn't", "parts aren't")} on the board yet; ${unplaced === 1 ? "it is" : "they are"} placed when you export.` })
     if (format === "fabrication") {
-      const warning = outlineWarning(project)
+      const { warning, checks } = boardReadiness(project)
       if (warning) out.push({ tone: "warn", text: warning })
-      // The views' analysis, not `getPcbAnalysis`: that one fills every pour on the page's thread, and the dialog waited for it before it showed
-      // (110 s on an 8-layer board of 715 parts opened on its schematic, the page frozen meanwhile). Pours with no fill yet are filled in the
-      // worker, and a big board is checked there; until then the dialog says it is checking.
-      const analysis = getLiveAnalysis(project)
-      if (analysis.opening || analysis.checksPending || analysis.zonesPending || analysis.connectionsPending?.length) {
-        out.push({ tone: "wait", text: "Checking the board for DRC errors and unrouted connections…" })
-      } else {
-        // Unrouted connections are counted on their own (a project from KiCad makes them errors, as KiCad's unconnected_items is one).
-        const errors = analysis.violations.filter((v) => v.severity === "error" && v.kind !== "unrouted").length
-        const unrouted = analysis.ratsnest.length
+      if (!checks) out.push({ tone: "wait", text: "Checking the board for DRC errors and unrouted connections…" })
+      else {
+        const { errors, unrouted } = checks
         if (errors || unrouted) out.push({ tone: "warn", text: `${[errors && plural(errors, "DRC error"), unrouted && plural(unrouted, "unrouted connection")].filter(Boolean).join(" and ")}. Check before ordering.` })
         else if (!warning) out.push({ tone: "ok", text: "Checks pass: no DRC errors and nothing unrouted." })
       }
@@ -500,7 +479,7 @@ function BoardStatus({ format, models }: { format: ExportFormat; models: ExportM
   }, [project, format, models.kicad, models.altium, fillTick])
   if (!lines.length) return null
   return (
-    <div className="mt-auto space-y-1.5 pt-4">
+    <div className="mt-3 space-y-1.5">
       {lines.map((l) => (
         <div key={l.text} className={`flex gap-2 rounded-[7px] px-2.5 py-1.5 text-[12.5px] leading-[1.45] ${l.tone === "warn" ? "bg-warn/10 text-ink" : "bg-chrome text-ink-2"}`}>
           {l.tone === "warn" ? <AlertTriangle size={14} className="mt-[2px] shrink-0 text-warn" /> : l.tone === "wait" ? <Loader2 size={14} className="mt-[2px] shrink-0 animate-spin text-ink-3" /> : <CheckCircle2 size={14} className="mt-[2px] shrink-0 text-ok" />}
@@ -509,101 +488,4 @@ function BoardStatus({ format, models }: { format: ExportFormat; models: ExportM
       ))}
     </div>
   )
-}
-
-/** The PDF faces, fetched with the font module when a PDF is first made. */
-const pdfFace = async (face: PdfFace) => (await import("../export/pdfFonts")).fetchPdfFace(face)
-
-/** Make and download one export of the open project; resolves to the line said after it. */
-async function exportFormat(
-  format: ExportFormat,
-  models: ExportModelSettings,
-  o: { onProgress: (p: ModelProgress) => void; onStatus: (text: string | null) => void; signal: AbortSignal; assemblyBom: boolean },
-): Promise<string> {
-  if (format === "schematic-pdf") {
-    // The schematic as it is: nothing is placed on the board for it, so a viewer's export and an editor's change nothing.
-    const p = projectApi().project!
-    // The PDF writer, its SVG reader and the fonts are fetched when a PDF is first asked for.
-    const { schematicPdf } = await import("../export/schematicPdf")
-    const { bytes, pages, cut } = await schematicPdf(p, { face: pdfFace, signal: o.signal, onProgress: (done, total) => o.onStatus(done < total ? `Drawing page ${done + 1} of ${total}` : null) })
-    o.signal.throwIfAborted()
-    downloadBlob(new Blob([bytes as BlobPart], { type: "application/pdf" }), projectFileName(p, "schematic.pdf"))
-    const said = `Exported the schematic as a PDF of ${plural(pages, "page")}.`
-    return cut.length ? `${said} Cut off at the page's edge: ${cut.join(", ")}. Fit their pages in the Inspector.` : said
-  }
-  const p = placedProject()
-  const reader = async () => (await import("../editor/three/files/library")).browserModelReader
-  switch (format) {
-    case "fabrication": {
-      // The assembly drawing goes in with the files; a font that doesn't load leaves it out rather than the whole export.
-      let assembly: Awaited<ReturnType<typeof fabricationAssembly>> | null = null
-      let missed: string | null = null
-      try {
-        o.onStatus("Drawing the assembly drawing…")
-        assembly = await fabricationAssembly(p, pdfFace)
-      } catch (e) {
-        missed = e instanceof Error ? e.message : String(e)
-      } finally {
-        o.onStatus(null)
-      }
-      const blob = await buildFabricationZip(p, { assembly })
-      o.signal.throwIfAborted()
-      downloadBlob(blob, projectFileName(p, "zip"))
-      const warning = outlineWarning(p)
-      const analysis = getPcbAnalysis(p)
-      const errors = analysis.violations.filter((v) => v.severity === "error" && v.kind !== "unrouted").length
-      const unrouted = analysis.ratsnest.length
-      // A drawing left out is said whatever else is.
-      const without = missed ? ` The assembly drawing isn't in it: ${missed}.` : ""
-      if (warning) return `Exported, but: ${warning}${without}`
-      if (errors || unrouted) return `Exported with ${[errors && plural(errors, "DRC error"), unrouted && plural(unrouted, "unrouted connection")].filter(Boolean).join(" and ")}. Check before ordering.${without}`
-      if (missed) return `Exported Gerbers, drill file, BOM and pick-and-place, without the assembly drawing: ${missed}.`
-      return "Exported Gerbers, drill file, BOM, pick-and-place and the assembly drawing."
-    }
-    case "assembly": {
-      const { assemblyPdf } = await import("../export/assemblyPdf")
-      const { bytes, sides } = await assemblyPdf(p, { face: pdfFace, labels: o.assemblyBom ? "bom" : "reference" })
-      o.signal.throwIfAborted()
-      downloadBlob(new Blob([bytes as BlobPart], { type: "application/pdf" }), projectFileName(p, "assembly.pdf"))
-      const which = sides.length === 2 ? "the top and the bottom" : `the ${sides[0] ?? "top"}`
-      return `Exported the assembly drawing of ${which}${o.assemblyBom ? ", parts numbered by BOM line" : ""}.`
-    }
-    case "bom":
-      downloadText(bomCsv(p), projectFileName(p, "bom.csv"), "text/csv")
-      return "Exported the bill of materials."
-    case "pnp":
-      downloadText(pnpCsv(p), projectFileName(p, "pnp.csv"), "text/csv")
-      return "Exported the pick-and-place file."
-    case "circuit-json":
-      downloadText(circuitJsonFile(p).text, projectFileName(p, "circuit.json"), "application/json")
-      return "Exported Circuit JSON, which tscircuit and its tools read."
-    case "kicad": {
-      // The KiCad writer is a few megabytes of its own, fetched when it is first asked for.
-      const { kicadZip } = await import("../export/kicad")
-      const options = models.kicad ? { models: { reader: await reader(), copyLibrary: models.kicadLibrary, onProgress: o.onProgress, signal: o.signal } } : {}
-      const { blob } = await kicadZip(p, options)
-      o.signal.throwIfAborted()
-      downloadBlob(blob, projectFileName(p, "kicad.zip"))
-      return models.kicad ? "Exported a KiCad project with its 3D models." : "Exported a KiCad project: schematic, board and project file."
-    }
-    case "altium": {
-      const { altiumZip } = await import("../export/altium")
-      const options = models.altium ? { models: { reader: await reader(), onProgress: o.onProgress, signal: o.signal } } : {}
-      const { blob } = await altiumZip(p, options)
-      o.signal.throwIfAborted()
-      downloadBlob(blob, projectFileName(p, "altium.zip"))
-      return models.altium ? "Exported an Altium project with its 3D models." : "Exported an Altium project: schematic, board and project file."
-    }
-    case "step": {
-      // The STEP writer and the model files it reads are fetched when it is first asked for.
-      const { stepFile } = await import("../export/step3d")
-      const { text } = await stepFile(p, await reader(), { onProgress: o.onProgress, signal: o.signal })
-      o.signal.throwIfAborted()
-      downloadText(text, projectFileName(p, "step"), "model/step")
-      return "Exported the board and its parts as a STEP assembly."
-    }
-    case "project":
-      downloadProjectFile(projectApi().project!)
-      return "Exported the project file."
-  }
 }

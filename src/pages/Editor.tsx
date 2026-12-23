@@ -17,6 +17,7 @@ import { CollabNotices } from "../panels/CollabNotices"
 import { CopilotSkeleton } from "../panels/CopilotSkeleton"
 import { FirstTips } from "../panels/FirstTips"
 import { Dock } from "../panels/Dock"
+import { FabricationPanel } from "../panels/FabricationPanel"
 import { FollowFrame } from "../panels/Collaborators"
 import { Inspector } from "../panels/Inspector"
 import { SettingsPage } from "../panels/ProjectInspector"
@@ -51,7 +52,7 @@ const tabAvailable = (tab: DockTab, view: string) => (tab === "history" ? !!proj
 /**
  * The right panel: the tool panels as one strip of tabs (`store/dock.ts`, drawn by `panels/Dock.tsx`), docked at the canvas's right as a
  * workstation's are: the canvas ends where it begins. Each view has its own strip (Layers, Rules, Copper and Board on the PCB; Simulation on
- * the schematic). Opened from the View menu, I, the status bar or the clock in the top bar. As wide as its left edge is dragged (kept in this
+ * the schematic; Fabrication in 3D). Opened from the View menu, I, the status bar, or Export or the clock in the top bar. As wide as its left edge is dragged (kept in this
  * browser's settings, `toolsWidth`); `max` is how wide it may go, so the canvas keeps its room.
  */
 function ToolsPanel({ width, least, max, onResize, available }: { width: number; least: number; max: () => number; onResize: (w: number | null) => void; available: (tab: DockTab) => boolean }) {
@@ -81,6 +82,7 @@ const TabBody = memo(function TabBody({ tab }: { tab: DockTab }) {
   if (tab === "simulate") return <SimulationPanel />
   if (tab === "nets") return <NetsPanel />
   if (tab === "layers") return <LayersPanel />
+  if (tab === "fab") return <FabricationPanel />
   return (
     <aside aria-label={toolTitle(tab)} className="flex min-h-0 min-w-0 flex-1 flex-col bg-surface">
       <div className="scroll-thin min-h-0 flex-1 overflow-y-auto">

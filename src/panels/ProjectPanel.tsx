@@ -11,13 +11,14 @@ import type { ComponentInstance, Project } from "../model/types"
 import { revealComponent } from "../editor/schematic/sheetActions"
 import { projectStorage, useProjectStore } from "../store/projectStore"
 import type { ExportFormat } from "../store/settings"
-import { uiApi, useUi } from "../store/uiStore"
+import { uiApi, useTabShown, useUi } from "../store/uiStore"
 import { useCheckCounts } from "./ChecksPanel"
 import { FORMATS } from "./ExportDialog"
 
 /**
  * The Project panel: the navigator in the left column, as a workstation's project tree. The schematic's sheets, the blocks on them, the board
- * and its setup, every component by designator, the outputs (each opens Export on that file) and the version history. A row goes to what it
+ * and its setup, every component by designator, the outputs (the fabrication files open the Fabrication panel, each other Export on that file)
+ * and the version history. A row goes to what it
  * names: a sheet opens, a block or a component is selected and framed on the schematic or the board, whichever is shown. The filter finds a
  * sheet, a block or a designator by name or value.
  */
@@ -70,7 +71,7 @@ const prefixOf = (ref: string) => ref.match(/^[A-Za-z_]+/)?.[0]?.toUpperCase() ?
 const boxCentre = (b: Box) => ({ x: (b.minX + b.maxX) / 2, y: (b.minY + b.maxY) / 2 })
 
 /** Frame and select components on the board; a note where none of them is placed. */
-function revealOnBoard(comps: ComponentInstance[], select: string[]) {
+export function revealOnBoard(comps: ComponentInstance[], select: string[]) {
   const box = emptyBox()
   for (const c of comps) {
     const b = c.pcb.placed ? pcbCourtyard(c) : null
@@ -116,11 +117,6 @@ function goToComponent(c: ComponentInstance) {
   else revealComponent(c)
 }
 
-function openExport(format: ExportFormat) {
-  uiApi().updateSettings({ exportFormat: format })
-  uiApi().setExportOpen(true)
-}
-
 /** The output rows, in the order the Export dialog lists them, each with the icon of what it makes. */
 const OUTPUT_ICON: Partial<Record<ExportFormat, ReactNode>> = {
   fabrication: <Package size={13} />,
@@ -133,6 +129,8 @@ export function ProjectPanel() {
   const view = useUi((s) => s.view)
   const sheet = useUi((s) => s.sheet)
   const counts = useCheckCounts()
+  const fabTab = useTabShown("fab")
+  const fabShown = useUi((s) => s.rightOpen) && fabTab
   const [query, setQuery] = useState("")
   // The designator groups opened (R, C, U…): folded until opened, so a board of 1,500 parts lists a few dozen rows.
   const [openGroups, setOpenGroups] = useState<Set<string>>(() => new Set())
@@ -310,7 +308,7 @@ export function ProjectPanel() {
         {!q && (
           <Section id="outputs" icon={<Package size={13} />} title="Outputs">
             {FORMATS.filter((f) => f.id !== "circuit-json").map((f) => (
-              <Row key={f.id} icon={OUTPUT_ICON[f.id] ?? <FileText size={12} />} label={f.title} title={f.short} onClick={() => openExport(f.id)} />
+              <Row key={f.id} icon={OUTPUT_ICON[f.id] ?? <FileText size={12} />} label={f.title} title={f.short} current={f.id === "fabrication" && fabShown} onClick={() => (f.id === "fabrication" ? uiApi().openPanel("fab") : uiApi().openExport(f.id))} />
             ))}
           </Section>
         )}

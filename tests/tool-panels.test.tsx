@@ -227,12 +227,13 @@ describe("the View menu", () => {
       ["Rules", "false"],
       ["Copper", "false"],
       ["Board", "false"],
+      ["Fabrication", "false"],
       ["Rule checks", "false"],
       ["Simulation", "false"],
     ])
     // Layers and Copper are the PCB's: greyed on the schematic.
     expect([5, 8].map((i) => panels()[i].getAttribute("aria-disabled"))).toEqual(["true", "true"])
-    act(() => panels()[10].click())
+    act(() => panels()[11].click())
     expect(uiApi().checksOpen).toBe(true)
     expect(uiApi().panels).toEqual(["inspect", "checks"])
     expect(host.querySelector("[role=menu]")).toBeNull()
@@ -577,6 +578,7 @@ describe("the strip of tabs", () => {
       ["Nets", "true"],
       ["Rules", "false"],
       ["Board", "false"],
+      ["Fabrication", "false"],
       ["Simulation", "true"],
     ])
     act(() => item("Rules").click())

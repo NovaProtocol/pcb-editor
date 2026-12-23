@@ -5,7 +5,7 @@ import { composeOrientation } from "../model/ops"
 import type { CopperLayer, DimensionKind, DrawingStyle, DrawingText, Mirror, Rotation } from "../model/types"
 import { dockApi as classicDockApi, DOCK_TABS as CLASSIC_TABS, hasTab as classicHasTab, isShown as classicIsShown, useDock as useClassicDock, type DockNode, type DockTab as ClassicTab } from "./classicDock"
 import { defaultLayout, dockApi, DOCK_TABS, hasTab, isShown, useDock, type DockLayout, type DockTab } from "./dock"
-import { loadSettings, OTHER_LAYERS, saveSettings, type LeftPanel, type Settings, type ToolPanelName } from "./settings"
+import { loadSettings, OTHER_LAYERS, saveSettings, type ExportFormat, type LeftPanel, type Settings, type ToolPanelName } from "./settings"
 
 export type View = "schematic" | "pcb" | "3d"
 /** The schematic's tools: editing, then the block tool, then the drawing tools. */
@@ -15,7 +15,7 @@ export type LabelChoice = "net" | "global" | "port"
 const LABEL_CHOICES: LabelChoice[] = ["net", "global", "port"]
 export type PcbTool = "select" | "route" | "via" | "tune" | "line" | "arc" | "circle" | "rect" | "polygon" | "text" | "slot" | "dimension" | "zone" | "keepout" | "placement"
 /**
- * The tool panels. In the workstation layout: Inspect, Layers, Nets, Rules, Copper, Board, Simulation and Version history, each a tab of the
+ * The tool panels. In the workstation layout: Inspect, Layers, Nets, Rules, Copper, Board, Fabrication, Simulation and Version history, each a tab of the
  * right panel's strip (`store/dock.ts`, one per view); Parts, the library in the left column; and Rule checks, the drawer under the canvas.
  * Opened from the View menu, the strip's +, I and P, the rail, the status bar or the clock beside Export. In the classic layout: Inspect,
  * Parts, Rule checks, Simulation and Version history, each a tab of the right panel's dock (`store/classicDock.ts`), opened from Tools, a
@@ -156,7 +156,7 @@ interface UiState {
   paletteOpen: boolean
   /** Find on the board (`editor/pcb/FindBox.tsx`): ⌘F on the PCB. */
   findOpen: boolean
-  /** The Export dialog, from the top bar's Export or the command palette. */
+  /** The Export dialog, on the format chosen last (`openExport` opens it on one). */
   exportOpen: boolean
   /** The use of a sheet whose tab is being renamed (a new sheet's starts so), or null. */
   renamingSheet: string | null
@@ -229,6 +229,8 @@ interface UiState {
   setPaletteOpen: (open: boolean) => void
   setFindOpen: (open: boolean) => void
   setExportOpen: (open: boolean) => void
+  /** Open the Export dialog on one of its formats. */
+  openExport: (format: ExportFormat) => void
   setRenamingSheet: (path: string | null) => void
   setCursor: (c: { x: number; y: number } | null) => void
   focus: (view: View, x: number, y: number, box?: Box, fit?: boolean) => void
@@ -241,6 +243,8 @@ interface UiState {
    * the classic layout nothing selected, Inspect open and that page shown; and the section of that id (if any) unfolded, scrolled to and flashed.
    */
   openProjectPage: (page: ProjectPage, section?: string) => void
+  /** The top bar's Export: the Fabrication panel opened, or its files scrolled to and flashed where it already shows; the Export dialog in the classic layout. */
+  showExports: () => void
   setDrawDefaults: (kind: keyof DrawDefaults, patch: Partial<DrawDefaults["text"]>) => void
   /** Turn the workstation layout on or off: the user's switch in the Settings menu, kept in this browser. */
   setWorkstation: (on: boolean) => void
@@ -345,9 +349,12 @@ export const useUi = create<UiState>((set, get) => ({
   setCutoutOf: (cutoutOf) => set({ cutoutOf }),
   // Rule checks is the drawer under the canvas, Parts the left column (in front of Sakura, as the rail puts it); every other panel a tab of
   // the right panel, which shows again for it. In the classic layout every panel is a tab of the dock, and the board's settings (Layers, Nets,
-  // Rules, Copper, Board) pages of Inspect.
+  // Rules, Copper, Board) pages of Inspect, and Fabrication the Export dialog on the fabrication files.
   openPanel: (p) => {
-    if (!isWorkstation()) return isClassicTab(p) ? classicDockApi().reveal(p) : get().openProjectPage(p)
+    if (!isWorkstation()) {
+      if (p !== "fab") return isClassicTab(p) ? classicDockApi().reveal(p) : get().openProjectPage(p)
+      return get().openExport("fabrication")
+    }
     if (p === "checks") return get().setChecksOpen(true)
     if (p === "parts") {
       if (get().copilotOpen) get().setCopilotOpen(false)
@@ -400,6 +407,10 @@ export const useUi = create<UiState>((set, get) => ({
   setPaletteOpen: (paletteOpen) => set({ paletteOpen }),
   setFindOpen: (findOpen) => set({ findOpen }),
   setExportOpen: (exportOpen) => set({ exportOpen }),
+  openExport: (exportFormat) => {
+    get().updateSettings({ exportFormat })
+    set({ exportOpen: true })
+  },
   setRenamingSheet: (renamingSheet) => set({ renamingSheet }),
   setCursor: (cursor) => set({ cursor }),
   focus: (view, x, y, box, fit) =>
@@ -433,6 +444,11 @@ export const useUi = create<UiState>((set, get) => ({
     const unfold = section.startsWith("rules-") ? [section, "rules"] : [section]
     const folded = unfold.some((id) => ui.folded[id]) ? { ...ui.folded, ...Object.fromEntries(unfold.map((id) => [id, false])) } : ui.folded
     set({ folded, flashSection: { id: section, at: Date.now() } })
+  },
+  showExports: () => {
+    const shown = isWorkstation() && get().rightOpen && isShown(useDock.getState().layout, "fab")
+    if (!shown) return get().openPanel("fab")
+    set({ folded: { ...get().folded, "fab-files": false }, flashSection: { id: "fab-files", at: Date.now() } })
   },
   setDrawDefaults: (kind, patch) => {
     const d = get().drawDefaults

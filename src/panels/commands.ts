@@ -377,6 +377,7 @@ export function buildCommands(ctx: CommandContext): Command[] {
     { id: "panel-parts", label: "Parts library", group: "Panels", shortcut: "P", keywords: ["components", "add part", "search parts", "panel"], run: () => uiApi().openPanel("parts") },
     { id: "panel-nets", label: "Nets", group: "Panels", keywords: ["net list", "signals", "unrouted", "lengths", "panel"], when: workstation, run: () => uiApi().openPanel("nets") },
     { id: "panel-layers", label: "Layers", group: "Panels", keywords: ["copper", "layer stack", "visibility", "show", "hide", "panel"], when: (c) => workstation() && onPcb(c), run: () => uiApi().openPanel("layers") },
+    { id: "panel-fab", label: "Fabrication", group: "Panels", keywords: ["order", "buy", "manufacture", "pcbway", "jlcpcb", "osh park", "price", "quote", "gerber", "export", "panel"], when: workstation, run: () => uiApi().openPanel("fab") },
     { id: "panel-checks", label: "Rule checks", group: "Panels", keywords: ["drc", "erc", "errors", "warnings", "violations", "panel"], run: () => uiApi().openPanel("checks") },
     { id: "panel-simulate", label: "Simulation", group: "Panels", keywords: ["spice", "ngspice", "simulate", "voltage", "current", "transient", "ac", "operating point", "panel"], run: () => uiApi().openPanel("simulate") },
     { id: "panel-history", label: "Version history", group: "Panels", keywords: ["versions", "restore", "save version", "panel"], when: () => !!projectStorage()?.history, run: () => uiApi().openPanel("history") },

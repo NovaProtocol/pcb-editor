@@ -3,7 +3,7 @@ import { resolvedComponents } from "../model/ruleAreas"
 import { useMemo, useState, type ReactNode } from "react"
 import { KicadReportDialog } from "../kicadImport/ReportDialog"
 import { loadReport } from "../kicadImport/reportStore"
-import { boardColors, boardFinish, DEFAULT_MASK_COLOR, defaultSilkColor, holesClearOfEdge, MOUNTING_HOLE_PRESETS, mountingHoles, SURFACE_FINISHES } from "../model/board"
+import { boardColors, DEFAULT_MASK_COLOR, defaultSilkColor, holesClearOfEdge, MOUNTING_HOLE_PRESETS, mountingHoles } from "../model/board"
 import { boardAreaMm2, describeOutline } from "../model/outline"
 import { resetOutline } from "../model/outlineOps"
 import { clearImportedNoConnect, importedNoConnectCount } from "../model/importMarks"
@@ -15,7 +15,6 @@ import { findPart } from "../model/library"
 import { netTraceWidth } from "../model/ops"
 import {
   applyCapability,
-  BOARD_THICKNESSES,
   FAB_CAPABILITIES,
   formatLength,
   fromUnit,
@@ -23,7 +22,7 @@ import {
   THERMAL_RELIEF_OPTIONS,
 } from "../model/rules"
 import { copperLayers } from "../model/stack"
-import type { CopperWeight, DesignRules, Net, NetStyle, Project, SurfaceFinish } from "../model/types"
+import type { DesignRules, Net, NetStyle, Project } from "../model/types"
 import { getConnectivity, getLiveAnalysis, useFillTick } from "../store/analysis"
 import { projectApi } from "../store/projectStore"
 import { uiApi, useUi, useWorkstation, type ProjectPage } from "../store/uiStore"
@@ -38,6 +37,8 @@ import { LayersSection } from "./LayersSection"
 import { ImpedanceSection } from "./ImpedanceSection"
 import { DiffPairsSection } from "./DiffPairsSection"
 import { FabSection } from "./FabSection"
+import { CopperWeightField, FinishSelect, ThicknessSelect } from "./boardFields"
+import { connectionsNeeded } from "./fabReadiness"
 import { boardFab, rulesMatchFab } from "../model/fabs"
 import { VariantsSection } from "./VariantPanels"
 import { ViaProtectRules } from "./MachiningPanels"
@@ -181,12 +182,7 @@ function ProjectSection({ project }: { project: Project }) {
     const parts = resolvedComponents(project).filter((c) => onBoard(c))
     const placed = new Set(parts.filter((c) => c.pcb.placed).map((c) => c.id))
     const lines = new Set(parts.map((c) => JSON.stringify([c.partId, valueText(c, findPart(c.partId)), c.footprint, c.props.mpn ?? ""])))
-    // A net with n placed pins needs n - 1 connections; the ratsnest is the ones still open.
-    let connections = 0
-    for (const n of conn.nets) {
-      const pins = new Set(n.pins.filter((p) => placed.has(p.componentId)).map((p) => `${p.componentId}:${p.pin}`))
-      connections += Math.max(0, pins.size - 1)
-    }
+    const connections = connectionsNeeded(conn, placed)
     const unrouted = pcb.ratsnest.length
     return {
       parts: parts.length,
@@ -325,7 +321,6 @@ function PropertiesSection({ project }: { project: Project }) {
 function BoardSection({ project }: { project: Project }) {
   const b = project.board
   const colors = boardColors(b)
-  const thicknesses = BOARD_THICKNESSES.includes(b.thickness) ? BOARD_THICKNESSES : [...BOARD_THICKNESSES, b.thickness].sort((x, y) => x - y)
   const holes = MOUNTING_HOLE_PRESETS.find((o) => o.holes.drill === b.mountingHoles?.drill)
   return (
     <Section title="Board" id="board">
@@ -351,7 +346,7 @@ function BoardSection({ project }: { project: Project }) {
           </>
         )}
         <Field label="Thickness">
-          <Select value={String(b.thickness)} options={thicknesses.map((t) => ({ value: String(t), label: `${t} mm` }))} onValueChange={(t) => setBoard({ thickness: Number(t) })} />
+          <ThicknessSelect board={b} />
         </Field>
         {!b.outline && (
           <Field label="Corner radius">
@@ -368,18 +363,10 @@ function BoardSection({ project }: { project: Project }) {
           </Field>
         )}
         <Group label="Copper">
-          <Segmented<string>
-            size="sm"
-            value={String(b.copperWeight ?? 1)}
-            onChange={(v) => setBoard({ copperWeight: Number(v) as CopperWeight })}
-            options={[
-              { value: "1", label: "1 oz", title: "35 µm, the standard" },
-              { value: "2", label: "2 oz", title: "70 µm, for high current" },
-            ]}
-          />
+          <CopperWeightField board={b} />
         </Group>
         <Field label="Surface finish">
-          <Select value={boardFinish(b)} options={SURFACE_FINISHES} onValueChange={(f) => setBoard({ finish: f as SurfaceFinish })} />
+          <FinishSelect board={b} />
         </Field>
       </div>
       <Group label="Solder mask">

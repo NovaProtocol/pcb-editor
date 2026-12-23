@@ -112,7 +112,7 @@ export const clampCopilotWidth = (w: number) => Math.round(Math.min(COPILOT_WIDT
  * The tool panels (`ToolPanel` in `uiStore.ts`): each a tab of the right panel's strip (`store/dock.ts`), but Parts, the library in the left
  * column, and Rule checks, the drawer under the canvas (`panels/ChecksDrawer.tsx`).
  */
-export type ToolPanelName = "parts" | "inspect" | "layers" | "nets" | "rules" | "copper" | "board" | "checks" | "simulate" | "history"
+export type ToolPanelName = "parts" | "inspect" | "layers" | "nets" | "rules" | "copper" | "board" | "fab" | "checks" | "simulate" | "history"
 
 /** What the left column holds besides Sakura, one at a time: the Project navigator or the parts library. */
 export type LeftPanel = "project" | "parts"

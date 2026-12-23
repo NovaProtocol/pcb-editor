@@ -99,6 +99,17 @@ export async function launch(options: { tips?: boolean; classic?: boolean } = {}
   }, { downloads: dirs.downloads, sep: path.sep })
   const page = await app.firstWindow()
   await expect(page.getByRole("heading", { name: "Projects", level: 1 })).toBeVisible({ timeout: 30_000 })
+  // A runner's screen smaller than the window the app asks for (Windows' is 1024 × 768) shrinks the window, and one under 1,024 wide opens the
+  // editor with its right panel put away (`roomForRight` in the editor's UI store). Made as wide as a laptop's and loaded again, the page opens
+  // the editor every runner and every test expects.
+  if ((await page.evaluate(() => window.innerWidth)) < 1024) {
+    await app.evaluate(({ BrowserWindow }) => {
+      for (const window of BrowserWindow.getAllWindows()) if (window.isVisible()) window.setContentSize(1280, 720)
+    })
+    await expect.poll(() => page.evaluate(() => window.innerWidth)).toBe(1280)
+    await page.reload()
+    await expect(page.getByRole("heading", { name: "Projects", level: 1 })).toBeVisible({ timeout: 30_000 })
+  }
   if (!options.tips) await page.evaluate((key) => localStorage.setItem(key, "1"), TIPS_SEEN_KEY)
   if (options.classic) {
     // The page reads its settings as it loads: the dashboard loads again with the classic layout's.

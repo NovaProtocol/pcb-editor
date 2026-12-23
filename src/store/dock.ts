@@ -3,7 +3,8 @@ import type { View } from "./uiStore"
 
 /**
  * The right panel: one strip of tabs, as a workstation's panels docked together. Inspect (what is selected, or the project with nothing
- * selected), then the views' own panels: Layers, Nets, Rules, Copper and Board on the PCB; Nets and Simulation on the schematic. A tab is
+ * selected), then the views' own panels: Layers, Nets, Rules, Copper and Board on the PCB; Nets and Simulation on the schematic; Board and
+ * Fabrication in 3D (Fabrication opens in any view, from Export in the top bar). A tab is
  * dragged along the strip to reorder it, closed by a middle click or from the +, and opened again from the + or the View menu. With every
  * tab closed the right panel is gone. The canvas, Sakura and the parts library are not in it: they keep their places (`pages/Editor.tsx`).
  *
@@ -11,9 +12,9 @@ import type { View } from "./uiStore"
  * The strips are this browser's, kept across projects (`DOCK_KEY`).
  */
 
-export type DockTab = "inspect" | "layers" | "nets" | "rules" | "copper" | "board" | "simulate" | "history"
+export type DockTab = "inspect" | "layers" | "nets" | "rules" | "copper" | "board" | "fab" | "simulate" | "history"
 /** Every tab, in the order a strip keeps them when they open: a tab opened again goes back to its place among the others. */
-export const DOCK_TABS: DockTab[] = ["inspect", "layers", "nets", "rules", "copper", "board", "simulate", "history"]
+export const DOCK_TABS: DockTab[] = ["inspect", "layers", "nets", "rules", "copper", "board", "fab", "simulate", "history"]
 const VIEWS: View[] = ["schematic", "pcb", "3d"]
 
 /** A view's right panel: its tabs, left to right, and the one shown. */
@@ -27,11 +28,11 @@ const strip = (tabs: DockTab[], active = tabs[0]): DockLayout => ({ tabs, active
 /**
  * The right panel as a view first opens it. The PCB has what a board is worked with: its layers, its nets (with what is left to route), its
  * rules, its pours and the board itself. The schematic has its nets and the simulation behind them (a tab not shown runs nothing). The 3D
- * view, looked at rather than drawn on, has what is selected and the board's finish and colours.
+ * view, looked at rather than drawn on, opens on Fabrication: the board as it will be made, beside what it takes to have it made.
  */
 export function defaultLayout(view: View = "schematic"): DockLayout {
   if (view === "pcb") return strip(["inspect", "layers", "nets", "rules", "copper", "board"])
-  if (view === "3d") return strip(["inspect", "board"])
+  if (view === "3d") return strip(["inspect", "board", "fab"], "fab")
   return strip(["inspect", "nets", "simulate"])
 }
 

@@ -1,4 +1,4 @@
-import { Activity, Check, CircuitBoard, History, Layers, ListChecks, Package, PaintBucket, Plus, Ruler, Search, Spline } from "lucide-react"
+import { Activity, Check, CircuitBoard, Factory, History, Layers, ListChecks, Package, PaintBucket, Plus, Ruler, Search, Spline } from "lucide-react"
 import { createContext, useContext, useEffect, useLayoutEffect, useRef, useState, type ComponentType, type DragEvent, type ReactNode } from "react"
 import { createPortal } from "react-dom"
 import { dockApi, DOCK_TABS, useDock, type DockLayout, type DockTab } from "../store/dock"
@@ -18,6 +18,7 @@ export const TAB_INFO: Record<DockTab, { title: string; icon: ReactNode; shortcu
   rules: { title: "Rules", icon: <Ruler size={13} />, about: "Design rules, net classes, clearance rules and differential pairs" },
   copper: { title: "Copper", icon: <PaintBucket size={13} />, about: "Pours and planes, their defaults, and teardrops" },
   board: { title: "Board", icon: <CircuitBoard size={13} />, about: "Manufacturer, size, outline, finish, colours and mounting holes" },
+  fab: { title: "Fabrication", icon: <Factory size={13} />, about: "Whether the board is ready, ordering it, and every file to export" },
   simulate: { title: "Simulation", icon: <Activity size={13} />, about: "SPICE runs of the schematic" },
   history: { title: "Version history", icon: <History size={13} />, about: "Saved versions of the project" },
 }

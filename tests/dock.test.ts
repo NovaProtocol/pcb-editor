@@ -13,10 +13,10 @@ function shape(l: DockLayout | null): string {
 }
 
 describe("the right panel's strip", () => {
-  it("starts per view: the PCB's layers, nets, rules, copper and board as tabs beside Properties; the schematic's nets and simulation; 3D's board", () => {
+  it("starts per view: the PCB's layers, nets, rules, copper and board as tabs beside Properties; the schematic's nets and simulation; 3D on Fabrication", () => {
     expect(shape(defaultLayout("pcb"))).toBe("*inspect,layers,nets,rules,copper,board")
     expect(shape(defaultLayout("schematic"))).toBe("*inspect,nets,simulate")
-    expect(shape(defaultLayout("3d"))).toBe("*inspect,board")
+    expect(shape(defaultLayout("3d"))).toBe("inspect,board,*fab")
   })
 
   it("moves a tab along the strip, counted before it leaves its place, and shows it", () => {
@@ -57,7 +57,7 @@ describe("the right panel's strip", () => {
     expect(shape(read.pcb)).toBe("nets,*layers")
     expect(shape(read.schematic)).toBe("*inspect,nets,simulate")
     expect(read["3d"]).toBeNull()
-    expect(Object.values(readLayouts("junk")).map(shape)).toEqual(["*inspect,nets,simulate", "*inspect,layers,nets,rules,copper,board", "*inspect,board"])
+    expect(Object.values(readLayouts("junk")).map(shape)).toEqual(["*inspect,nets,simulate", "*inspect,layers,nets,rules,copper,board", "inspect,board,*fab"])
   })
 })
 
@@ -80,12 +80,12 @@ describe("the right panel per view", () => {
   it("follows the editor's view, and Reset layout puts every view back", () => {
     uiApi().setView("3d")
     expect(useDock.getState().view).toBe("3d")
-    expect(shape(useDock.getState().layout)).toBe("*inspect,board")
+    expect(shape(useDock.getState().layout)).toBe("inspect,board,*fab")
     dockApi().setLayout(null)
     uiApi().setView("schematic")
     expect(shape(useDock.getState().layout)).toBe("*inspect,nets,simulate")
     dockApi().resetLayouts()
-    expect(shape(useDock.getState().layouts["3d"])).toBe("*inspect,board")
+    expect(shape(useDock.getState().layouts["3d"])).toBe("inspect,board,*fab")
   })
 
   it("brings Properties in front for a selection, and back to the tab it covered once nothing is selected", () => {

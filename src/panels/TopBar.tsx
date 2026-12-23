@@ -249,7 +249,8 @@ export function TopBar() {
         {/* Relative: the line saying what was exported hangs under this button. Drawn on a phone too, for File > Export's dialog. */}
         <div className="relative shrink-0">
           <span className="hidden md:contents">
-            <IconButton label="Export" hint="Fabrication files, BOM, schematic PDF, KiCad, Altium, STEP and more" onClick={() => uiApi().setExportOpen(true)}>
+            {/* The Fabrication tab of the right panel. Never closes it: who presses Export wants the files. File > Export opens the dialog on one. */}
+            <IconButton label="Export" hint="Order the board, or download its fabrication files, BOM, PDFs, KiCad, STEP and more" onClick={() => uiApi().showExports()}>
               <Download size={17} />
             </IconButton>
           </span>

@@ -81,10 +81,7 @@ export function menuRows(menu: MenuName, ctx: CommandContext, host: MenuHost): R
     const exportTo = (f: ExportFormat, title: string): Row => ({
       kind: "item",
       label: `${title}…`,
-      run: () => {
-        ui.updateSettings({ exportFormat: f })
-        ui.setExportOpen(true)
-      },
+      run: () => ui.openExport(f),
     })
     return tidy([
       head("Export"),
@@ -124,7 +121,7 @@ export function menuRows(menu: MenuName, ctx: CommandContext, host: MenuHost): R
       const off = (p === "layers" || p === "copper") && !pcb
       return { kind: "item", label: info.title, shortcut: info.shortcut, checked: open && !off, disabled: off, ...(off && { hint: "On the PCB" }), run: () => ui.togglePanel(p) }
     }
-    const right: ToolPanel[] = ["inspect", "layers", "nets", "rules", "copper", "board", "checks", "simulate", ...(projectStorage()?.history ? (["history"] as const) : [])]
+    const right: ToolPanel[] = ["inspect", "layers", "nets", "rules", "copper", "board", "fab", "checks", "simulate", ...(projectStorage()?.history ? (["history"] as const) : [])]
     return tidy([
       ...views.map(([v, label]): Row => ({ kind: "item", label, radio: true, checked: ctx.view === v, run: () => ui.setView(v) })),
       SEP,

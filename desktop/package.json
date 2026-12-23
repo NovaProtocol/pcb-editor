@@ -2,7 +2,7 @@
   "name": "cherryblossom-desktop",
   "productName": "Cherry Blossom",
   "private": true,
-  "version": "0.7.1",
+  "version": "0.8.0",
   "type": "module",
   "description": "Cherry Blossom as a desktop app: the editor offline, projects saved as files, the user's own AI agents in its panel, and an MCP server.",
   "license": "AGPL-3.0-or-later",

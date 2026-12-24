@@ -1,3 +1,5 @@
+import { round } from "../lib/geometry"
+import { JST_EXISTING_VERTICAL, JST_SERIES, type JstSeries } from "./connectorSizes"
 import { box, circle, clearOfPads, footprint, line, npth, rect, slot, smd, tht } from "./footprintKit"
 import type { FootprintDef, PadDef, Vec2 } from "./types"
 
@@ -239,6 +241,118 @@ function ws2812b(): FootprintDef {
   )
 }
 
+interface JstLandSpec {
+  pitch: number
+  kind: "tht" | "smd"
+  padW: number
+  padH: number
+  drill?: number
+  /** Pad row y in our frame, matching the KiCad footprint's y-up position (its raw y negated). */
+  pinY: { vertical: number; horizontal: number }
+  mount?: { xOffset: number; width: number; heightVertical: number; heightHorizontal: number; yVertical: number; yHorizontal: number }
+  body: { vertical: [number, number]; horizontal: [number, number]; margin: number }
+}
+
+const JST_LAND: Record<JstSeries, JstLandSpec> = {
+  PH: {
+    pitch: 2,
+    kind: "tht",
+    padW: 1.2,
+    padH: 1.75,
+    drill: 0.75,
+    pinY: { vertical: 0, horizontal: 0 },
+    body: { vertical: [-2.91, 2.11], horizontal: [-6.36, 1.46], margin: 2.2 },
+  },
+  XH: {
+    pitch: 2.5,
+    kind: "tht",
+    padW: 1.7,
+    padH: 1.95,
+    drill: 0.95,
+    pinY: { vertical: 0, horizontal: 0 },
+    body: { vertical: [-3.51, 2.75], horizontal: [-9.31, 2.41], margin: 2.5 },
+  },
+  SH: {
+    pitch: 1,
+    kind: "smd",
+    padW: 0.6,
+    padH: 1.55,
+    pinY: { vertical: -1.325, horizontal: 2 },
+    mount: { xOffset: 1.3, width: 1.2, heightVertical: 1.8, heightHorizontal: 1.8, yVertical: 1.2, yHorizontal: -1.875 },
+    body: { vertical: [-2.1, 2.01], horizontal: [-2.69, 2.77], margin: 1.5 },
+  },
+  GH: {
+    pitch: 1.25,
+    kind: "smd",
+    padW: 0.6,
+    padH: 1.7,
+    pinY: { vertical: -1.95, horizontal: 1.85 },
+    mount: { xOffset: 1.85, width: 1, heightVertical: 2.8, heightHorizontal: 2.7, yVertical: 1.4, yHorizontal: -1.35 },
+    body: { vertical: [-2.8, 2.61], horizontal: [-2.56, 2.7], margin: 2.25 },
+  },
+  EH: {
+    pitch: 2.5,
+    kind: "tht",
+    padW: 1.7,
+    padH: 1.95,
+    drill: 0.95,
+    pinY: { vertical: 0, horizontal: 0 },
+    body: { vertical: [-2.61, 1.71], horizontal: [-2.1, 6.81], margin: 2.5 },
+  },
+}
+
+/** JST header land: through-hole oval pads or SMD contacts plus two mechanical mounting tabs. */
+function jstFootprint(series: JstSeries, n: number, horizontal: boolean): FootprintDef {
+  const spec = JST_LAND[series]
+  const name = `jst_${series.toLowerCase()}_${n}${horizontal ? "_horizontal" : ""}`
+  const y = horizontal ? spec.pinY.horizontal : spec.pinY.vertical
+  const pads: PadDef[] = Array.from({ length: n }, (_, i) => {
+    const x = round(rowX(i, n, spec.pitch))
+    if (spec.kind === "tht")
+      return {
+        pin: String(i + 1),
+        shape: i === 0 ? "rect" : "pill",
+        x,
+        y: round(y),
+        width: spec.padW,
+        height: spec.padH,
+        holeDiameter: spec.drill!,
+        layer: "through",
+        ...(i === 0 ? { round: 0.25 } : {}),
+      }
+    return { ...smd(String(i + 1), x, y, spec.padW, spec.padH) }
+  })
+  if (spec.mount) {
+    const mx = round(((n - 1) * spec.pitch) / 2 + spec.mount.xOffset)
+    const my = horizontal ? spec.mount.yHorizontal : spec.mount.yVertical
+    const mh = horizontal ? spec.mount.heightHorizontal : spec.mount.heightVertical
+    // Mechanical tabs are copper with no net, so they stay out of the part's pin map.
+    pads.push({ ...smd("", -mx, my, spec.mount.width, mh), pin: null }, { ...smd("", mx, my, spec.mount.width, mh), pin: null })
+  }
+  const half = ((n - 1) * spec.pitch) / 2 + spec.body.margin
+  const [y0, y1] = horizontal ? spec.body.horizontal : spec.body.vertical
+  const silk: Vec2[][] = [rect(-half, y0, half, y1)]
+  if (horizontal) {
+    const entry = y0 + 0.55
+    if (entry < y1) silk.push(line(-half + 0.5, entry, half - 0.5, entry))
+  }
+  // Pin 1 marker outside the body's near corner.
+  silk.push([{ x: -half, y: y0 + 0.45 }, { x: -half - 0.35, y: y0 + 0.45 }, { x: -half - 0.35, y: y0 + 0.1 }])
+  return footprint(name, pads, silk, box(-half - 0.45, y0 - 0.45, half + 0.45, y1 + 0.45))
+}
+
+const JST_FOOTPRINTS: Record<string, () => FootprintDef> = Object.fromEntries(
+  (Object.keys(JST_SERIES) as JstSeries[]).flatMap((series) => {
+    const s = series.toLowerCase()
+    return [
+      ...JST_SERIES[series].vertical
+        .filter((n) => !JST_EXISTING_VERTICAL.has(`jst_${s}_${n}`))
+        .map((n) => [`jst_${s}_${n}`, () => jstFootprint(series, n, false)] as const),
+      ...JST_SERIES[series].horizontal.map((n) => [`jst_${s}_${n}_horizontal`, () => jstFootprint(series, n, true)] as const),
+    ]
+  }),
+)
+
 export const CONNECTOR_FOOTPRINTS: Record<string, () => FootprintDef> = {
   terminal_block_5mm_2: () => terminalBlock5mm(2),
   terminal_block_5mm_3: () => terminalBlock5mm(3),
@@ -246,6 +360,7 @@ export const CONNECTOR_FOOTPRINTS: Record<string, () => FootprintDef> = {
   ...Object.fromEntries([2, 3].map((n) => [`terminal_block_3.5mm_${n}`, () => terminalBlock35(n)])),
   ...Object.fromEntries([2, 3, 4].map((n) => [`phoenix_mc_3.81mm_${n}`, () => mcHeader(n)])),
   ...Object.fromEntries([2, 3].map((n) => [`phoenix_mstba_5.08mm_${n}`, () => mstbaHeader(n)])),
+  ...JST_FOOTPRINTS,
   qwiic_jst_sh_4: qwiicSh4,
   usb_c_16p: usbC16,
   micro_usb_b: microUsbB,

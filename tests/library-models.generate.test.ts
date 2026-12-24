@@ -87,14 +87,25 @@ const xyz = (node: SNode[], name: string) => {
   return { x: num(v, 1), y: num(v, 2), z: num(v, 3) }
 }
 
+async function fetched(url: string, init?: RequestInit): Promise<Response> {
+  let delay = 500
+  for (let attempt = 0; ; attempt++) {
+    const r = await fetch(url, init)
+    if (r.ok || (r.status !== 429 && r.status < 500) || attempt >= 6) return r
+    const retryAfter = Number(r.headers.get("retry-after"))
+    await new Promise((resolve) => setTimeout(resolve, Number.isFinite(retryAfter) && retryAfter > 0 ? retryAfter * 1000 : delay))
+    delay *= 2
+  }
+}
+
 async function text(url: string): Promise<string> {
-  const r = await fetch(url)
+  const r = await fetched(url)
   if (!r.ok) throw new Error(`${r.status} for ${url}`)
   return r.text()
 }
 
 async function exists(url: string): Promise<boolean> {
-  const r = await fetch(url, { method: "HEAD" })
+  const r = await fetched(url, { method: "HEAD" })
   return r.ok
 }
 
@@ -105,6 +116,20 @@ interface Placed {
   model: Model3D
   /** KiCad's pads where the model puts them on our footprint, for the test that keeps the two in step. */
   pads: [string, number, number][]
+}
+
+/** Run `fn` over `items` with at most `limit` in flight, keeping the input order. */
+async function mapPool<T, R>(items: readonly T[], limit: number, fn: (item: T) => Promise<R>): Promise<R[]> {
+  const out = new Array<R>(items.length)
+  let next = 0
+  const workers = Array.from({ length: Math.min(limit, items.length) }, async () => {
+    while (next < items.length) {
+      const i = next++
+      out[i] = await fn(items[i])
+    }
+  })
+  await Promise.all(workers)
+  return out
 }
 
 async function place(source: LibraryModelSource): Promise<Placed | string> {
@@ -145,8 +170,10 @@ describe.skipIf(!RUN)("library models from KiCad", () => {
   it("places every source's model on its footprint", async () => {
     const placed: Placed[] = []
     const failed: string[] = []
-    for (const source of LIBRARY_MODEL_SOURCES) {
-      const got = await place(source)
+    const results = await mapPool(LIBRARY_MODEL_SOURCES, 4, place)
+    for (let i = 0; i < LIBRARY_MODEL_SOURCES.length; i++) {
+      const source = LIBRARY_MODEL_SOURCES[i]
+      const got = results[i]
       if (typeof got === "string") failed.push(`${source.part} on ${source.footprint} (${source.kicad}): ${got}`)
       else placed.push(got)
     }

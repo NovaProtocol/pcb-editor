@@ -29,6 +29,8 @@ interface FakeOptions {
   checks?: (UpdateCheck | null | Error)[]
   /** The button each message box picks: by message, else 1 ("Later") or 0 for one-button boxes. */
   answer?: (box: MessageBox) => number
+  /** The install can't start as the app quits (an AppImage in a folder that can't be written). */
+  installFails?: boolean
 }
 
 /** The app around the updater: what it showed, opened, sent and quit. */
@@ -44,6 +46,10 @@ function fakeHost(options: FakeOptions = {}) {
     progress: undefined as ((percent: number) => void) | undefined,
     quits: 0,
     installs: 0,
+    /** Windows noted at a restart, and kept for the next start as the app went. */
+    remembered: 0,
+    kept: 0,
+    relaunches: 0,
   }
   let willQuit: (() => void) | null = null
   const host: UpdaterHost = {
@@ -59,7 +65,10 @@ function fakeHost(options: FakeOptions = {}) {
         if (next instanceof Error) throw next
         return next
       },
-      installAndRelaunch: () => void seen.installs++,
+      installAndRelaunch() {
+        seen.installs++
+        return !options.installFails
+      },
     }),
     ask: async (box) => {
       seen.boxes.push(box)
@@ -68,6 +77,11 @@ function fakeHost(options: FakeOptions = {}) {
     notify: (note) => void seen.notes.push(note),
     open: (url) => void seen.opened.push(url),
     quit: () => void seen.quits++,
+    rememberWindows() {
+      seen.remembered++
+      return () => void seen.kept++
+    },
+    relaunch: () => void seen.relaunches++,
     onWillQuit: (listener) => void (willQuit = listener),
     capture: (event, properties = {}) => void seen.events.push({ event, properties }),
   }
@@ -205,6 +219,39 @@ test("a plain quit leaves the install to electron-updater; a restart installs an
   expect(events(seen)).toContain("desktop_update_restart")
   quitNow()
   expect(seen.installs).toBe(1)
+  expect(seen.relaunches).toBe(0)
+})
+
+test("a restart says so until the windows close, is asked for once, and has the next start open the windows that were open", async () => {
+  const { host, seen, quitNow } = fakeHost({ checks: [found("1.1.0")] })
+  const updater = new Updater(host)
+  await updater.start()
+  await vi.advanceTimersByTimeAsync(10_000)
+  const told: string[] = []
+  updater.onChanged(() => told.push(updater.status().status.kind))
+
+  updater.act("restart")
+  expect(updater.status().status).toEqual({ kind: "restarting", version: "1.1.0" })
+  expect(updater.menuItem()).toMatchObject({ label: "Restarting to Update…", enabled: false })
+  // Clicked again, or looked for again, while it saves: nothing more.
+  updater.act("restart")
+  await updater.check("manual")
+  expect(seen).toMatchObject({ quits: 1, remembered: 1, kept: 0, boxes: [] })
+  expect(seen.checks).toHaveLength(1)
+
+  quitNow()
+  expect(seen).toMatchObject({ installs: 1, kept: 1, relaunches: 0 })
+  expect(told).toEqual(["restarting"])
+})
+
+test("a restart whose install can't start opens this version again, rather than nothing", async () => {
+  const { host, seen, quitNow } = fakeHost({ platform: "linux", checks: [found("1.1.0")], installFails: true })
+  const updater = new Updater(host)
+  await updater.start()
+  await vi.advanceTimersByTimeAsync(10_000)
+  updater.restart()
+  quitNow()
+  expect(seen).toMatchObject({ installs: 1, kept: 1, relaunches: 1 })
 })
 
 test("a plain quit with an update waiting doesn't relaunch", async () => {
@@ -229,9 +276,11 @@ test("a window still saving keeps the app open: the restart asks once more, then
   await vi.advanceTimersByTimeAsync(4_000)
   expect(seen.quits).toBe(2)
   expect(seen.boxes.map((b) => b.message)).toEqual(["Cherry Blossom didn't restart"])
+  // Offered again.
+  expect(updater.status().status).toEqual({ kind: "ready", version: "1.1.0" })
 
   quitNow()
-  expect(seen.installs).toBe(0)
+  expect(seen).toMatchObject({ installs: 0, kept: 0, relaunches: 0 })
 })
 
 test("a user who chose to stay with edits not yet sent isn't asked again: the restart is off, and a later quit doesn't relaunch", async () => {

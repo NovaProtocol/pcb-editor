@@ -15,6 +15,7 @@ import { cloudFor, type Cloud } from "./cloud"
 import { kicadModels } from "./kicadModels"
 import { startMcpServer, type RunningMcpServer } from "./mcpServer"
 import { fileVersion, ProjectFolder, summaryOf } from "./projects"
+import { saveWindows, takeWindows, type OpenWindow } from "./reopen"
 import { serveRenderer } from "./serve"
 import { Telemetry } from "./telemetry"
 import { ToolRunner } from "./toolRunner"
@@ -148,7 +149,7 @@ async function start() {
   })
   await telemetry.load()
   if (process.platform === "win32") app.setAppUserModelId(APP_ID)
-  updater = new Updater(electronUpdaterHost({ app, autoUpdater, BrowserWindow, dialog, Notification, shell }, (event, properties) => telemetry.capture(event, properties)))
+  updater = new Updater(electronUpdaterHost({ app, autoUpdater, BrowserWindow, dialog, Notification, shell }, (event, properties) => telemetry.capture(event, properties), rememberWindows))
   // The menu's item changes with what the updater is doing, not with each percent of a download; the pages are told of each.
   let updateShown = updater.current.kind
   updater.onChanged(() => {
@@ -184,7 +185,8 @@ async function start() {
   handleIpc()
   guardNavigation()
   Menu.setApplicationMenu(Menu.buildFromTemplate(menu()))
-  const window = openWindow()
+  // After a restart to update, the pages that were open; the dashboard otherwise.
+  const [window = openWindow()] = takeWindows(reopenFile()).map((w) => openWindow(w.path, w))
   if (pendingLink) {
     const link = pendingLink
     pendingLink = null
@@ -271,10 +273,25 @@ function broadcast(channel: string, ...args: unknown[]) {
 
 const editorWindows = () => BrowserWindow.getAllWindows().filter((w) => w !== connectWindow && !w.isDestroyed() && w.isVisible())
 
-function openWindow(pagePath = "/"): BrowserWindow {
+const reopenFile = () => path.join(app.getPath("userData"), "reopen.json")
+
+/** For a restart to update: the editor's windows as they are now, their pages and places, and a function that has the next start open them again. */
+function rememberWindows(): () => void {
+  const windows = BrowserWindow.getAllWindows()
+    .filter((w) => w !== connectWindow && !w.isDestroyed() && (w.isVisible() || w.isMinimized()) && w.webContents.getURL().startsWith(`${ORIGIN}/`))
+    .map((w): OpenWindow => ({
+      path: w.webContents.getURL().slice(ORIGIN.length),
+      bounds: w.getNormalBounds(),
+      state: w.isFullScreen() ? "fullscreen" : w.isMaximized() ? "maximized" : "normal",
+    }))
+  return () => saveWindows(reopenFile(), windows)
+}
+
+function openWindow(pagePath = "/", placed?: Pick<OpenWindow, "bounds" | "state">): BrowserWindow {
   const window = new BrowserWindow({
     width: 1440,
     height: 900,
+    ...placed?.bounds,
     minWidth: 800,
     minHeight: 560,
     title: "Cherry Blossom",
@@ -282,7 +299,11 @@ function openWindow(pagePath = "/"): BrowserWindow {
     show: false,
     webPreferences: { preload: PRELOAD, sandbox: true, contextIsolation: true, nodeIntegration: false },
   })
-  window.once("ready-to-show", () => window.show())
+  window.once("ready-to-show", () => {
+    window.show()
+    if (placed?.state === "maximized") window.maximize()
+    if (placed?.state === "fullscreen") window.setFullScreen(true)
+  })
   askBeforeLosingEdits(window)
   void window.loadURL(`${ORIGIN}${pagePath}`)
   return window

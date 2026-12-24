@@ -3,6 +3,11 @@ name: Desktop
 # The desktop app (`desktop/`): its checks on a pull request that touches it or the editor it is
 # built from, and its installers for macOS, Windows and Linux, attached to each release with the
 # update feeds installed apps read (`desktop/main/updater.ts`).
+#
+# A release is made by pushing its tag (`v1.2.3`). It stays a draft until every system's files are on
+# it: the download links and installed apps read the latest release, so one published while its files
+# were still being built would give them missing files. If a build fails, it stays a draft: re-run the
+# failed jobs, and it is published once they pass.
 
 on:
   pull_request:
@@ -13,8 +18,9 @@ on:
       - "public/**"
       - "package-lock.json"
       - ".github/workflows/desktop.yml"
-  release:
-    types: [published]
+  push:
+    tags: ["v[0-9]+.[0-9]+.[0-9]+"]
+  # Builds the installers as the run's artifacts, and touches no release.
   workflow_dispatch:
 
 jobs:
@@ -62,15 +68,53 @@ jobs:
           path: desktop/test-results/
           retention-days: 7
 
+  # The tag's release, as a draft: the one written beforehand with its title and notes, or a new one with GitHub's
+  # notes. One published by hand (which pushes its tag) goes back to a draft, unless it already has its files.
+  draft:
+    if: github.event_name == 'push'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      TAG: ${{ github.ref_name }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Hold the release as a draft
+        shell: bash
+        run: |
+          if found=$(gh release view "$TAG" --json isDraft,assets --jq '"\(.isDraft) \(.assets | length)"' 2>&1); then
+            case "$found" in
+              "true "*) echo "$TAG is a draft." ;;
+              "false 0") gh release edit "$TAG" --draft ;;
+              *) echo "$TAG is already out with its files, which installed apps may be downloading: release a new version." >&2; exit 1 ;;
+            esac
+          elif [ "$found" = "release not found" ]; then
+            gh release create "$TAG" --draft --verify-tag --title "$TAG" --generate-notes
+          else
+            echo "$found" >&2; exit 1
+          fi
+
+      # The feeds carry the package's version: under another tag, installed apps would never see the update.
+      - name: Check the version
+        shell: bash
+        run: |
+          version="v$(jq -r .version desktop/package.json)"
+          if [ "$version" != "$TAG" ]; then echo "desktop/package.json is $version, not $TAG." >&2; exit 1; fi
+
   package:
-    if: github.event_name != 'pull_request'
+    needs: draft
+    # Without a tag there is no draft to wait for.
+    if: ${{ !cancelled() && !failure() && github.event_name != 'pull_request' }}
     strategy:
       fail-fast: false
       matrix:
         os: [macos-latest, windows-latest, ubuntu-latest]
     runs-on: ${{ matrix.os }}
     permissions:
-      contents: write
+      contents: read
     steps:
       - uses: actions/checkout@v4
 
@@ -171,14 +215,46 @@ jobs:
           if-no-files-found: error
           retention-days: 14
 
-      - name: Attach to the release
-        if: github.event_name == 'release'
+  # Every build is in, so the release gets all its files at once and only then goes public.
+  publish:
+    needs: package
+    if: github.event_name == 'push'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      TAG: ${{ github.ref_name }}
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: cherry-blossom-*
+          path: release
+          merge-multiple: true
+
+      # The installers the README and the website link to, and the feed each system's installed apps read.
+      - name: Check that every system's files are there
         shell: bash
-        env:
-          GH_TOKEN: ${{ github.token }}
         run: |
-          shopt -s nullglob
-          files=(desktop/release/*.dmg desktop/release/*.zip desktop/release/*.exe desktop/release/*.AppImage desktop/release/*.blockmap)
-          gh release upload "${{ github.event.release.tag_name }}" "${files[@]}" --clobber
-          # The feeds last, so an app that reads one finds the files it names already there.
-          gh release upload "${{ github.event.release.tag_name }}" desktop/release/latest*.yml --clobber
+          for name in Cherry-Blossom-{mac-arm64.dmg,mac-x64.dmg,win-x64.exe,win-arm64.exe,linux-x86_64.AppImage} latest{,-mac,-linux}.yml; do
+            if [ ! -s "release/$name" ]; then echo "$name wasn't built." >&2; exit 1; fi
+          done
+
+      - name: Attach them to the draft
+        shell: bash
+        run: |
+          gh release upload "$TAG" release/* --clobber
+          uploaded=$(gh release view "$TAG" --json assets --jq '.assets[] | select(.state == "uploaded") | "\(.name) \(.size)"')
+          for file in release/*; do
+            if ! grep -qxF "$(basename "$file") $(stat -c %s "$file")" <<< "$uploaded"; then echo "$(basename "$file") didn't upload whole." >&2; exit 1; fi
+          done
+
+      # The latest release is the one the download links and installed apps read: never an older version finished late.
+      - name: Publish the release
+        shell: bash
+        run: |
+          released=$(gh release list --exclude-drafts --exclude-pre-releases --limit 100 --json tagName --jq '.[].tagName')
+          newest=$(printf '%s\n' "$released" "$TAG" | sort -V | tail -n 1)
+          if [ "$newest" = "$TAG" ]; then latest=true; else latest=false; fi
+          gh release edit "$TAG" --draft=false --latest="$latest"

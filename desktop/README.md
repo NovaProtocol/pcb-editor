@@ -108,8 +108,9 @@ repository's latest release.
   downloaded, **Restart to update** shows in the menu and beside the gear.
 - **Windows, Linux in the AppImage, and macOS signed with a Developer ID:** the
   new version downloads in the background and installs when you quit, or on
-  **Restart to update**. The app never restarts on its own, and a restart
-  saves your open projects first, as quitting does.
+  **Restart to update**. The app never restarts on its own. A restart saves
+  your open projects first, as quitting does, and the new version opens them
+  again where they were.
 - **macOS signed ad hoc** (a release built without the Developer ID): macOS
   won't let the app replace itself. **Update available** beside the gear gets
   the DMG: quit the app and drag the new one to Applications.
@@ -191,8 +192,11 @@ npm run test:e2e       # launches the app (a development build), drives the edit
 ```
 
 Installers for every OS are built by the [Desktop workflow](../.github/workflows/desktop.yml)
-and attached to each GitHub release, with the update feeds (`latest*.yml`) and
-blockmaps installed apps update from.
+when a version's tag is pushed. The GitHub release stays a draft until all of
+them are attached, with what installed apps update from: the update feeds
+(`latest*.yml`), which name the newest version's files, and the blockmaps
+(`*.blockmap`), which list each file's blocks so an update downloads only the
+ones that changed.
 
 ## How it works
 

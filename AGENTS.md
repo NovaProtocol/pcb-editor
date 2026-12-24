@@ -102,10 +102,10 @@ npm run dist      # installers into desktop/release/ (electron-builder.config.js
   - `chat_folders`: each chat's folder in `~/.cherryblossom/chats`.
   - The chat file's header says who the chat was last carried on with (`ChatConversation.agent`), and opening the chat picks them again.
 - Updates (`main/updater.ts`, electron-updater): installed builds only, off under `CHERRYBLOSSOM_DISABLE_UPDATES`.
-  - They read the feeds electron-builder writes beside the installers (`latest*.yml`) from the latest GitHub release. Keep `artifactName` without a version (the README links `releases/latest/download/<name>`), and upload the feeds after the files they name (`desktop.yml` checks they match).
+  - They read the feeds electron-builder writes beside the installers (`latest*.yml`) from the latest GitHub release. Keep `artifactName` without a version (the README links `releases/latest/download/<name>`), and publish a release only with all its files (`desktop.yml` checks the feeds name files it built).
   - Windows and the Linux AppImage install on quit. On macOS, Squirrel.Mac only accepts a new version signed with the running one's certificate. A Mac build signed with a certificate (the Developer ID, from the workflow's `MAC_CERTIFICATE` and notarization secrets, `electron-builder.config.js`) ships a `zip` and updates in place. Without the secrets it is signed ad hoc, ships no zip, and is offered the DMG.
   - The pages show it in the Settings menu (the editor's `updates` prop, `AppUpdates`): Check for updates there looks with no dialog, the row shows checking, the download's percent, up to date or failed, and a downloaded update gets Restart to update in the menu and as a pill beside the gear. The app menu's item keeps its dialogs.
-  - Never restart without the user's say. A restart quits as the user would, so each page saves first.
+  - Never restart without the user's say. A restart quits as the user would, so each page saves first, and the new version opens the same windows on the same pages (`main/reopen.ts`).
 - The account's projects (`renderer/cloud/`, `renderer/main.tsx`):
   - A second place beside the folder: `/cloud` and `/cloud/p/<id>`, `basePath` `/cloud`. Crossing between places is a full page load, so each page has one storage.
   - The storage calls the hosted app's backend from the page, the public functions the website's pages call (`cloud/api.ts`, by name), with the account's access token. The backend checks every call. Its address comes from the website's `/api/v1/cloud`, cached for a start offline.
@@ -113,7 +113,8 @@ npm run dist      # installers into desktop/release/ (electron-builder.config.js
   - Sakura's chats are kept there (`chats:list`, `chats:get`, `chats:save`, `chats:remove`), as the website's pages keep them. The chats with the user's agents stay on the computer. MCP tools work on the folder's projects only.
   - Copying a project between the places takes the files it names along (`cloud/copies.ts`): 3D models and pictures live in each place's file store, not in the project.
   - A page with edits not yet sent asks to stay, and Electron would cancel the close silently. The main process (`askBeforeLosingEdits`) has a closing window try again for a few seconds, then asks Stay/Leave. The app's own page changes go through `leaveFor`, which waits for the saves first.
-- CI: `.github/workflows/desktop.yml` runs on PRs that touch `desktop/`, `src/`, `host/` or `public/`, and builds installers and update feeds on release.
+- CI: `.github/workflows/desktop.yml` runs on PRs that touch `desktop/`, `src/`, `host/` or `public/`, and builds installers and update feeds when a version's tag is pushed.
+- Releasing: bump both `package.json` versions on `main`, write the release as a draft (`gh release create v1.2.3 --draft --target main --title "v1.2.3: …" --notes-file notes.md`), then push the tag (`git tag v1.2.3 origin/main && git push origin v1.2.3`). The workflow builds, attaches every file and publishes the draft itself. Never publish it by hand: until then, the download links and installed apps keep the version before.
 
 ## Keeping `src/` in step with the hosted app
 

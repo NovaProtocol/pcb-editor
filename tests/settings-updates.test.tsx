@@ -104,6 +104,17 @@ describe("updates in the Settings menu", () => {
     expect(host.querySelector('[role="menu"]')).toBeNull()
   })
 
+  it("once the restart is asked for: says so beside the gear and in the menu, with nothing more to click", () => {
+    const updates = updatesWith({ kind: "restarting", version: "0.7.1" })
+    show(updates)
+    expect(host.querySelector('[role="status"]')?.textContent).toBe("Restarting…")
+    expect(pill()).toBeUndefined()
+    openMenu()
+    expect(updateRow()?.textContent).toBe("Restarting to update…Version 0.7.1 opens by itself")
+    act(() => updateRow()!.click())
+    expect(updates.restart).not.toHaveBeenCalled()
+  })
+
   it("where the app can't install it itself: Update available beside the gear, and Download update in the menu", () => {
     const updates = updatesWith({ kind: "available", version: "0.7.1" })
     show(updates)

@@ -21,7 +21,9 @@ import type { AppUpdateStatus } from "../../src/store/appUpdates"
 //
 // Only an installed build looks (`app.isPackaged`), and none does under
 // `CHERRYBLOSSOM_DISABLE_UPDATES=1`. Nothing ever restarts on its own: a restart is the user's
-// choice, and it quits as the user quitting would, so every page saves what it hasn't yet first.
+// choice, and it quits as the user quitting would, so every page saves what it hasn't yet first. The
+// pages say it is restarting until their windows close, and the new version opens them again where
+// they were (`reopen.ts`). If the install can't start, this version opens again instead of none.
 
 /** The releases the app updates from (the README links the same files). */
 export const RELEASES = "https://github.com/cherryblossomhq/pcb-editor/releases"
@@ -106,8 +108,11 @@ export interface UpdateEngine {
    * telling `progress` how far along it is (0 to 100).
    */
   check(download: boolean, progress?: (percent: number) => void): Promise<UpdateCheck | null>
-  /** As the app quits after a restart was asked for: install now and open the new version. A plain quit installs by itself. */
-  installAndRelaunch(): void
+  /**
+   * As the app quits after a restart was asked for: install now and open the new version; false when the install couldn't
+   * start, so nothing will open. A plain quit installs by itself.
+   */
+  installAndRelaunch(): boolean
 }
 
 export interface MessageBox {
@@ -138,6 +143,10 @@ export interface UpdaterHost {
   open(url: string): void
   /** Quit as the user quitting would: each window's page sends what it hasn't saved yet, and keeps its window open until it has. */
   quit(): void
+  /** Note the windows open now; what it returns has the next start open them again. */
+  rememberWindows(): () => void
+  /** As the app quits: open this same version again once it has. */
+  relaunch(): void
   /** Every window has closed and the app is going (`will-quit`). */
   onWillQuit(listener: () => void): void
   capture(event: string, properties?: Properties): void
@@ -152,6 +161,8 @@ type State =
   | { kind: "downloading"; version: string }
   /** Downloaded: installs on quit. */
   | { kind: "ready"; version: string }
+  /** The user asked to restart into it: the app is saving and quitting. */
+  | { kind: "restarting"; version: string }
   /** Download mode: a newer version is out. */
   | { kind: "available"; version: string }
 
@@ -194,7 +205,8 @@ export class Updater {
   /** The message boxes, one after another, and the ones showing or waiting (by message), so none shows twice. */
   private boxes: Promise<unknown> = Promise.resolve()
   private readonly boxed = new Set<string>()
-  private restarting = false
+  /** From a restart asked for: has the next start open the windows that were open then. */
+  private keepWindows: (() => void) | null = null
   /** The restart's next try, or its giving up, while it waits for the app to quit. */
   private restartTimer: ReturnType<typeof setTimeout> | null = null
   private quitting = false
@@ -212,7 +224,9 @@ export class Updater {
     if (this.mode.kind === "off") return
     this.host.onWillQuit(() => {
       this.quitting = true
-      if (this.restarting && this.state.kind === "ready") this.loaded?.installAndRelaunch()
+      if (this.state.kind !== "restarting") return
+      this.keepWindows?.()
+      if (!this.loaded?.installAndRelaunch()) this.host.relaunch()
     })
     this.schedule(this.firstCheckMs, "launch")
   }
@@ -259,6 +273,7 @@ export class Updater {
     if (s.kind === "checking") return { label: "Checking for Updates…", enabled: false }
     if (s.kind === "downloading") return { label: "Downloading Update…", enabled: false }
     if (s.kind === "ready") return { label: "Restart to Update", click: () => this.restart() }
+    if (s.kind === "restarting") return { label: "Restarting to Update…", enabled: false }
     if (s.kind === "available") return { label: `Download Cherry Blossom ${s.version}…`, click: () => this.openDownload(s.version) }
     return { label: "Check for Updates…", click: () => void this.check("manual") }
   }
@@ -269,7 +284,7 @@ export class Updater {
       this.timer = null
       void this.check(trigger).then(() => {
         // Once an update waits to install, there is nothing more to look for until the next launch.
-        if (this.state.kind !== "ready" && !this.timer) this.schedule(this.checkEveryMs, "periodic")
+        if (this.state.kind !== "ready" && this.state.kind !== "restarting" && !this.timer) this.schedule(this.checkEveryMs, "periodic")
       })
     }, ms)
   }
@@ -323,6 +338,7 @@ export class Updater {
     const asked = manual || trigger === "settings"
     const s = this.state
     if (s.kind === "ready") return manual ? this.offerRestart(s.version) : undefined
+    if (s.kind === "restarting") return
     if (s.kind === "checking" || s.kind === "downloading") {
       if (manual) await this.tell(s.kind === "checking" ? "Checking for updates…" : `Downloading Cherry Blossom ${s.version}…`, "You'll be told when it's ready.")
       return
@@ -458,9 +474,10 @@ export class Updater {
    */
   restart() {
     const s = this.state
-    if (s.kind !== "ready" || this.restarting) return
+    if (s.kind !== "ready") return
     this.host.capture("desktop_update_restart", { to_version: s.version })
-    this.restarting = true
+    this.keepWindows = this.host.rememberWindows()
+    this.set({ kind: "restarting", version: s.version })
     this.host.quit()
     this.restartTimer = setTimeout(() => {
       this.restartTimer = null
@@ -469,7 +486,7 @@ export class Updater {
       this.restartTimer = setTimeout(() => {
         this.restartTimer = null
         if (this.quitting) return
-        this.restarting = false
+        this.set(s)
         void this.tell("Cherry Blossom didn't restart", "A window is still saving your work. Try again in a moment; the update also installs when you quit.")
       }, this.restartRetryMs)
     }, this.restartRetryMs)
@@ -480,10 +497,10 @@ export class Updater {
    * would ask them again) and nothing more said. The update still installs when they quit.
    */
   quitCancelled() {
-    if (!this.restarting) return
-    this.restarting = false
+    if (this.state.kind !== "restarting") return
     if (this.restartTimer) clearTimeout(this.restartTimer)
     this.restartTimer = null
+    this.set({ kind: "ready", version: this.state.version })
   }
 }
 
@@ -510,6 +527,7 @@ type Electron = typeof import("electron")
 export function electronUpdaterHost(
   electron: Pick<Electron, "app" | "autoUpdater" | "BrowserWindow" | "dialog" | "Notification" | "shell">,
   capture: UpdaterHost["capture"],
+  rememberWindows: UpdaterHost["rememberWindows"],
 ): UpdaterHost {
   const { app, BrowserWindow, dialog, Notification, shell } = electron
   const platform = process.platform
@@ -532,7 +550,7 @@ export function electronUpdaterHost(
       if (platform !== "darwin" || mode.kind === "off") return mode
       return updateMode({ ...inputs, macSigned: await macSignedWithCertificate(path.resolve(path.dirname(process.execPath), "..", "..")) })
     },
-    engine: () => loadEngine(electron.autoUpdater),
+    engine: () => loadEngine(app, electron.autoUpdater),
     async ask(box) {
       const options = { type: "info" as const, noLink: true, ...box, defaultId: box.defaultId ?? 0, cancelId: box.cancelId ?? box.buttons.length - 1 }
       const window = BrowserWindow.getFocusedWindow()
@@ -553,6 +571,9 @@ export function electronUpdaterHost(
     },
     open: (url) => void shell.openExternal(url),
     quit: () => app.quit(),
+    rememberWindows,
+    // An AppImage runs from a mount that goes with it: the file itself is what opens again.
+    relaunch: () => app.relaunch(process.env.APPIMAGE ? { execPath: process.env.APPIMAGE } : {}),
     onWillQuit: (listener) => void app.on("will-quit", listener),
     capture,
   }
@@ -565,7 +586,7 @@ function macSignedWithCertificate(bundle: string): Promise<boolean> {
   })
 }
 
-async function loadEngine(squirrel: Electron["autoUpdater"]): Promise<UpdateEngine> {
+async function loadEngine(app: Electron["app"], squirrel: Electron["autoUpdater"]): Promise<UpdateEngine> {
   const { autoUpdater: updater, BaseUpdater } = await import("electron-updater")
   // The release's full installer, never a web installer.
   if ("disableWebInstaller" in updater) updater.disableWebInstaller = true
@@ -608,8 +629,14 @@ async function loadEngine(squirrel: Electron["autoUpdater"]): Promise<UpdateEngi
     installAndRelaunch() {
       // Windows and Linux: the installer runs now, silently, and opens the new version when it's done;
       // the install electron-updater would run on quit then does nothing more. macOS: Squirrel.Mac swaps the app and opens it.
-      if (updater instanceof BaseUpdater) updater.install(true, true)
-      else updater.quitAndInstall()
+      if (updater instanceof BaseUpdater) {
+        // The new AppImage starts at once, while this one is still closing: finding the lock taken, it would leave it to this
+        // one and quit, and nothing would open. (The Windows installer waits for the app to have gone, as Squirrel.Mac does.)
+        if (process.platform === "linux") app.releaseSingleInstanceLock()
+        return updater.install(true, true)
+      }
+      updater.quitAndInstall()
+      return true
     },
   }
 }

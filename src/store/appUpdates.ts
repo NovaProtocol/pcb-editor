@@ -18,6 +18,8 @@ export type AppUpdateStatus =
   | { kind: "downloading"; version: string; percent: number | null }
   /** A newer version downloaded: a restart installs it, as quitting does. */
   | { kind: "ready"; version: string }
+  /** The restart was asked for: the app is saving, then goes and opens that version. */
+  | { kind: "restarting"; version: string }
   /** A newer version this copy can't install itself: `download` gets it, to install by hand. */
   | { kind: "available"; version: string }
 

@@ -213,6 +213,8 @@ function UpdateRow({ updates, onPicked }: { updates: AppUpdates; onPicked: () =>
         },
         true,
       )
+    case "restarting":
+      return row(spin, "Restarting to update…", `Version ${status.version} opens by itself`)
     case "available":
       return row(<Download size={15} />, "Download update", `Version ${status.version} is out`, () => {
         onPicked()
@@ -226,6 +228,14 @@ function UpdateRow({ updates, onPicked }: { updates: AppUpdates; onPicked: () =>
 /** Beside the gear once an update is found, as it would otherwise wait unseen until the app quits. */
 function UpdatePill({ updates }: { updates: AppUpdates }) {
   const { status } = updates
+  // The window stays a moment while the work is saved: the click is answered at once.
+  if (status.kind === "restarting")
+    return (
+      <span role="status" className="inline-flex h-7 shrink-0 items-center gap-1.5 rounded-full bg-chrome-2 px-2.5 text-[12px] font-medium text-ink-2">
+        <Loader2 size={13} className="animate-spin" />
+        Restarting…
+      </span>
+    )
   if (status.kind !== "ready" && status.kind !== "available") return null
   const ready = status.kind === "ready"
   return (

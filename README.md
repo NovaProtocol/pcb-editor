@@ -110,6 +110,10 @@ A daily check (once on startup if due, then every 24 hours) looks up the GitLab 
 
 The web host ships built-in 3D models for parts KiCad's 3D library has no model of, such as the radial 2.5 mm capacitor, trimmer potentiometer, CR2032 holder, micro-USB B receptacle, EG1218 slide switch, 0.96 inch I2C OLED, and the Arduino Nano, ESP32 DevKit V1, ESP32-DevKitC, WeMos D1 Mini and XIAO ESP32C3 boards. The manifest (`src/model/customModels.json`) registers them globally for every project, and the host serves each GLB read-only by the SHA-256 of its bytes, shipped in `public/builtin-models` and copied to `WEB_DIR/builtin-models` by the web build. Models already mapped from KiCad's library are unchanged, and a project's own model assignment still takes priority.
 
+### Generic IC builder
+
+The Parts panel has a built-in Generic IC builder for chips the library does not hold. It offers common packages grouped by family (DIP narrow and wide, SOIC, SSOP, TSSOP, QFN, DFN, TQFP/QFP, SOT-23, SOT-223 and TO-220) and a custom footprint mode that checks the footprint's pads number 1..N one-to-one with the pins. The dialog takes an optional Value or MPN and optional comma-separated pin names (default 1..N), previews the box symbol and pad match, and adds a project part with one placed component in a single undo step. Catalog footprints that KiCad 10.0.7 has a 3D model for are drawn with it; DIP-40 narrow and DFN-28/36/40/48 are still offered and work without a model.
+
 ### REST API
 
 All paths are relative to the site root (for example `http://127.0.0.1:7095`). JSON bodies are UTF-8; project content is a full Cherry Blossom project file string.
@@ -485,7 +489,7 @@ Every screenshot here is the editor in this repository, on its shipped examples.
       <h4>🧰 Parts</h4>
       Basic parts built in: resistors, capacitors (ceramic, electrolytic, tantalum), inductors, potentiometers, crystals, diodes, LEDs, BJTs and MOSFETs, power and ground ports, a battery and coin-cell holder, switches, a relay and a buzzer.
       <br><br>
-      Everything else is a part of the project: imported from a KiCad symbol, footprint and 3D model, or drawn in the part editor. Search understands values and packages: <code>10k 0603</code> places a 10k 0603 resistor.
+      Everything else is a part of the project: imported from a KiCad symbol, footprint and 3D model, built with the Generic IC builder for any chip package with optional pin names, or drawn in the part editor. Search understands values and packages: <code>10k 0603</code> places a 10k 0603 resistor.
     </td>
     <td width="33%" valign="top">
       <h4>✏️ Schematic</h4>

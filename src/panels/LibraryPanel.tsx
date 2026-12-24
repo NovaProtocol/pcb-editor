@@ -1,7 +1,8 @@
-import { ChevronRight, Pencil, Search, Sparkles, Trash2, Upload, X } from "lucide-react"
+import { ChevronRight, Cpu, Pencil, Search, Sparkles, Trash2, Upload, X } from "lucide-react"
 import { useEffect, useMemo, useRef, useState, type DragEvent } from "react"
 import { SymbolPreview } from "../editor/schematic/SymbolView"
 import { projectPartDefs } from "../model/customParts"
+import { isGenericIcQuery } from "../model/genericIc"
 import { CATEGORIES, PARTS } from "../model/library"
 import { unusedParts } from "../model/projectParts"
 import { searchLibrary, type PartHit } from "../model/search"
@@ -11,6 +12,7 @@ import { useProjectStore } from "../store/projectStore"
 import { PART_MIME, PRESET_MIME, useUi, useWorkstation } from "../store/uiStore"
 import { Tooltip } from "../ui/Tooltip"
 import { ImportNotice, useKicadImport } from "./ImportKicad"
+import { GenericIcDialog } from "./GenericIcDialog"
 import { IndexNotice, IndexResults, indexPicker, useIndexSearch } from "./IndexResults"
 import { KICAD_IMPORT_ACCEPT } from "./kicadImport"
 import { removeProjectParts } from "./partActions"
@@ -21,6 +23,7 @@ export function LibraryPanel() {
   const workstation = useWorkstation()
   const [query, setQuery] = useState("")
   const [active, setActive] = useState(0)
+  const [genericOpen, setGenericOpen] = useState(false)
   const placing = useUi((s) => s.placing)
   const startPlacing = useUi((s) => s.startPlacing)
   const projectParts = useProjectStore((s) => s.project?.parts)
@@ -118,7 +121,9 @@ export function LibraryPanel() {
     else if (supplier.candidates[i - hits.length - storedHits.length]) void supplierPlace.place(supplier.candidates[i - hits.length - storedHits.length])
   }
 
+  const genericSearch = searching && isGenericIcQuery(query)
   return (
+    <>
     <aside
       aria-label="Parts library"
       className={`relative flex min-h-0 min-w-0 flex-1 flex-col bg-chrome ${dropping ? "shadow-[inset_0_0_0_2px_var(--color-select)]" : ""}`}
@@ -194,6 +199,18 @@ export function LibraryPanel() {
           )}
         </label>
         {/* The tab's own action, in the tab: the panel carries everything it does wherever the dock puts it. */}
+        <Tooltip label="Generic IC" hint="Any package and pin count, with a numbered box symbol">
+          <button
+            type="button"
+            disabled={viewer}
+            onClick={() => setGenericOpen(true)}
+            className="mt-1.5 flex h-7 w-full items-center gap-1.5 rounded-[var(--radius-ctl)] px-2 text-left text-[12px] text-ink-2 transition-colors enabled:hover:bg-chrome-2 enabled:hover:text-ink disabled:opacity-50"
+          >
+            <Cpu size={13} className="shrink-0 text-ink-3" />
+            <span className="truncate">Generic IC</span>
+          </button>
+        </Tooltip>
+        {/* Built-in actions: the Generic IC builder above, and KiCad import below. */}
         <Tooltip label="Import KiCad part" hint="Symbol, footprint and 3D model files, or a zip of them">
           <button
             type="button"
@@ -213,6 +230,22 @@ export function LibraryPanel() {
       <div ref={listRef} aria-disabled={viewer} className={`scroll-thin min-h-0 flex-1 overflow-y-auto px-2 pb-4 ${viewer ? "opacity-60" : ""}`}>
         {searching ? (
           <>
+            {genericSearch && (
+              <button
+                type="button"
+                disabled={viewer}
+                onClick={() => setGenericOpen(true)}
+                className="mb-1 flex w-full items-center gap-2.5 rounded-[8px] px-1.5 py-1.5 text-left transition-colors enabled:hover:bg-surface disabled:opacity-50"
+              >
+                <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-[6px] bg-paper">
+                  <Cpu size={18} className="text-ink-2" />
+                </span>
+                <span className="min-w-0 flex-1">
+                  <span className="block truncate text-[13px] font-[600] text-ink">Generic IC</span>
+                  <span className="block truncate text-[11.5px] text-ink-2">Any package and pin count, with a numbered box symbol</span>
+                </span>
+              </button>
+            )}
             {hits.length > 0 && (
               <p className="px-1.5 pb-1 pt-1 text-[11.5px] text-ink-3">
                 {hits[0].partial ? "No exact match. Closest parts:" : `${hits.length} ${hits.length === 1 ? "part" : "parts"}`}
@@ -312,6 +345,8 @@ export function LibraryPanel() {
             : 'These are the basic parts. Search finds any other by name or number, like "NE555", or by value and package, like "10k 0603". Click a part, then the schematic, to place it.'}
       </p>
     </aside>
+    {genericOpen && <GenericIcDialog onClose={() => setGenericOpen(false)} />}
+    </>
   )
 }
 

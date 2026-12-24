@@ -1,0 +1,279 @@
+import { afterEach, beforeEach, describe, expect, it } from "vitest"
+import {
+  agentBridgeToolAllowed,
+  agentLink,
+  agentPrompt,
+  bridgeStateOnActivity,
+  bridgeStateOnCreated,
+  bridgeStateOnEnded,
+  bridgeStateOnProjectChanged,
+  bridgeStateOnStart,
+  bridgeStatusLabel,
+  executeAgentTool,
+  initialAgentBridgeState,
+  normalizeCallToolResult,
+  scopeAgentToolArgs,
+  scopedCallHost,
+} from "../web/agentBridge"
+import { addComponent, createProject } from "../src/model/ops"
+import { setLookRenderer, type Board3dView, type LookImage, type LookRenderer } from "../src/ai/vision/encode"
+import { projectRecord, type OutgoingBatch, type ProjectRecord, type ProjectStorage, type StoredProject } from "../src/store/storage"
+import { serializeProject } from "../src/model/projectFile"
+import type { Project } from "../src/model/types"
+
+// The temporary agent link, client side: capability checks, scoped arguments, session state,
+// and running the editor's own project tools through a one-project host.
+
+const PICTURE: LookImage = { mediaType: "image/png", base64: Buffer.from("bridge-picture").toString("base64"), width: 320, height: 240, bytes: 14 }
+
+interface DrawCall {
+  kind: "svg" | "3d"
+  svg?: string
+  view?: Board3dView
+}
+
+let draws: DrawCall[] = []
+const fakeRenderer: LookRenderer = {
+  async svg(svg, size) {
+    draws.push({ kind: "svg", svg })
+    return { ...PICTURE, width: size.width, height: size.height }
+  },
+  async board3d(_project, view, size) {
+    draws.push({ kind: "3d", view })
+    return { ...PICTURE, width: size.width, height: size.height }
+  },
+}
+
+beforeEach(() => {
+  draws = []
+  setLookRenderer(fakeRenderer)
+})
+afterEach(() => setLookRenderer(undefined))
+
+/** One project in memory, as the page's server storage holds it. */
+function storedBoard(id = "p-1", name = "Agent Board") {
+  let project = createProject(name)
+  let revision = 1
+  let content = serializeProject(project)
+  const pushes: { id: string; batch: OutgoingBatch }[] = []
+  const replaces: { id: string; baseRevision: number; record: ProjectRecord }[] = []
+  const stored = (): StoredProject => ({
+    id,
+    content,
+    revision,
+    formatVersion: projectRecord(project).formatVersion,
+    role: "owner",
+    createdAt: 1_000,
+    updatedAt: 2_000,
+  })
+  const storage = {
+    location: "folder" as const,
+    watchList: () => () => {},
+    load: async (wanted: string) => (wanted === id ? stored() : null),
+    create: async () => {
+      throw new Error("create is not available on the temporary link")
+    },
+    push: async (wanted: string, batch: OutgoingBatch) => {
+      pushes.push({ id: wanted, batch })
+      if (wanted !== id) return { ok: false as const, reason: "forbidden" as const }
+      revision += 1
+      return { ok: true as const, revision }
+    },
+    replace: async (wanted: string, baseRevision: number, record: ProjectRecord) => {
+      replaces.push({ id: wanted, baseRevision, record })
+      if (wanted !== id) return { ok: false as const, reason: "forbidden" as const }
+      if (baseRevision !== revision) return { ok: false as const, reason: "conflict" as const }
+      content = record.content
+      revision += 1
+      return { ok: true as const, revision }
+    },
+    watchChanges: () => () => {},
+    remove: async () => {},
+  } satisfies Pick<ProjectStorage, "location" | "watchList" | "load" | "create" | "push" | "replace" | "watchChanges" | "remove">
+  return { id, storage: storage as unknown as ProjectStorage, pushes, replaces, setProject: (next: Project) => { project = next; content = serializeProject(next) } }
+}
+
+describe("temporary agent capability", () => {
+  it("allows project tools and excludes admin, export and guide tools", () => {
+    for (const name of ["look", "get_design", "get_wiring", "search_parts", "run_checks", "simulate", "add_component", "update_project"]) {
+      expect(agentBridgeToolAllowed(name), name).toBe(true)
+    }
+    for (const name of ["list_projects", "create_project", "delete_project", "export_files", "read_guide"]) {
+      expect(agentBridgeToolAllowed(name), name).toBe(false)
+    }
+    expect(agentBridgeToolAllowed("not_a_tool")).toBe(false)
+  })
+
+  it("forces project_id to the bound project and refuses another or a bad shape", () => {
+    expect(scopeAgentToolArgs("look", { target: "schematic" }, "p-1")).toEqual({
+      ok: true,
+      args: { target: "schematic", project_id: "p-1" },
+    })
+    expect(scopeAgentToolArgs("update_project", { name: "Renamed" }, "p-1")).toEqual({
+      ok: true,
+      args: { name: "Renamed", project_id: "p-1" },
+    })
+    expect(scopeAgentToolArgs("get_design", { project_id: "p-2" }, "p-1")).toEqual({
+      ok: false,
+      status: 403,
+      error: "This link is bound to project p-1 and cannot access another project.",
+    })
+    expect(scopeAgentToolArgs("get_design", [], "p-1")).toEqual({ ok: false, status: 400, error: "Tool arguments must be a JSON object." })
+    expect(scopeAgentToolArgs("list_projects", {}, "p-1")).toMatchObject({ ok: false, status: 403 })
+    expect(scopeAgentToolArgs("nope", {}, "p-1")).toMatchObject({ ok: false, status: 404 })
+  })
+
+  it("makes a host that cannot list, create or write another project, or export", () => {
+    const board = storedBoard()
+    const host = scopedCallHost(board.id, board.storage, "https://example.test/")
+    expect("saveExport" in host).toBe(false)
+    expect(host.projectUrl(board.id)).toBe("https://example.test/p/p-1")
+    return (async () => {
+      expect((await host.projects.list()).map((p) => p.id)).toEqual([board.id])
+      expect(await host.projects.load("p-2")).toBeNull()
+      expect((await host.projects.load(board.id))?.id).toBe(board.id)
+      await expect(host.projects.create({ name: "New", description: "", componentCount: 0, content: "{}", formatVersion: 1 })).rejects.toThrow(/limited to the open project/)
+      expect(await host.projects.push("p-2", { clientId: "c", batch: 1, changes: [], formatVersion: 1, componentCount: 0 })).toEqual({ ok: false, reason: "forbidden" })
+      expect(await host.projects.replace("p-2", 1, { name: "New", description: "", componentCount: 0, content: "{}", formatVersion: 1 })).toEqual({ ok: false, reason: "forbidden" })
+      expect(board.pushes).toHaveLength(0)
+      expect(board.replaces).toHaveLength(0)
+    })()
+  })
+
+  it("normalizes tool text and image content", () => {
+    expect(normalizeCallToolResult({ content: [{ type: "text", text: "one" }, { type: "text", text: "two" }, { type: "image", data: "abc", mimeType: "image/png" }] })).toEqual({
+      result: "one\ntwo",
+      images: [{ mediaType: "image/png", base64: "abc" }],
+    })
+    expect(normalizeCallToolResult({ content: [{ type: "text", text: "bad" }], isError: true })).toEqual({ result: "bad", isError: true })
+  })
+})
+
+describe("temporary agent session state", () => {
+  it("moves from starting to active to ended and drops the token on end", () => {
+    const project = { id: "p-1", name: "Agent Board", description: "One board" }
+    const started = bridgeStateOnStart(project)
+    expect(started).toMatchObject({ phase: "starting", projectId: "p-1", projectName: "Agent Board", session: null })
+    expect(bridgeStatusLabel(started)).toBe("Starting…")
+
+    const created = bridgeStateOnCreated(
+      started,
+      { id: "s-1", token: "tok", path: "/agent/tok", project, expiresAt: 5_000, ttlMs: 40_000 },
+      "https://example.test/",
+      1_000,
+    )
+    expect(created.phase).toBe("active")
+    expect(created.session).toMatchObject({ id: "s-1", token: "tok", link: "https://example.test/agent/tok", projectId: "p-1" })
+    expect(created.session?.expiresAt).toBe(5_000)
+    expect(bridgeStatusLabel(created)).toBe("Waiting for an agent")
+
+    const working = bridgeStateOnActivity(created, { agentCalls: 3, pendingRequests: 1 }, 9_000, 2_000)
+    expect(working.session?.expiresAt).toBe(9_000)
+    expect(working.activity).toMatchObject({ agentCalls: 3, pendingRequests: 1 })
+    expect(bridgeStatusLabel(working)).toBe("Agent working…")
+    const connected = bridgeStateOnActivity(created, { agentCalls: 3, pendingRequests: 0 }, 9_000, 2_000)
+    expect(bridgeStatusLabel(connected)).toBe("Connected")
+
+    const ended = bridgeStateOnEnded(working, "stopped", "Sharing was stopped.")
+    expect(ended).toMatchObject({ phase: "ended", session: null, endReason: "stopped", error: "Sharing was stopped." })
+    expect(ended.activity.pendingRequests).toBe(0)
+    expect(bridgeStatusLabel(ended)).toBe("Ended")
+    const failed = bridgeStateOnEnded(working, "error", "Offline")
+    expect(failed).toMatchObject({ phase: "error", session: null, error: "Offline" })
+    expect(bridgeStatusLabel(failed)).toBe("Couldn't start")
+  })
+
+  it("resets state for another project and keeps it when the same project stays open", () => {
+    const project = { id: "p-1", name: "Agent Board", description: "" }
+    const created = bridgeStateOnCreated(
+      bridgeStateOnStart(project),
+      { id: "s-1", token: "tok", path: "/agent/tok", project, expiresAt: 5_000, ttlMs: 40_000 },
+      "https://example.test",
+      1_000,
+    )
+    expect(bridgeStateOnProjectChanged(created, { id: "p-1", name: "Renamed" })).toBe(created)
+    const other = bridgeStateOnProjectChanged(created, { id: "p-2", name: "Other" })
+    expect(other).toMatchObject({ phase: "idle", projectId: "p-2", projectName: "Other", session: null })
+    expect(other.session).toBeNull()
+    expect(bridgeStateOnProjectChanged(created, null)).toMatchObject({ phase: "idle", projectId: null, session: null })
+    expect(initialAgentBridgeState().phase).toBe("idle")
+  })
+
+  it("builds the link and a short prompt naming the project and temporary scope", () => {
+    expect(agentLink("https://example.test/", "tok")).toBe("https://example.test/agent/tok")
+    expect(agentLink("https://example.test", "tok")).toBe("https://example.test/agent/tok")
+    const prompt = agentPrompt("Agent Board", "https://example.test/agent/tok")
+    expect(prompt).toContain("https://example.test/agent/tok")
+    expect(prompt).toContain('"Agent Board"')
+    expect(prompt).toMatch(/temporary/)
+  })
+})
+
+describe("the editor's tools behind the temporary link", () => {
+  it("draws pictures for look (schematic, PCB and 3D) and returns them as relayable images", async () => {
+    const board = storedBoard()
+    const schematic = await executeAgentTool({ projectId: board.id, name: "look", args: { target: "schematic" }, storage: board.storage })
+    expect(schematic.isError).toBeUndefined()
+    expect(schematic.result).toContain("schematic")
+    expect(schematic.images).toHaveLength(1)
+    expect(schematic.images?.[0]).toMatchObject({ mediaType: "image/png", base64: PICTURE.base64 })
+    expect(draws[0]).toMatchObject({ kind: "svg" })
+    expect(draws[0].svg).toContain("<svg")
+
+    const pcb = await executeAgentTool({ projectId: board.id, name: "look", args: { target: "pcb" }, storage: board.storage })
+    expect(pcb.isError).toBeUndefined()
+    expect(pcb.images).toHaveLength(1)
+    expect(pcb.result).toContain("PCB")
+    expect(draws.filter((d) => d.kind === "svg")).toHaveLength(2)
+
+    const placed = addComponent(createProject("Agent Board"), "resistor", { sch: { x: 0, y: 0, rot: 0 }, pcb: { x: 0, y: 0, rot: 0 } })
+    const withPart: Project = {
+      ...placed.project,
+      components: placed.project.components.map((c) => (c.id === placed.component.id ? { ...c, pcb: { ...c.pcb, x: 0, y: 0, placed: true } } : c)),
+    }
+    const board3d = storedBoard()
+    board3d.setProject(withPart)
+    const three = await executeAgentTool({ projectId: board3d.id, name: "look", args: { target: "3d", side: "top" }, storage: board3d.storage })
+    expect(three.isError).toBeUndefined()
+    expect(three.images).toHaveLength(1)
+    expect(three.result).toContain("3D")
+    expect(draws.at(-1)).toMatchObject({ kind: "3d", view: "top" })
+  })
+
+  it("runs design, wiring, parts and checks tools on the bound project with project_id filled in", async () => {
+    const board = storedBoard()
+    const design = await executeAgentTool({ projectId: board.id, name: "get_design", args: {}, storage: board.storage })
+    expect(design.isError).toBeUndefined()
+    expect(design.result).toContain("Agent Board")
+    const wiring = await executeAgentTool({ projectId: board.id, name: "get_wiring", args: {}, storage: board.storage })
+    expect(wiring.isError).toBeUndefined()
+    expect(wiring.result.length).toBeGreaterThan(0)
+    const parts = await executeAgentTool({ projectId: board.id, name: "search_parts", args: { query: "resistor" }, storage: board.storage })
+    expect(parts.isError).toBeUndefined()
+    expect(parts.result.toLowerCase()).toContain("resistor")
+    const checks = await executeAgentTool({ projectId: board.id, name: "run_checks", args: {}, storage: board.storage })
+    expect(checks.isError).toBeUndefined()
+    expect(checks.result.length).toBeGreaterThan(0)
+  })
+
+  it("edits the bound project and refuses another project or an admin tool", async () => {
+    const board = storedBoard()
+    const added = await executeAgentTool({ projectId: board.id, name: "add_component", args: { part_id: "resistor", x: 0, y: 0 }, storage: board.storage })
+    expect(added.isError, added.result).toBeUndefined()
+    expect(added.result).toMatch(/R1|resistor/i)
+    expect(board.pushes).toHaveLength(1)
+    expect(board.pushes[0].id).toBe(board.id)
+    expect(board.pushes[0].batch.changes.length).toBeGreaterThan(0)
+
+    const wrong = await executeAgentTool({ projectId: board.id, name: "get_design", args: { project_id: "p-2" }, storage: board.storage })
+    expect(wrong.isError).toBe(true)
+    expect(wrong.result).toContain("bound to project p-1")
+    const admin = await executeAgentTool({ projectId: board.id, name: "list_projects", args: {}, storage: board.storage })
+    expect(admin.isError).toBe(true)
+    expect(admin.result).toContain("not available")
+    const exported = await executeAgentTool({ projectId: board.id, name: "export_files", args: { format: "gerber" }, storage: board.storage })
+    expect(exported.isError).toBe(true)
+    expect(board.pushes).toHaveLength(1)
+    expect(board.replaces).toHaveLength(0)
+  })
+})

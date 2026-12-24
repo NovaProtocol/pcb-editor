@@ -25,7 +25,7 @@ function freePort() {
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
 
-async function startServer({ dataDir, port, mcpEnabled = "true" }) {
+async function startServer({ dataDir, port, mcpEnabled = "true", extraEnv = {} }) {
   const child = spawn(process.execPath, [SERVER], {
     cwd: ROOT,
     env: {
@@ -35,12 +35,16 @@ async function startServer({ dataDir, port, mcpEnabled = "true" }) {
       PORT: String(port),
       BIND: "127.0.0.1",
       MCP_ENABLED: mcpEnabled,
+      ...extraEnv,
     },
     stdio: ["ignore", "pipe", "pipe"],
   })
   let logs = ""
   child.stdout.on("data", (chunk) => (logs += chunk.toString()))
   child.stderr.on("data", (chunk) => (logs += chunk.toString()))
+  child.on("exit", (code, signal) => {
+    if (code !== 0 && code !== null) console.error(`Server exited (${code}/${signal})\n${logs}`)
+  })
   const base = `http://127.0.0.1:${port}`
   const deadline = Date.now() + 15_000
   for (;;) {
@@ -308,14 +312,224 @@ async function main() {
     assert.equal(mcpReplaced.revision, 4)
     check("MCP get/list/replace tools")
 
+    // ---------- ephemeral agent bridge ----------
+    const agentPost = (path, body) =>
+      jsonRequest(`${base}${path}`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        ...(body !== undefined && { body: JSON.stringify(body) }),
+      })
+    const agentGet = (path, headers) => jsonRequest(`${base}${path}`, headers ? { headers } : undefined)
+    const startAgentTool = (token, name, args) =>
+      fetch(`${base}/agent/${token}/tools/${name}`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify(args ?? {}),
+      })
+    const waitForRequests = async (sessionId, after, count = 1, timeoutMs = 2000) => {
+      const deadline = Date.now() + timeoutMs
+      let last
+      while (Date.now() < deadline) {
+        last = await agentGet(`/api/agent/sessions/${sessionId}/requests?after=${after}`)
+        if (last.status === 200 && last.body.requests.length >= count) return last
+        await sleep(10)
+      }
+      return last
+    }
+
+    const missingProject = await agentPost("/api/agent/sessions", {})
+    assert.equal(missingProject.status, 400)
+    const unknownProject = await agentPost("/api/agent/sessions", { projectId: "no-such-project" })
+    assert.equal(unknownProject.status, 404)
+    const createdSession = await agentPost("/api/agent/sessions", { projectId: id })
+    assert.equal(createdSession.status, 200)
+    const agentSession = createdSession.body
+    assert.ok(agentSession.id)
+    assert.ok(agentSession.token)
+    assert.equal(agentSession.path, `/agent/${agentSession.token}`)
+    assert.deepEqual(agentSession.project, { id, name: "Test Board Renamed", description: "Replaced over MCP" })
+    assert.ok(agentSession.expiresAt > Date.now())
+    assert.ok(agentSession.ttlMs >= 250)
+    check("agent session create validation and response")
+
+    const heartbeat = await agentPost(`/api/agent/sessions/${agentSession.id}/heartbeat`)
+    assert.equal(heartbeat.status, 200)
+    assert.equal(heartbeat.body.status, "active")
+    assert.equal(heartbeat.body.project.id, id)
+    assert.ok(heartbeat.body.expiresAt >= agentSession.expiresAt)
+    check("agent session heartbeat")
+
+    const root = await agentGet(agentSession.path)
+    assert.equal(root.status, 200)
+    assert.equal(root.body.project.id, id)
+    assert.equal(root.body.scope.onlyProject, true)
+    assert.match(root.body.scope.summary, new RegExp(id))
+    assert.equal(typeof root.body.expiresAt, "string")
+    assert.ok(root.body.endpoints.some((e) => e.path.endsWith("/project")))
+    assert.ok(root.body.endpoints.some((e) => e.path.endsWith("/tools")))
+    const examplesText = root.body.examples.join("\n")
+    assert.match(examplesText, /curl/)
+    for (const name of ["look", "get_wiring", "search_parts", "run_checks", "get_design"]) assert.match(examplesText, new RegExp(name))
+    assert.match(root.body.instructions, /project/i)
+    const rootMarkdown = await agentGet(agentSession.path, { accept: "text/markdown" })
+    assert.equal(rootMarkdown.status, 200)
+    assert.match(rootMarkdown.headers.get("content-type") ?? "", /text\/markdown/)
+    assert.match(rootMarkdown.body, /# Cherry Blossom temporary agent access/)
+    const rootBadToken = await agentGet(`/agent/${"x".repeat(32)}`)
+    assert.equal(rootBadToken.status, 401)
+    check("agent root self-describing instructions and markdown")
+
+    const projectRead = await agentGet(`${agentSession.path}/project`)
+    assert.equal(projectRead.status, 200)
+    assert.equal(projectRead.body.id, id)
+    assert.equal(projectRead.body.revision, 4)
+    assert.equal(projectRead.body.url, `/p/${id}`)
+    const changesRead = await agentGet(`${agentSession.path}/changes?after=3`)
+    assert.equal(changesRead.status, 200)
+    assert.equal(changesRead.body.type, "batches")
+    const toolsRead = await agentGet(`${agentSession.path}/tools`)
+    assert.equal(toolsRead.status, 200)
+    const toolNames = toolsRead.body.tools.map((t) => t.name)
+    for (const name of ["look", "get_design", "get_wiring", "search_parts", "run_checks", "simulate", "update_project"]) assert.ok(toolNames.includes(name), `tool ${name} should be listed`)
+    for (const name of ["list_projects", "create_project", "delete_project", "export_files", "read_guide"]) assert.ok(!toolNames.includes(name), `tool ${name} should not be listed`)
+    for (const t of toolsRead.body.tools) assert.ok(!("project_id" in (t.inputSchema.properties ?? {})), `${t.name} should strip project_id`)
+    check("agent project read, changes and tool catalogue")
+
+    const other = await callTool(base, "create_project", { name: "Other Board", description: "Not shared" })
+    const otherId = other.id
+    assert.equal((await jsonRequest(`${base}/api/projects`)).body.length, 2)
+    const originalFile = JSON.parse((await jsonRequest(`${base}/api/projects/${id}`)).body.content)
+    originalFile.project.name = "Test Board via agent"
+    originalFile.project.description = "Agent edited"
+    const editedContent = JSON.stringify(originalFile)
+    const putMismatch = await jsonRequest(`${base}${agentSession.path}/project`, {
+      method: "PUT",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ projectId: otherId, content: editedContent }),
+    })
+    assert.equal(putMismatch.status, 403)
+    const putConflict = await jsonRequest(`${base}${agentSession.path}/project`, {
+      method: "PUT",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ baseRevision: 3, content: editedContent }),
+    })
+    assert.equal(putConflict.status, 409)
+    const putProject = await jsonRequest(`${base}${agentSession.path}/project`, {
+      method: "PUT",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ baseRevision: 4, content: editedContent, name: "Test Board via agent", description: "Agent edited" }),
+    })
+    assert.equal(putProject.status, 200)
+    assert.equal(putProject.body.ok, true)
+    assert.equal(putProject.body.revision, 5)
+    const afterPut = await jsonRequest(`${base}/api/projects/${id}`)
+    assert.equal(afterPut.body.revision, 5)
+    assert.equal(JSON.parse(afterPut.body.content).project.name, "Test Board via agent")
+    const otherRead = await jsonRequest(`${base}/api/projects/${otherId}`)
+    assert.equal(JSON.parse(otherRead.body.content).project.name, "Other Board")
+    check("agent project replace with validation, revision and project id scope")
+
+    const adminCalls = ["list_projects", "create_project", "delete_project", "get_project", "replace_project", "export_files", "read_guide"]
+    for (const name of adminCalls) {
+      const refused = await startAgentTool(agentSession.token, name, {})
+      assert.equal(refused.status, 403, `${name} should be refused with 403`)
+      await refused.text()
+    }
+    const unknownTool = await startAgentTool(agentSession.token, "no_such_tool", {})
+    assert.equal(unknownTool.status, 404)
+    await unknownTool.text()
+    const mismatchTool = await startAgentTool(agentSession.token, "get_design", { project_id: otherId })
+    assert.equal(mismatchTool.status, 403)
+    await mismatchTool.text()
+    check("agent admin/unknown tools refused and other project rejected")
+
+    const pendingDesign = startAgentTool(agentSession.token, "get_design", {})
+    const pollOne = await waitForRequests(agentSession.id, 0)
+    assert.equal(pollOne.status, 200)
+    assert.equal(pollOne.body.requests.length, 1)
+    const firstRequest = pollOne.body.requests[0]
+    assert.equal(firstRequest.name, "get_design")
+    assert.equal(firstRequest.args.project_id, id)
+    const postResult = await agentPost(`/api/agent/sessions/${agentSession.id}/results/${firstRequest.id}`, { result: "PROJECT TEXT" })
+    assert.equal(postResult.status, 200)
+    const designResponse = await pendingDesign
+    assert.equal(designResponse.status, 200)
+    assert.deepEqual(await designResponse.json(), { result: "PROJECT TEXT" })
+    const pollAfter = await agentGet(`/api/agent/sessions/${agentSession.id}/requests?after=${firstRequest.seq}`)
+    assert.deepEqual(pollAfter.body.requests, [])
+    const pendingLook = startAgentTool(agentSession.token, "look", { target: "schematic", detail: "normal" })
+    const pollLook = await waitForRequests(agentSession.id, firstRequest.seq)
+    assert.equal(pollLook.body.requests.length, 1)
+    const lookRequest = pollLook.body.requests[0]
+    assert.equal(lookRequest.name, "look")
+    assert.equal(lookRequest.args.target, "schematic")
+    assert.equal(lookRequest.args.project_id, id)
+    const tinyPng = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAFgwJ/lZc1WQAAAABJRU5ErkJggg=="
+    const lookResult = await agentPost(`/api/agent/sessions/${agentSession.id}/results/${lookRequest.id}`, {
+      result: "PICTURE TEXT",
+      images: [{ mediaType: "image/png", base64: tinyPng, width: 100, height: 80 }],
+    })
+    assert.equal(lookResult.status, 200)
+    const lookResponse = await pendingLook
+    assert.equal(lookResponse.status, 200)
+    const lookBody = await lookResponse.json()
+    assert.equal(lookBody.result, "PICTURE TEXT")
+    assert.equal(lookBody.images.length, 1)
+    assert.equal(lookBody.images[0].mediaType, "image/png")
+    assert.equal(lookBody.images[0].base64, tinyPng)
+    assert.equal(lookBody.images[0].width, 100)
+    const activity = await agentPost(`/api/agent/sessions/${agentSession.id}/heartbeat`)
+    assert.ok(activity.body.activity.agentCalls >= 4)
+    assert.ok(activity.body.activity.lastAgentCallAt > 0)
+    assert.ok(activity.body.activity.lastToolAt > 0)
+    assert.equal(activity.body.activity.pendingRequests, 0)
+    check("agent fake client relay text and base64 image")
+
+    const pendingBeforeRevoke = startAgentTool(agentSession.token, "run_checks", {})
+    const revokePoll = await waitForRequests(agentSession.id, lookRequest.seq)
+    assert.equal(revokePoll.body.requests.length, 1)
+    assert.equal(revokePoll.body.requests[0].name, "run_checks")
+    const revoke = await agentPost(`/api/agent/sessions/${agentSession.id}/revoke`)
+    assert.equal(revoke.status, 200)
+    const revokedCall = await pendingBeforeRevoke
+    assert.equal(revokedCall.status, 410)
+    await revokedCall.text()
+    assert.equal((await agentGet(agentSession.path)).status, 410)
+    assert.equal((await agentGet(`${agentSession.path}/project`)).status, 410)
+    assert.equal((await agentGet(`/api/agent/sessions/${agentSession.id}/requests?after=0`)).status, 410)
+    assert.equal((await agentPost(`/api/agent/sessions/${agentSession.id}/heartbeat`)).status, 410)
+    check("agent revoke ends token and fails pending calls")
+
+    const sessionOne = (await agentPost("/api/agent/sessions", { projectId: id })).body
+    const sessionTwo = (await agentPost("/api/agent/sessions", { projectId: otherId })).body
+    assert.equal((await agentGet(sessionOne.path)).status, 410)
+    const otherRoot = await agentGet(sessionTwo.path)
+    assert.equal(otherRoot.status, 200)
+    assert.equal(otherRoot.body.project.id, otherId)
+    const otherProject = await agentGet(`${sessionTwo.path}/project`)
+    assert.equal(otherProject.status, 200)
+    assert.equal(otherProject.body.id, otherId)
+    assert.equal((await agentGet(sessionOne.path)).status, 410)
+    assert.equal((await agentGet(`${sessionOne.path}/project`)).status, 410)
+    assert.equal((await agentGet("/agent")).status, 401)
+    assert.equal((await agentGet("/agent/")).status, 401)
+    check("new session revokes old and only bound project is reachable")
+
+    await jsonRequest(`${base}/api/projects/${otherId}`, { method: "DELETE" })
+    assert.equal((await jsonRequest(`${base}/api/projects`)).body.length, 1)
+    const persistedSession = (await agentPost("/api/agent/sessions", { projectId: id })).body
+    assert.ok(persistedSession.token)
+    check("other project cleanup and session for restart test")
+
     await server.stop()
     const port2 = await freePort()
     server = await startServer({ dataDir, port: port2, mcpEnabled: "true" })
     const base2 = server.base
     const persisted = await jsonRequest(`${base2}/api/projects/${id}`)
     assert.equal(persisted.status, 200)
-    assert.equal(persisted.body.revision, 4)
-    assert.equal(JSON.parse(persisted.body.content).project.description, "Replaced over MCP")
+    assert.equal(persisted.body.revision, 5)
+    assert.equal(JSON.parse(persisted.body.content).project.name, "Test Board via agent")
+    assert.equal(JSON.parse(persisted.body.content).project.description, "Agent edited")
     const persistedModel = await fetch(`${base2}/api/models/${modelId}`)
     assert.equal(persistedModel.status, 200)
     assert.deepEqual(Buffer.from(await persistedModel.arrayBuffer()), modelBytes)
@@ -325,6 +539,12 @@ async function main() {
     const persistedList = await callTool(base2, "list_projects", {})
     assert.equal(persistedList.length, 1)
     check("persistence across server restart (projects and model files)")
+
+    const staleToken = await jsonRequest(`${base2}${persistedSession.path}`)
+    assert.ok([401, 410].includes(staleToken.status), `agent session should not survive restart, got ${staleToken.status}`)
+    const staleHeartbeat = await jsonRequest(`${base2}/api/agent/sessions/${persistedSession.id}/heartbeat`, { method: "POST" })
+    assert.ok([404, 410].includes(staleHeartbeat.status))
+    check("agent session memory is not persisted across restart")
 
     const deleted = await callTool(base2, "delete_project", { id })
     assert.equal(deleted.ok, true)
@@ -347,6 +567,68 @@ async function main() {
       await server.stop()
       server = null
       check(`MCP_ENABLED=${value} returns 404 and keeps REST running`)
+    }
+
+    // Short TTL and tool timeout behaviour, on a dedicated server.
+    const shortData = await mkdtemp(path.join(os.tmpdir(), "pcb-editor-agent-test-"))
+    try {
+      const timeoutPort = await freePort()
+      server = await startServer({
+        dataDir: shortData,
+        port: timeoutPort,
+        extraEnv: { AGENT_SESSION_TTL_MS: "5000", AGENT_TOOL_TIMEOUT_MS: "150" },
+      })
+      const timeoutBase = server.base
+      const timeoutProject = await callTool(timeoutBase, "create_project", { name: "Timeout Board" })
+      const timeoutSession = (await jsonRequest(`${timeoutBase}/api/agent/sessions`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ projectId: timeoutProject.id }),
+      })).body
+      const timedOut = await fetch(`${timeoutBase}/agent/${timeoutSession.token}/tools/get_design`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: "{}",
+      })
+      assert.equal(timedOut.status, 504)
+      assert.equal(typeof (await timedOut.json()).error, "string")
+      await server.stop()
+      server = null
+      check("agent tool call times out when the editor does not answer")
+
+      const expiryPort = await freePort()
+      server = await startServer({
+        dataDir: shortData,
+        port: expiryPort,
+        extraEnv: { AGENT_SESSION_TTL_MS: "300", AGENT_TOOL_TIMEOUT_MS: "5000" },
+      })
+      const expiryBase = server.base
+      const expirySession = (await jsonRequest(`${expiryBase}/api/agent/sessions`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ projectId: timeoutProject.id }),
+      })).body
+      await sleep(120)
+      const extended = (await jsonRequest(`${expiryBase}/api/agent/sessions/${expirySession.id}/heartbeat`, { method: "POST" })).body
+      assert.ok(extended.expiresAt > expirySession.expiresAt)
+      await sleep(220)
+      // Still alive because the heartbeat refreshed the TTL.
+      assert.equal((await jsonRequest(`${expiryBase}${expirySession.path}`)).status, 200)
+      const expiringCall = fetch(`${expiryBase}/agent/${expirySession.token}/tools/get_design`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: "{}",
+      })
+      const expiryResponse = await expiringCall
+      assert.equal(expiryResponse.status, 410)
+      await expiryResponse.text()
+      assert.ok([401, 410].includes((await jsonRequest(`${expiryBase}${expirySession.path}`)).status))
+      assert.ok([401, 410].includes((await jsonRequest(`${expiryBase}/agent/${expirySession.token}/project`)).status))
+      await server.stop()
+      server = null
+      check("agent session TTL expiry ends access and pending calls")
+    } finally {
+      await rm(shortData, { recursive: true, force: true })
     }
 
     console.log(`\n${checks.length} checks passed`)

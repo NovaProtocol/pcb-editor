@@ -1,5 +1,6 @@
-import { FolderTree, Package, Sparkles } from "lucide-react"
+import { FolderTree, Link2, Package, Sparkles } from "lucide-react"
 import type { ReactNode } from "react"
+import { agentBridgeCapability } from "../store/agentBridge"
 import { useUi } from "../store/uiStore"
 import { Tooltip } from "../ui/Tooltip"
 import { toggleProject } from "./MenuBar"
@@ -10,13 +11,20 @@ import { toggleProject } from "./MenuBar"
  * away, the rail staying, so the canvas has the room.
  */
 export function ActivityRail() {
+  const bridge = agentBridgeCapability()
   const sakura = useUi((s) => s.copilotOpen)
   const project = useUi((s) => s.leftPanel === "project" && !s.copilotOpen)
   const parts = useUi((s) => s.leftPanel === "parts" && !s.copilotOpen)
   return (
     <nav aria-label="Left panels" className="flex w-10 shrink-0 flex-col items-center gap-1 border-r border-line bg-chrome py-1.5">
-      <RailButton label="Sakura" hint="Your AI copilot" shortcut="⌃L" active={sakura} onClick={() => useUi.getState().toggleCopilot()}>
-        <Sparkles size={16} className="text-brand" />
+      <RailButton
+        label={bridge ? "Agents" : "Sakura"}
+        hint={bridge ? "Temporary link for an agent on the open project" : "Your AI copilot"}
+        shortcut="⌃L"
+        active={sakura}
+        onClick={() => (bridge ? bridge.toggle() : useUi.getState().toggleCopilot())}
+      >
+        {bridge ? <Link2 size={16} className="text-ink-2" /> : <Sparkles size={16} className="text-brand" />}
       </RailButton>
       <RailButton label="Project" hint="Sheets, blocks, components and outputs" active={project} onClick={toggleProject}>
         <FolderTree size={16} />

@@ -1,0 +1,255 @@
+import { Check, Copy, Link2, LoaderCircle, Unplug, X } from "lucide-react"
+import { useEffect, useState } from "react"
+import { useProjectStore } from "../src/store/projectStore"
+import { useUi } from "../src/store/uiStore"
+import { Button, IconButton } from "../src/ui/controls"
+import {
+  agentPrompt,
+  agentBridgeProjectChanged,
+  bridgeStatusLabel,
+  disableAgents,
+  enableAgents,
+  openAgents,
+  panelMounted,
+  useAgentBridge,
+  type AgentBridgeState,
+} from "./agentBridge"
+
+const ago = (at: number): string => {
+  const seconds = Math.max(0, Math.round((Date.now() - at) / 1000))
+  if (seconds < 5) return "just now"
+  if (seconds < 60) return `${seconds}s ago`
+  const minutes = Math.round(seconds / 60)
+  if (minutes < 60) return `${minutes}m ago`
+  const hours = Math.round(minutes / 60)
+  return `${hours}h ago`
+}
+
+function copyText(text: string): Promise<boolean> {
+  if (typeof navigator !== "undefined" && navigator.clipboard?.writeText) {
+    return navigator.clipboard.writeText(text).then(
+      () => true,
+      () => fallbackCopy(text),
+    )
+  }
+  return Promise.resolve(fallbackCopy(text))
+}
+
+function fallbackCopy(text: string): boolean {
+  if (typeof document === "undefined") return false
+  try {
+    const area = document.createElement("textarea")
+    area.value = text
+    area.setAttribute("readonly", "")
+    area.style.cssText = "position:fixed;left:-9999px;top:0;opacity:0;"
+    document.body.appendChild(area)
+    area.select()
+    const ok = document.execCommand("copy")
+    area.remove()
+    return ok
+  } catch {
+    return false
+  }
+}
+
+function statusDot(state: AgentBridgeState): string {
+  if (state.phase === "ended" || state.phase === "error" || state.phase === "idle") return "bg-ink-3"
+  if (state.activity.pendingRequests > 0) return "animate-pulse bg-brand"
+  if (state.activity.agentCalls > 0) return "bg-ok"
+  return "bg-ink-3"
+}
+
+function endedMessage(state: AgentBridgeState): string {
+  switch (state.endReason) {
+    case "stopped":
+      return "Sharing was stopped."
+    case "expired":
+      return "The temporary link expired."
+    case "project-changed":
+      return "The project changed, so the old link ended."
+    case "pagehide":
+      return "The page was left, so the temporary link ended."
+    case "revoked":
+      return "The temporary link was revoked."
+    default:
+      return "The temporary link ended."
+  }
+}
+
+/**
+ * The web host's Agents panel: a quiet, human-first control that creates one temporary link for
+ * the open project while the panel stays open. No model, credits or plan wording; just the link,
+ * its scope and how to stop it.
+ */
+export function AgentsPanel() {
+  const state = useAgentBridge()
+  const project = useProjectStore((s) => s.project)
+  const [copied, setCopied] = useState<"link" | "prompt" | null>(null)
+
+  useEffect(() => panelMounted(), [])
+  useEffect(() => {
+    agentBridgeProjectChanged(project?.id ?? null)
+  }, [project?.id])
+
+  useEffect(() => {
+    if (!copied) return
+    const timer = setTimeout(() => setCopied(null), 1800)
+    return () => clearTimeout(timer)
+  }, [copied])
+
+  if (!project) {
+    return (
+      <div className="flex min-h-0 min-w-0 flex-1 flex-col bg-surface">
+        <PanelHeader />
+        <div className="px-3.5 py-4 text-[12.5px] leading-[1.55] text-ink-2">
+          <p className="font-medium text-ink">No project open</p>
+          <p className="mt-1 text-ink-3">Open a project to give an agent temporary access to it.</p>
+        </div>
+      </div>
+    )
+  }
+
+  const session = state.session
+  const active = state.phase === "active" && session
+  const status = bridgeStatusLabel(state)
+  const lastActivity = Math.max(state.activity.lastAgentCallAt ?? 0, state.activity.lastToolAt ?? 0)
+
+  const copy = async (what: "link" | "prompt", text: string) => {
+    if (await copyText(text)) setCopied(what)
+  }
+
+  return (
+    <div className="flex min-h-0 min-w-0 flex-1 flex-col bg-surface">
+      <PanelHeader />
+      <div className="scroll-thin min-h-0 flex-1 overflow-y-auto px-3.5 py-3 text-[12.5px] leading-[1.55] text-ink-2">
+        <div className="flex items-center gap-2">
+          <span aria-hidden className={`size-2 shrink-0 rounded-full ${statusDot(state)}`} />
+          <span role="status" className="min-w-0 flex-1 truncate text-[12.5px] font-medium text-ink">
+            {status}
+          </span>
+        </div>
+
+        {state.phase === "idle" && (
+          <div className="mt-3">
+            <p>
+              Give an agent temporary access to <span className="font-medium text-ink">{project.name}</span>. The link works only
+              on this project, and only while this panel stays open.
+            </p>
+            <Button variant="primary" className="mt-3 w-full justify-center" onClick={enableAgents}>
+              Enable agents
+            </Button>
+            <p className="mt-2.5 text-[11.5px] leading-snug text-ink-3">
+              Kept in memory only. Closing this panel, switching project or leaving the page ends the link.
+            </p>
+          </div>
+        )}
+
+        {state.phase === "starting" && (
+          <div className="mt-3 flex items-center gap-2 text-ink-2">
+            <LoaderCircle size={14} className="animate-spin" />
+            <span>Creating a temporary link…</span>
+          </div>
+        )}
+
+        {active && session && (
+          <>
+            <p className="mt-2 text-[12px] text-ink-3">
+              Only <span className="font-medium text-ink-2">{project.name}</span> is shared.
+            </p>
+            <div className="mt-3">
+              <label htmlFor="agent-bridge-link" className="block text-[11.5px] text-ink-3">
+                Temporary link
+              </label>
+              <div className="mt-1 flex items-center gap-1.5">
+                <input
+                  id="agent-bridge-link"
+                  readOnly
+                  value={session.link}
+                  onFocus={(e) => e.currentTarget.select()}
+                  aria-label="Temporary agent link"
+                  className="field mono h-8 min-w-0 flex-1 px-2 text-[11px] text-ink"
+                />
+                <Button variant="plain" className="shrink-0 px-2.5" onClick={() => void copy("link", session.link)}>
+                  {copied === "link" ? <Check size={13} /> : <Copy size={13} />}
+                  {copied === "link" ? "Copied" : "Copy link"}
+                </Button>
+              </div>
+              <Button
+                variant="plain"
+                className="mt-1.5 w-full justify-center"
+                onClick={() => void copy("prompt", agentPrompt(project.name, session.link))}
+              >
+                {copied === "prompt" ? <Check size={13} /> : <Copy size={13} />}
+                {copied === "prompt" ? "Copied" : "Copy prompt"}
+              </Button>
+            </div>
+            <div className="mt-3 border-t border-line pt-2.5 text-[11.5px] leading-snug text-ink-3">
+              <p>
+                {state.requestsHandled === 0 ? "No agent requests yet" : `${state.requestsHandled} request${state.requestsHandled === 1 ? "" : "s"} handled`}
+                {lastActivity > 0 && ` · Last activity ${ago(lastActivity)}`}
+              </p>
+              <button
+                type="button"
+                onClick={disableAgents}
+                className="mt-2 inline-flex h-7 items-center gap-1.5 rounded-[var(--radius-ctl)] border border-line px-2.5 text-[12px] font-medium text-ink-2 transition-colors hover:bg-chrome hover:text-ink"
+              >
+                <Unplug size={13} />
+                Stop sharing
+              </button>
+            </div>
+            <p className="mt-2.5 text-[11px] leading-snug text-ink-3">
+              Ends when you close this panel, stop sharing, switch project, leave the page, or the editor stops checking in.
+            </p>
+          </>
+        )}
+
+        {state.phase === "ended" && (
+          <div className="mt-3">
+            <p className="text-ink-2">{endedMessage(state)}</p>
+            <Button variant="plain" className="mt-2.5 w-full justify-center" onClick={enableAgents}>
+              Enable agents
+            </Button>
+            <p className="mt-2.5 text-[11.5px] leading-snug text-ink-3">A new link will work only on {project.name}.</p>
+          </div>
+        )}
+
+        {state.phase === "error" && (
+          <div className="mt-3">
+            <p role="alert" className="text-danger">
+              {state.error ?? "The temporary link couldn't be created."}
+            </p>
+            <Button variant="plain" className="mt-2.5 w-full justify-center" onClick={enableAgents}>
+              Enable agents
+            </Button>
+          </div>
+        )}
+      </div>
+    </div>
+  )
+}
+
+function PanelHeader() {
+  return (
+    <header className="flex h-11 shrink-0 items-center gap-2 border-b border-line pl-3.5 pr-1.5">
+      <h2 className="min-w-0 flex-1 truncate text-[13px] font-[650] text-ink">Agents</h2>
+      <IconButton label="Close Agents" shortcut="⌃L" onClick={() => useUi.getState().setCopilotOpen(false)}>
+        <X size={14} />
+      </IconButton>
+    </header>
+  )
+}
+
+/** The quiet floating way in while the Agents panel is closed. */
+export function AgentsPill() {
+  return (
+    <button
+      onClick={() => openAgents()}
+      aria-label="Enable agents"
+      data-tip="agents"
+      className="group pointer-events-auto flex h-11 items-center gap-2.5 rounded-full border border-line bg-surface pl-3.5 pr-4 shadow-float transition hover:-translate-y-px hover:border-ink-3"
+    >
+      <Link2 size={16} className="text-ink-2" />
+      <span className="text-[13px] text-ink-2 group-hover:text-ink">Enable agents</span>
+    </button>
+  )
+}

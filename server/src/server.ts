@@ -9,6 +9,7 @@ import pkg from "../../package.json"
 import { ProjectFolder, fileVersion } from "../../desktop/main/projects"
 import type { ChangesEvent, OutgoingBatch, ProjectRecord, PushOutcome, SaveOutcome } from "../../src/store/storage"
 import { createMcpServer } from "./mcp"
+import { AgentBridge } from "./agentBridge"
 import { KicadModelCache } from "./kicadModels"
 import { registerCustomModels } from "../../src/model/customModels"
 import { isKicadModelId, KICAD_MODEL_INVALID_ID_ERROR } from "../../src/model/supplier/kicadModelFetch"
@@ -474,6 +475,7 @@ async function main() {
   await mkdir(PROJECTS_DIR, { recursive: true })
   await mkdir(MODELS_DIR, { recursive: true })
   const folder = await ProjectFolder.open(PROJECTS_DIR, { indexFile: INDEX_FILE })
+  const agents = new AgentBridge(folder)
   const syncInterval = Number(process.env.KICAD_MODELS_SYNC_INTERVAL_MS)
   const kicadModels = new KicadModelCache({
     dataDir: DATA_DIR,
@@ -486,6 +488,7 @@ async function main() {
       await handleMcp(req, res, folder)
       return
     }
+    if (await agents.handle(req, res, url)) return
     if (await handleProjects(req, res, folder, url)) return
     if (await handleKicadModels(req, res, url, kicadModels)) return
     if (await handleModels(req, res, url)) return
@@ -507,7 +510,9 @@ async function main() {
     })
   })
   server.requestTimeout = 0
-  server.headersTimeout = 30_000
+  // Long enough for a reverse proxy's idle connections and a waiting agent tool call, without dropping a keep-alive socket mid-reuse.
+  server.keepAliveTimeout = 65_000
+  server.headersTimeout = 66_000
   await new Promise<void>((resolve, reject) => {
     server.once("error", reject)
     server.listen(PORT, BIND, () => {
@@ -527,6 +532,7 @@ async function main() {
     closing = true
     console.log(`Received ${signal}, shutting down`)
     kicadModels.stop()
+    agents.close()
     folder.close()
     server.closeAllConnections()
     await new Promise<void>((resolve) => server.close(() => resolve()))

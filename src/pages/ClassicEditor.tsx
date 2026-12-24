@@ -23,6 +23,7 @@ import { ShortcutsDialog } from "../panels/ShortcutsDialog"
 import { ViaFenceDialog } from "../panels/ViaFenceDialog"
 import { toolTitle } from "../panels/toolPanels"
 import { ClassicTopBar } from "../panels/ClassicTopBar"
+import { agentBridgeCapability } from "../store/agentBridge"
 import { projectStorage, useProjectStore } from "../store/projectStore"
 import { useDock, type DockTab } from "../store/classicDock"
 import { COPILOT_WIDTH, TOOLS_WIDTH } from "../store/settings"
@@ -134,6 +135,11 @@ function useDrawnWidth(ref: RefObject<HTMLElement | null>) {
  * Sakura over the canvas's left side and the right panel's dock over its right, so opening either moves nothing on the canvas.
  */
 export function ClassicEditor() {
+  const bridge = agentBridgeCapability()
+  const AgentsPanel = bridge?.Panel
+  const AgentsPill = bridge?.Pill
+  const panelLabel = bridge ? "Agents" : "Sakura"
+  const resizeLabel = bridge ? "Resize Agents" : "Resize Sakura"
   const view = useUi((s) => s.view)
   const copilotOpen = useUi((s) => s.copilotOpen)
   // Whether the right panel has a tab (with every tab closed it is gone), and the least it can be
@@ -178,15 +184,19 @@ export function ClassicEditor() {
           {/* Sakura lies over the canvas's left side rather than beside it, so opening it moves nothing on the canvas; the right panel does the same on the right. */}
           {copilotOpen && (
             <aside
-              aria-label="Sakura"
+              aria-label={panelLabel}
               className="absolute inset-y-0 left-0 z-40 flex flex-col border-r border-line bg-surface shadow-float"
               style={{ width: drawnCopilot }}
             >
-              <Suspense fallback={<CopilotSkeleton />}>
-                <CopilotPanel />
-              </Suspense>
+              {bridge && AgentsPanel ? (
+                <AgentsPanel />
+              ) : (
+                <Suspense fallback={<CopilotSkeleton />}>
+                  <CopilotPanel />
+                </Suspense>
+              )}
               <PanelResizer
-                label="Resize Sakura"
+                label={resizeLabel}
                 width={drawnCopilot}
                 min={COPILOT_WIDTH.min}
                 max={() => Math.min(COPILOT_WIDTH.max, canvasWidth() - insetRight - MIN_CANVAS)}
@@ -228,7 +238,7 @@ export function ClassicEditor() {
             <PreviewBanner />
             {!copilotOpen && (
               <div className="pointer-events-none absolute bottom-3 left-3 z-10">
-                <SakuraPill />
+                {AgentsPill ? <AgentsPill /> : <SakuraPill />}
               </div>
             )}
           </div>

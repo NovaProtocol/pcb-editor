@@ -3,6 +3,7 @@ import { useMemo, useState } from "react"
 import { checkedText, clearChecked, contradictedBy, markChecked, pinoutSource, untrustedParts } from "../model/partTrust"
 import type { CustomPartSpec, Project } from "../model/types"
 import { useEditorAccount } from "../store/account"
+import { agentBridgeCapability } from "../store/agentBridge"
 import { projectApi, useProjectStore } from "../store/projectStore"
 import { uiApi } from "../store/uiStore"
 
@@ -101,12 +102,14 @@ export function TrustActions({
   const mark = useMarkChecked()
   const [asking, setAsking] = useState(false)
   const against = contradictedBy(spec)
+  const bridge = !!agentBridgeCapability()
+  const checksAnd = bridge ? "Checks stops" : "Checks and Sakura stop"
   const button = `rounded-md bg-chrome-2 px-2 py-0.5 text-ink disabled:opacity-50 ${quiet ? "text-[11.5px] hover:bg-surface" : "text-[12px] hover:bg-chrome"}`
   if (asking && against) {
     return (
       <div className={`w-full rounded-md border border-warn/30 bg-warn/10 px-2.5 py-2 text-[11.5px] leading-snug text-ink-2 ${className}`} role="group" aria-label="Keep your pinout">
         <p>
-          {against}'s drawing disagrees with this pinout. Marked checked, your pinout is kept, and Checks and Sakura stop reporting the difference.
+          {against}'s drawing disagrees with this pinout. Marked checked, your pinout is kept, and {checksAnd} reporting the difference.
         </p>
         <div className="mt-1.5 flex gap-1.5">
           <button
@@ -139,8 +142,8 @@ export function TrustActions({
         title={
           holdCheck ??
           (against
-            ? `You compared its pins and land with its datasheet, and keep them over ${against}'s drawing: Checks and Sakura stop reporting it`
-            : "You compared its pins and land with its datasheet: Checks and Sakura stop reporting it")
+            ? `You compared its pins and land with its datasheet, and keep them over ${against}'s drawing: ${checksAnd} reporting it`
+            : `You compared its pins and land with its datasheet: ${checksAnd} reporting it`)
         }
         onClick={() => (against ? setAsking(true) : mark(spec.id))}
       >

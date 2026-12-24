@@ -6,6 +6,7 @@ import { clampLayer } from "../model/stack"
 import { panelForKey } from "../panels/toolPanels"
 import { useEditorAccount } from "../store/account"
 import { stopZoneFills } from "../store/analysis"
+import { agentBridgeCapability } from "../store/agentBridge"
 import { startBoardLease } from "../store/boardLease"
 import { useCopilot } from "../store/copilotStore"
 import { followLeader, guestName, guestUserId, startPresence, stopFollowing, usePresence } from "../store/presence"
@@ -68,7 +69,9 @@ export function EditorSession() {
       // Not ⌘L: Safari keeps that for its address bar and never hands it to the page.
       if (e.ctrlKey && !e.metaKey && !e.shiftKey && !e.altKey && e.key.toLowerCase() === "l") {
         e.preventDefault()
-        useUi.getState().toggleCopilot()
+        const bridge = agentBridgeCapability()
+        if (bridge) bridge.toggle()
+        else useUi.getState().toggleCopilot()
         return
       }
       // ⌘B opens and closes the menu of sheets, when the project has sheets, going to the schematic for it.

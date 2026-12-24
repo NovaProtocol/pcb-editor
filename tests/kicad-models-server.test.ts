@@ -1,7 +1,7 @@
 import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises"
 import os from "node:os"
 import path from "node:path"
-import { afterEach, beforeEach, expect, test } from "vitest"
+import { afterEach, beforeEach, expect, test, vi } from "vitest"
 import { DEFAULT_DAILY_CHECK_INTERVAL_MS, KicadModelCache } from "../server/src/kicadModels"
 import type { KicadModelFetch } from "../src/model/supplier/kicadModelFetch"
 
@@ -360,22 +360,78 @@ test("the scheduler runs on startup when due, honours an overridden interval, an
     if (url === tagUrl(RELEASE)) return tagAnswer("commit-a")
     throw new Error(`unexpected URL ${url}`)
   })
-  const cache = new KicadModelCache({ dataDir: root, fetch, now: () => now, log: () => {}, intervalMs: 10 })
-  cache.schedule()
+  const timeoutSpy = vi.spyOn(globalThis, "setTimeout")
+  const clearSpy = vi.spyOn(globalThis, "clearTimeout")
+  const cache = new KicadModelCache({ dataDir: root, fetch, now: () => now, log: () => {} })
+  cache.schedule({ intervalMs: 10 })
   try {
     await waitFor(() => calls.length >= 1)
     await waitForState(async () => (await cache.status()).lastCheckAt === now)
     expect(calls).toHaveLength(1)
+    await waitFor(() => timeoutSpy.mock.calls.some((call) => call[1] === 10))
     now += 10
     await waitFor(() => calls.length >= 2)
+    await waitForState(async () => (await cache.status()).lastCheckAt === now)
+    await waitFor(() => timeoutSpy.mock.calls.filter((call) => call[1] === 10).length >= 2)
     expect(calls.every((call) => call.url === tagUrl(RELEASE))).toBe(true)
+    cache.stop()
+    expect(clearSpy).toHaveBeenCalled()
   } finally {
     cache.stop()
+    timeoutSpy.mockRestore()
+    clearSpy.mockRestore()
   }
   const afterStop = calls.length
   now += 10_000
   await new Promise((resolve) => setTimeout(resolve, 40))
   expect(calls.length).toBe(afterStop)
+})
+
+test("a startup before the next due time waits only the remaining time, not a full interval", async () => {
+  const interval = 10_000
+  const remaining = 3_000
+  await seedCached(ID1, STEP1)
+  await writeFile(stateFile(), JSON.stringify({ lastCheckAt: now - (interval - remaining), releases: {} }))
+  const { fetch, calls } = fakeFetch((url) => {
+    throw new Error(`unexpected URL ${url}`)
+  })
+  const timeoutSpy = vi.spyOn(globalThis, "setTimeout")
+  const cache = new KicadModelCache({ dataDir: root, fetch, now: () => now, log: () => {} })
+  cache.schedule({ intervalMs: interval })
+  try {
+    await waitFor(() => timeoutSpy.mock.calls.some((call) => call[1] === remaining))
+    expect(timeoutSpy.mock.calls.some((call) => call[1] === interval)).toBe(false)
+    expect(calls).toHaveLength(0)
+    cache.stop()
+  } finally {
+    cache.stop()
+    timeoutSpy.mockRestore()
+  }
+})
+
+test("the scheduler does not overlap checks", async () => {
+  await seedCached(ID1, STEP1)
+  let release!: () => void
+  const gate = new Promise<void>((resolve) => (release = resolve))
+  const { fetch, calls } = fakeFetch(async (url) => {
+    if (url === tagUrl(RELEASE)) {
+      await gate
+      return tagAnswer("commit-a")
+    }
+    throw new Error(`unexpected URL ${url}`)
+  })
+  const cache = new KicadModelCache({ dataDir: root, fetch, now: () => now, log: () => {} })
+  cache.schedule({ intervalMs: 5 })
+  try {
+    await waitFor(() => calls.length >= 1)
+    await new Promise((resolve) => setTimeout(resolve, 30))
+    expect(calls).toHaveLength(1)
+    release()
+    await waitForState(async () => (await cache.status()).lastCheckAt === now)
+    expect(calls).toHaveLength(1)
+  } finally {
+    cache.stop()
+  }
 })
 
 async function waitForState(check: () => Promise<boolean>, timeoutMs = 2000): Promise<void> {

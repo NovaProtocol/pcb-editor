@@ -132,7 +132,8 @@ export class KicadModelCache {
   private readonly pending = new Map<string, Promise<KicadModelOutcome>>()
   private stateQueue: Promise<unknown> = Promise.resolve()
   private activeCheck: Promise<KicadCheckResult> | null = null
-  private timer: ReturnType<typeof setInterval> | null = null
+  private timer: ReturnType<typeof setTimeout> | null = null
+  private scheduleToken = 0
 
   constructor(options: KicadModelCacheOptions) {
     this.dataDir = options.dataDir
@@ -239,21 +240,57 @@ export class KicadModelCache {
     return check
   }
 
-  /** Schedule one check on startup if due, then one every interval; returns a stop function. */
+  /**
+   * Schedule one check at the next due time and then one every interval after each check, so a
+   * restart before the next check waits only the remaining time instead of drifting a full interval.
+   */
   schedule(options: { intervalMs?: number } = {}): () => void {
     this.stop()
     const interval = options.intervalMs ?? this.intervalMs
-    const run = () => {
-      void this.maybeCheck(interval).catch((error) => this.log(`KiCad 3D model check failed: ${messageOf(error)}`))
+    const token = ++this.scheduleToken
+
+    const arm = async (justRan: boolean): Promise<void> => {
+      if (token !== this.scheduleToken) return
+      let state: KicadModelsState
+      try {
+        state = await this.loadState()
+      } catch {
+        state = { releases: {} }
+      }
+      if (token !== this.scheduleToken) return
+      const now = this.now()
+      const last = state.lastCheckAt
+      let dueAt: number
+      if (typeof last === "number") dueAt = last + interval
+      else dueAt = justRan ? now + interval : now
+      // If a check finished without advancing lastCheckAt (for example a failed state write), wait a
+      // full interval rather than retrying in a tight loop.
+      if (justRan && dueAt <= now) dueAt = now + interval
+      const delay = Math.max(0, dueAt - now)
+      if (delay > 0) {
+        this.timer = setTimeout(() => {
+          if (token !== this.scheduleToken) return
+          this.timer = null
+          void arm(false)
+        }, delay)
+        return
+      }
+      try {
+        await this.maybeCheck(interval)
+      } catch (error) {
+        this.log(`KiCad 3D model check failed: ${messageOf(error)}`)
+      }
+      if (token === this.scheduleToken) void arm(true)
     }
-    this.timer = setInterval(run, interval)
-    run()
+
+    void arm(false)
     return () => this.stop()
   }
 
   stop(): void {
+    this.scheduleToken += 1
     if (this.timer) {
-      clearInterval(this.timer)
+      clearTimeout(this.timer)
       this.timer = null
     }
   }

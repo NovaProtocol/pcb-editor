@@ -5,6 +5,7 @@ import { composeOrientation } from "../model/ops"
 import type { CopperLayer, DimensionKind, DrawingStyle, DrawingText, Mirror, Rotation } from "../model/types"
 import { dockApi as classicDockApi, DOCK_TABS as CLASSIC_TABS, hasTab as classicHasTab, isShown as classicIsShown, useDock as useClassicDock, type DockNode, type DockTab as ClassicTab } from "./classicDock"
 import { defaultLayout, dockApi, DOCK_TABS, hasTab, isShown, useDock, type DockLayout, type DockTab } from "./dock"
+import { fabQuoteSource } from "./fabQuotes"
 import { loadSettings, OTHER_LAYERS, saveSettings, type ExportFormat, type LeftPanel, type Settings, type ToolPanelName } from "./settings"
 
 export type View = "schematic" | "pcb" | "3d"
@@ -17,7 +18,7 @@ export type PcbTool = "select" | "route" | "via" | "tune" | "line" | "arc" | "ci
 /**
  * The tool panels. In the workstation layout: Inspect, Layers, Nets, Rules, Copper, Board, Fabrication, Simulation and Version history, each a tab of the
  * right panel's strip (`store/dock.ts`, one per view); Parts, the library in the left column; and Rule checks, the drawer under the canvas.
- * Opened from the View menu, the strip's +, I and P, the rail, the status bar or the clock beside Export. In the classic layout: Inspect,
+ * Opened from the View menu, the strip's +, I and P, the rail, the status bar, or Order or the clock in the top bar. In the classic layout: Inspect,
  * Parts, Rule checks, Simulation and Version history, each a tab of the right panel's dock (`store/classicDock.ts`), opened from Tools, a
  * group's +, I and P, or the clock beside Export; Layers, Nets, Rules, Copper and Board are pages of Inspect there.
  */
@@ -243,8 +244,8 @@ interface UiState {
    * the classic layout nothing selected, Inspect open and that page shown; and the section of that id (if any) unfolded, scrolled to and flashed.
    */
   openProjectPage: (page: ProjectPage, section?: string) => void
-  /** The top bar's Export: the Fabrication panel opened, or its files scrolled to and flashed where it already shows; the Export dialog in the classic layout. */
-  showExports: () => void
+  /** The top bar's Order: the Fabrication panel opened, or its order scrolled to and flashed where it already shows; the Export dialog in the classic layout. */
+  showOrder: () => void
   setDrawDefaults: (kind: keyof DrawDefaults, patch: Partial<DrawDefaults["text"]>) => void
   /** Turn the workstation layout on or off: the user's switch in the Settings menu, kept in this browser. */
   setWorkstation: (on: boolean) => void
@@ -445,10 +446,12 @@ export const useUi = create<UiState>((set, get) => ({
     const folded = unfold.some((id) => ui.folded[id]) ? { ...ui.folded, ...Object.fromEntries(unfold.map((id) => [id, false])) } : ui.folded
     set({ folded, flashSection: { id: section, at: Date.now() } })
   },
-  showExports: () => {
+  showOrder: () => {
     const shown = isWorkstation() && get().rightOpen && isShown(useDock.getState().layout, "fab")
     if (!shown) return get().openPanel("fab")
-    set({ folded: { ...get().folded, "fab-files": false }, flashSection: { id: "fab-files", at: Date.now() } })
+    // The section the order is in: PCBWay's, or the other fabs' where the host sends it no board (`FabricationPanel`).
+    const id = fabQuoteSource()?.sendToPcbway ? "fab-pcbway" : "fab-others"
+    set({ folded: { ...get().folded, [id]: false }, flashSection: { id, at: Date.now() } })
   },
   setDrawDefaults: (kind, patch) => {
     const d = get().drawDefaults

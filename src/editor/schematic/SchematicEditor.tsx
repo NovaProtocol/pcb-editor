@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react"
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react"
 import { pictureFiles } from "../../store/imageFiles"
 import { useImages } from "../../store/useImages"
 import {
@@ -52,7 +52,7 @@ import { getConnectivity } from "../../store/analysis"
 import { reportPointer, reportViewport, stopFollowing } from "../../store/presence"
 import { commitHere, dragHere, dropHere, shownPath, shownProject } from "../../store/sheetScope"
 import { projectApi, useProjectStore } from "../../store/projectStore"
-import { isWorkstation, PART_MIME, readPreset, selectionIds, uiApi, useTabShown, useUi, type LabelChoice, type SchTool } from "../../store/uiStore"
+import { isWorkstation, PART_MIME, readPreset, selectionIds, uiApi, useTabShown, useUi, useWorkstation, type LabelChoice, type SchTool } from "../../store/uiStore"
 import { PeerCursors, PeerSelections } from "../PeerLayer"
 import { PcbContextMenu, type MenuEntry } from "../pcb/PcbContextMenu"
 import { partEditorEntry } from "../../panels/partMenu"
@@ -229,6 +229,7 @@ export function SchematicEditor() {
   const focusRequest = useUi((s) => s.focusRequest)
   const drawDefaults = useUi((s) => s.drawDefaults)
   const vpRef = useRef<ViewportHandle>(null)
+  const workstation = useWorkstation()
   const [mode, setMode] = useState<Mode>({ kind: "idle" })
   const modeRef = useRef(mode)
   modeRef.current = mode
@@ -310,7 +311,8 @@ export function SchematicEditor() {
   const selected = useMemo(() => new Set(selection), [selection])
   const drawings = project.drawings ?? []
 
-  useEffect(() => {
+  // Before the canvas is painted, so a view opened on something never shows the whole of it first.
+  useLayoutEffect(() => {
     const vp = vpRef.current
     if (focusRequest?.view !== "schematic" || !vp) return
     if (focusRequest.box && focusRequest.fit) vp.fit(focusRequest.box, 0)
@@ -1159,7 +1161,8 @@ export function SchematicEditor() {
         minScale={3}
         maxScale={900}
         grid={SCH_GRID}
-        gridColor={sch.grid}
+        gridColor={workstation ? sch.gridLine : sch.grid}
+        gridLines={workstation}
         background={sch.paper}
         fitBox={fitBox}
         cursor={cursorCss}

@@ -1,13 +1,14 @@
-import { Download, Eye, History, PanelBottom, PanelLeft, PanelRight, Redo2, Search, Undo2 } from "lucide-react"
+import { Eye, History, PanelBottom, PanelLeft, PanelRight, Redo2, Search, Undo2 } from "lucide-react"
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode, type RefObject } from "react"
 import { goHome } from "../App"
+import { preloadBoard3D } from "../editor/three/View3D"
 import { useEditorAccount } from "../store/account"
 import { isShown, useDock } from "../store/dock"
 import { stopFollowing, usePresence } from "../store/presence"
 import { tipsApi } from "../store/tips"
 import { projectApi, projectStorage, useProjectStore } from "../store/projectStore"
 import { uiApi, useUi, type LeftPanel, type View } from "../store/uiStore"
-import { IconButton, Kbd } from "../ui/controls"
+import { IconButton, Kbd, TOP_BAR_BUTTON } from "../ui/controls"
 import { Tooltip } from "../ui/Tooltip"
 import { AccountMenu } from "./AccountMenu"
 import { Collaborators, OfflinePill } from "./Collaborators"
@@ -16,6 +17,20 @@ import { ExportDialogHost } from "./ExportDialog"
 import { SettingsMenu } from "./SettingsMenu"
 import { ShareButton, ShareDialog } from "./ShareDialog"
 import { MenuBar } from "./MenuBar"
+
+/**
+ * The way to have the board made: the Fabrication tab of the right panel, at its order. Never closes it: who presses Order wants to order. Shaped
+ * as Share beside it, without its colour, which is the bar's one accent: white, its word dark, in both themes.
+ */
+function OrderButton() {
+  return (
+    <Tooltip label="Order" hint="Have the board made: what is left to check, the fabs' prices, and every file to download">
+      <button onClick={() => uiApi().showOrder()} className={`${TOP_BAR_BUTTON} border border-black/10 bg-white text-[#1f1c18] transition-[filter] hover:brightness-95`}>
+        Order
+      </button>
+    </Tooltip>
+  )
+}
 
 /** The logo at the top bar's left end, where a click leads back to every project. The name beside it on a wide window. */
 const BRAND = "flex h-8 shrink-0 items-center gap-1.5 px-1.5 text-[14px] font-[750] tracking-[-0.01em] text-ink"
@@ -238,23 +253,15 @@ export function TopBar() {
         <div className="hidden md:contents">
           <span className="mx-1 h-4 w-px shrink-0 bg-line" />
           <LayoutSwitches />
-          <span className="mx-1 h-4 w-px shrink-0 bg-line" />
           {hasHistory && (
-            // A tab of the right panel, with the tools; lit while it shows.
-            <IconButton label="Version history" hint="Every saved version, to look at, restore or fork" active={historyShown} onClick={() => uiApi().togglePanel("history")}>
-              <History size={17} />
-            </IconButton>
+            <>
+              <span className="mx-1 h-4 w-px shrink-0 bg-line" />
+              {/* A tab of the right panel, with the tools; lit while it shows. */}
+              <IconButton label="Version history" hint="Every saved version, to look at, restore or fork" active={historyShown} onClick={() => uiApi().togglePanel("history")}>
+                <History size={17} />
+              </IconButton>
+            </>
           )}
-        </div>
-        {/* Relative: the line saying what was exported hangs under this button. Drawn on a phone too, for File > Export's dialog. */}
-        <div className="relative shrink-0">
-          <span className="hidden md:contents">
-            {/* The Fabrication tab of the right panel. Never closes it: who presses Export wants the files. File > Export opens the dialog on one. */}
-            <IconButton label="Export" hint="Order the board, or download its fabrication files, BOM, PDFs, KiCad, STEP and more" onClick={() => uiApi().showExports()}>
-              <Download size={17} />
-            </IconButton>
-          </span>
-          <ExportDialogHost open={exporting} onClose={() => uiApi().setExportOpen(false)} />
         </div>
         <div className="hidden md:contents">
           <span className="mx-1 h-4 w-px shrink-0 bg-line" />
@@ -265,6 +272,13 @@ export function TopBar() {
             <Redo2 size={17} />
           </IconButton>
           <span className="mx-1 h-4 w-px bg-line" />
+        </div>
+        {/* Relative: the line saying what was exported hangs under this button. Drawn on a phone too, for File > Export's dialog. */}
+        <div className="relative shrink-0">
+          <span className="hidden md:contents">
+            <OrderButton />
+          </span>
+          <ExportDialogHost open={exporting} onClose={() => uiApi().setExportOpen(false)} />
         </div>
         {/* On a phone, File > Share. */}
         {canShare && (
@@ -287,10 +301,32 @@ const VIEWS: [View, string][] = [
   ["3d", "3D"],
 ]
 
-/** The views as plain words across the top bar's height: the one shown in bold, underlined in cherry on the bar's bottom edge, as the right panel's tabs are. */
+/**
+ * The views in a glass capsule in the middle of the top bar (`.glass-track`, `.glass-thumb` in index.css): a clear pill sits on the one shown
+ * and slides to the next. The words keep one weight, so none of them moves as the pill does. With the room for it they are one width too:
+ * the pill then only moves, never resizes, which the browser goes on drawing smoothly while the page is busy with the next canvas.
+ */
 function ViewTabs({ value, onChange }: { value: View; onChange: (v: View) => void }) {
+  const track = useRef<HTMLDivElement>(null)
+  // Where the shown view's word is. Measured before the first paint, so the pill starts in place.
+  const [pill, setPill] = useState<{ x: number; width: number } | null>(null)
+  useLayoutEffect(() => {
+    const el = track.current
+    if (!el) return
+    const measure = () => {
+      const tab = el.querySelector<HTMLElement>('[aria-selected="true"]')
+      if (tab) setPill({ x: tab.offsetLeft, width: tab.offsetWidth })
+    }
+    measure()
+    if (typeof ResizeObserver === "undefined") return
+    // The words change width once the font is in, and at a phone's width.
+    const watch = new ResizeObserver(measure)
+    watch.observe(el)
+    return () => watch.disconnect()
+  }, [value])
   return (
-    <div role="tablist" aria-label="Views" className="flex shrink-0 items-stretch self-stretch sm:gap-1">
+    <div ref={track} role="tablist" aria-label="Views" className="glass-track relative isolate flex h-[30px] shrink-0 items-stretch rounded-full p-[2px]">
+      {pill && <span aria-hidden data-view-pill className="glass-thumb absolute inset-y-[2px] left-0 -z-10 rounded-full will-change-transform" style={{ width: pill.width, transform: `translateX(${pill.x}px)` }} />}
       {VIEWS.map(([v, label]) => (
         <button
           key={v}
@@ -298,10 +334,11 @@ function ViewTabs({ value, onChange }: { value: View; onChange: (v: View) => voi
           role="tab"
           aria-selected={v === value}
           onClick={() => onChange(v)}
-          className={`relative whitespace-nowrap px-2 text-[13px] outline-none transition-colors sm:px-2.5 focus-visible:text-ink ${v === value ? "font-[600] text-ink" : "font-medium text-ink-3 hover:text-ink"}`}
+          onPointerEnter={v === "3d" ? preloadBoard3D : undefined}
+          onFocus={v === "3d" ? preloadBoard3D : undefined}
+          className={`whitespace-nowrap rounded-full px-2.5 text-[12.5px] font-[550] sm:px-3.5 lg:w-[84px] lg:px-0 ${v === value ? "text-ink" : "text-ink-2 hover:text-ink"}`}
         >
           {label}
-          {v === value && <span aria-hidden className="absolute inset-x-2 -bottom-px h-[2px] rounded-full bg-brand" />}
         </button>
       ))}
     </div>

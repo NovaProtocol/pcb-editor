@@ -10,9 +10,10 @@ import { selectionIds, uiApi, useUi } from "../../store/uiStore"
 import { IconButton } from "../../ui/controls"
 import { Select } from "../../ui/select"
 import { Tooltip } from "../../ui/Tooltip"
-import { backdropCss, BoardScene, type CameraPreset, type ModelStatus } from "./boardScene"
+import { BoardScene, type CameraPreset, type ModelStatus } from "./boardScene"
 import { placedComponents } from "./buildBoard"
 import { ExplodePanel } from "./ExplodePanel"
+import { backdropCss } from "./home"
 import { AT_LEFT, AT_MIDDLE, AT_RIGHT, OVER_VISIBLE } from "../../ui/canvasInset"
 
 const REBUILD_DEBOUNCE_MS = 120
@@ -34,7 +35,8 @@ function fileName(name: string) {
   return `${base}-3d.png`
 }
 
-export function Board3D() {
+/** `onReady` is told once the board is on screen (or can't be), by a page that shows something in its place until then (`View3D`). */
+export function Board3D({ onReady }: { onReady?: () => void }) {
   const project = useProjectStore((s) => s.project)
   const fillTick = useFillTick((s) => s.tick)
   const selection = useUi((s) => s.selection)
@@ -51,16 +53,23 @@ export function Board3D() {
   const [busy, setBusy] = useState(false)
   const [modelStatus, setModelStatus] = useState<ModelStatus | null>(null)
   const [building, setBuilding] = useState(false)
+  // What stands in for the first board says it is loading: the note over the canvas is for those built after it.
+  const [waiting, setWaiting] = useState(!!onReady)
   const [stepNotice, setStepNotice] = useState<{ text: string; notes: string[] } | null>(null)
 
   useEffect(() => {
     const host = hostRef.current
     if (!host) return
+    const ready = () => {
+      setWaiting(false)
+      onReady?.()
+    }
     let scene: BoardScene
     try {
       scene = new BoardScene(host, cubeRef.current)
     } catch {
       setFailed(true)
+      ready()
       return
     }
     sceneRef.current = scene
@@ -68,6 +77,7 @@ export function Board3D() {
     scene.onPickPart = (id) => uiApi().select(id ? [`c:${id}`] : [])
     scene.onModelStatus = setModelStatus
     scene.onBoardBuilding = setBuilding
+    scene.onFirstBoard = ready
     const p = useProjectStore.getState().project
     scene.setProject(p, p ? getLiveZoneFills(p) : [])
     return () => {
@@ -252,7 +262,7 @@ export function Board3D() {
 
           <div ref={cubeRef} className={`absolute ${AT_RIGHT} top-3 z-10 h-[104px] w-[104px]`} aria-label="View cube: click a face, edge or corner to look from there" />
 
-          {building && (
+          {building && !waiting && (
             <div role="status" className={`absolute ${AT_MIDDLE} top-16 z-10 flex -translate-x-1/2 items-center gap-2 rounded-full border border-white/10 bg-black/45 px-3 py-1 text-[12px] text-[#d9d4e6] backdrop-blur`}>
               <LoaderCircle size={13} className="animate-spin" />
               <span>Building the 3D board</span>

@@ -136,6 +136,53 @@
     radial-gradient(120% 90% at 50% 35%, #2a2832 0%, #17161b 100%);
 }
 
+/*
+  Glass, as the top bar's view switch wears it: a shallow capsule pressed into the bar and a clear pill on it, lit from above.
+  The pill's rim (::before) is a hairline that catches the light at its top left and bottom right and fades between.
+*/
+.glass-track {
+  --glass-well: linear-gradient(180deg, rgb(31 28 24 / 0.085), rgb(31 28 24 / 0.045));
+  --glass-well-edge: inset 0 0 0 0.5px rgb(31 28 24 / 0.09), inset 0 1px 2px rgb(31 28 24 / 0.08), 0 1px 0 rgb(255 255 255 / 0.9);
+  --glass-body: linear-gradient(180deg, rgb(255 255 255 / 0.98), rgb(255 255 255 / 0.72));
+  --glass-lift: 0 0 0 0.5px rgb(31 28 24 / 0.07), 0 1px 2px rgb(31 28 24 / 0.1), 0 3px 8px rgb(31 28 24 / 0.1);
+  --glass-rim: linear-gradient(135deg, #fff, rgb(255 255 255 / 0.2) 40%, rgb(255 255 255 / 0.2) 60%, #fff);
+  background: var(--glass-well);
+  box-shadow: var(--glass-well-edge);
+}
+
+:root[data-theme="dark"] .glass-track {
+  --glass-well: linear-gradient(180deg, rgb(0 0 0 / 0.28), rgb(255 255 255 / 0.05));
+  --glass-well-edge: inset 0 0 0 0.5px rgb(255 255 255 / 0.09), inset 0 1px 2px rgb(0 0 0 / 0.35), 0 1px 0 rgb(255 255 255 / 0.04);
+  --glass-body: linear-gradient(180deg, rgb(255 255 255 / 0.2), rgb(255 255 255 / 0.09));
+  --glass-lift: 0 1px 2px rgb(0 0 0 / 0.35), 0 3px 10px rgb(0 0 0 / 0.3);
+  --glass-rim: linear-gradient(135deg, rgb(255 255 255 / 0.55), rgb(255 255 255 / 0.08) 40%, rgb(255 255 255 / 0.08) 60%, rgb(255 255 255 / 0.35));
+}
+
+.glass-thumb {
+  background: var(--glass-body);
+  box-shadow: var(--glass-lift);
+  transition:
+    transform 400ms cubic-bezier(0.4, 0, 0.1, 1),
+    width 400ms cubic-bezier(0.4, 0, 0.1, 1);
+}
+
+.glass-thumb::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  padding: 1px;
+  background: var(--glass-rim);
+  mask:
+    linear-gradient(#000 0 0) content-box exclude,
+    linear-gradient(#000 0 0);
+}
+
+/* A note that something is loading, held back so what is ready in a moment never flashes it. */
+.loading-note {
+  animation: fade-in 200ms ease-out 350ms backwards;
+}
+
 /* Designators, net names and coordinates. */
 .mono {
   font-family: var(--font-mono);

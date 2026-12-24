@@ -10,6 +10,7 @@ import { findPart } from "../src/model/library"
 import { AUTO_NET_NAME } from "../src/model/merges"
 import { addComponent, addWire, createProject, labelPin } from "../src/model/ops"
 import { normalizeProject, parseProjectFile, serializeProject } from "../src/model/projectFile"
+import { ensureTextFont } from "../src/model/textFont"
 import { tidySchematic } from "../src/model/tidy"
 import { flowOrder } from "../src/model/tidy/flow"
 import { netInfo } from "../src/model/tidy/nets"
@@ -1151,7 +1152,10 @@ describe("after Tidy", () => {
     const busy: boolean[] = []
     const offBusy = onTidyBusy((b) => busy.push(b))
     try {
-      useProjectStore.getState().open(sheet())
+      // KiCad's stroke font loaded first: arriving while the tidy waits, it would swap in a copy of the project (`projectStore.ts`).
+      const project = sheet()
+      await ensureTextFont(project)
+      useProjectStore.getState().open(project)
       useUi.getState().select([])
       const before = useProjectStore.getState().project
       const seen: string[] = []

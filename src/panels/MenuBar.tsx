@@ -131,7 +131,7 @@ export function menuRows(menu: MenuName, ctx: CommandContext, host: MenuHost): R
       { kind: "item", label: "Project", checked: ui.leftPanel === "project" && !ui.copilotOpen, run: () => toggleProject() },
       panel("parts"),
       SEP,
-      // The right panel as a whole, as the layout switch beside Export has it (a narrow window puts that switch away), then its tabs.
+      // The right panel as a whole, as the layout switch in the top bar has it (a narrow window puts that switch away), then its tabs.
       { kind: "item", label: "Right panel", checked: ui.rightOpen && !!dock, run: () => ui.setRightOpen(!(ui.rightOpen && dock)) },
       ...right.map(panel),
       SEP,

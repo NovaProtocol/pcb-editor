@@ -80,28 +80,33 @@ afterEach(() => {
 })
 
 describe("opening the Fabrication panel", () => {
-  it("is what 3D opens on, and Export opens it in any view; where it already shows, Export goes to its files and never closes it", () => {
+  it("is what 3D opens on, and Order opens it in any view; where it already shows, Order goes to its order and never closes it", () => {
     uiApi().setView("3d")
     expect(useDock.getState().layout!.active).toBe("fab")
     uiApi().setView("pcb")
-    uiApi().showExports()
+    uiApi().showOrder()
     expect(useDock.getState().layout).toEqual({ tabs: ["inspect", "layers", "nets", "rules", "copper", "board", "fab"], active: "fab" })
     expect(uiApi().flashSection).toBeNull()
-    useUi.setState({ folded: { "fab-files": true } })
-    uiApi().showExports()
+    // The order's own section: the other fabs' where the host sends no board to PCBWay.
+    useUi.setState({ folded: { "fab-others": true, "fab-pcbway": true } })
+    uiApi().showOrder()
     expect(useDock.getState().layout!.active).toBe("fab")
-    expect(uiApi().flashSection?.id).toBe("fab-files")
-    expect(uiApi().folded["fab-files"]).toBe(false)
+    expect(uiApi().flashSection?.id).toBe("fab-others")
+    expect(uiApi().folded["fab-others"]).toBe(false)
+    connectFabQuotes({ quote: async () => [], sendToPcbway: async () => "" })
+    uiApi().showOrder()
+    expect(uiApi().flashSection?.id).toBe("fab-pcbway")
+    expect(uiApi().folded["fab-pcbway"]).toBe(false)
     // Hidden with the right panel, it shows again.
     uiApi().setRightOpen(false)
-    uiApi().showExports()
+    uiApi().showOrder()
     expect(uiApi().rightOpen).toBe(true)
   })
 
   it("is the Export dialog on the fabrication files in the classic layout, which has no such tab", () => {
     uiApi().setWorkstation(false)
     uiApi().updateSettings({ exportFormat: "step" })
-    uiApi().showExports()
+    uiApi().showOrder()
     expect(uiApi().exportOpen).toBe(true)
     expect(uiApi().settings.exportFormat).toBe("fabrication")
   })

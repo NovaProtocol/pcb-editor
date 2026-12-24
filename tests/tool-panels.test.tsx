@@ -17,7 +17,7 @@ import { memoryStorage } from "./memoryStorage"
 import { turnOnWorkstation } from "./workstation"
 
 // The tool panels (Properties, Layers, Nets, Rules, Copper, Board, Simulation, version history): tabs of the right panel's one strip, each
-// opened from the View menu, the strip's + menu or (version history) its own button beside Export; Parts, the library in the left column;
+// opened from the View menu, the strip's + menu or (version history) its own button in the top bar; Parts, the library in the left column;
 // and Rule checks, the drawer under the canvas.
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
@@ -392,7 +392,7 @@ describe("the top bar", () => {
   const lineBetween = (a: Element, b: Element) =>
     [...host.querySelectorAll("header span.w-px")].some((s) => a.compareDocumentPosition(s) & Node.DOCUMENT_POSITION_FOLLOWING && s.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING)
 
-  it("puts the menus after the logo, the views in the middle, then Search, the layout switches, Version history and Export, a line, Undo and Redo, a line, then Share before Settings", () => {
+  it("puts the menus after the logo, the views in the middle, then Search, the layout switches, a line, Version history, a line, Undo and Redo, a line, then Order and Share before Settings", () => {
     connectProjectStorage({ ...memoryStorage().storage, sharing: {} as SharingSource })
     act(() => root.render(<TopBar />))
     const names = order()
@@ -405,33 +405,46 @@ describe("the top bar", () => {
       "Show the checks",
       "Show the right panel",
       "Version history",
-      "Export",
       "Undo",
       "Redo",
+      "Order",
       "Share",
       "Settings",
     ])
-    expect(lineBetween(button("Export")!, button("Undo")!)).toBe(true)
-    expect(lineBetween(button("Redo")!, button("Share")!)).toBe(true)
-    // Share is the one cherry button, as the way to bring someone in.
+    expect(lineBetween(button("Version history")!, button("Undo")!)).toBe(true)
+    expect(lineBetween(button("Redo")!, button("Order")!)).toBe(true)
+    expect(lineBetween(button("Order")!, button("Share")!)).toBe(false)
+    // Share is the one cherry button, as the way to bring someone in; Order is its shape without the colour.
     expect(button("Share")!.className).toMatch(/\bbg-brand\b/)
+    expect(button("Order")!.className).not.toMatch(/\bbg-brand\b/)
   })
 
-  it("shows the views as plain tabs, the one shown in bold and underlined, and switches on a click", () => {
+  it("shows the views in a glass capsule, one pill sliding to the one shown, and switches on a click", () => {
+    // jsdom lays nothing out: the words' places, as a browser would give them.
+    const place: Record<string, [number, number]> = { Schematic: [2, 90], PCB: [92, 50], "3D": [142, 40] }
+    const left = vi.spyOn(HTMLElement.prototype, "offsetLeft", "get").mockImplementation(function (this: HTMLElement) {
+      return place[this.textContent ?? ""]?.[0] ?? 0
+    })
+    const width = vi.spyOn(HTMLElement.prototype, "offsetWidth", "get").mockImplementation(function (this: HTMLElement) {
+      return place[this.textContent ?? ""]?.[1] ?? 0
+    })
     act(() => uiApi().setView("schematic"))
     act(() => root.render(<TopBar />))
     const views = () => [...host.querySelectorAll<HTMLButtonElement>("[role=tablist][aria-label=Views] [role=tab]")]
     const shown = () => views().filter((t) => t.getAttribute("aria-selected") === "true").map((t) => t.textContent)
     expect(views().map((t) => t.textContent)).toEqual(["Schematic", "PCB", "3D"])
     expect(shown()).toEqual(["Schematic"])
-    // No track or chip: only the shown view's underline.
-    expect(host.querySelector("[role=tablist][aria-label=Views]")!.className).not.toMatch(/\bbg-/)
-    expect(views().map((t) => !!t.querySelector(".bg-brand"))).toEqual([true, false, false])
+    const pill = host.querySelector<HTMLElement>("[data-view-pill]")!
+    expect(pill.style.transform).toBe("translateX(2px)")
     act(() => views()[1].click())
     expect(uiApi().view).toBe("pcb")
     expect(shown()).toEqual(["PCB"])
-    expect(views()[1].querySelector(".bg-brand")).not.toBeNull()
+    // The same pill, moved, so it slides rather than being drawn anew.
+    expect(host.querySelector("[data-view-pill]")).toBe(pill)
+    expect([pill.style.transform, pill.style.width]).toEqual(["translateX(92px)", "50px"])
     act(() => uiApi().setView("schematic"))
+    left.mockRestore()
+    width.mockRestore()
   })
 
   it("folds the menus into one button, then puts the project's name away, as its left end runs out of room, and unfolds as the room comes back", () => {
@@ -489,12 +502,12 @@ describe("the top bar", () => {
     expect(uiApi().copilotOpen).toBe(true)
   })
 
-  it("has Share, Version history and Export as buttons of their own, where storage keeps a history and shares", () => {
+  it("has Order, Share and Version history as buttons of their own, where storage keeps a history and shares", () => {
     dockApi().setLayout({ tabs: ["inspect", "nets"], active: "inspect" })
     connectProjectStorage({ ...memoryStorage().storage, sharing: {} as SharingSource })
     act(() => root.render(<TopBar />))
     const at = order()
-    expect(at.indexOf("Export") - at.indexOf("Version history")).toBe(1)
+    expect(at.indexOf("Share") - at.indexOf("Order")).toBe(1)
     expect(at.indexOf("Settings") - at.indexOf("Share")).toBe(1)
     // Version history opens in the right panel, lit while it shows.
     const history = button("Version history")!
@@ -516,11 +529,11 @@ describe("the top bar", () => {
     expect(host.querySelector("[role=menu][aria-label=Settings]")!.textContent).not.toContain("Share")
   })
 
-  it("has Export alone where this browser keeps the projects", () => {
+  it("has Order alone where this browser keeps the projects", () => {
     act(() => root.render(<TopBar />))
     expect(button("Version history")).toBeNull()
     expect(button("Share")).toBeNull()
-    expect(button("Export")).not.toBeNull()
+    expect(button("Order")).not.toBeNull()
   })
 })
 

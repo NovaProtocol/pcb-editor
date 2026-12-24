@@ -383,7 +383,7 @@ export function buildCommands(ctx: CommandContext): Command[] {
     { id: "panel-history", label: "Version history", group: "Panels", keywords: ["versions", "restore", "save version", "panel"], when: () => !!projectStorage()?.history, run: () => uiApi().openPanel("history") },
     { id: "dialog-export", label: "Export files", group: "Panels", keywords: ["gerber", "fabrication", "bom", "pick and place", "kicad", "altium", "step", "download", "order"], run: () => uiApi().setExportOpen(true) },
     { id: "dialog-shortcuts", label: "Keyboard shortcuts", group: "Panels", shortcut: "?", keywords: ["keys", "hotkeys", "help"], run: () => uiApi().setShortcutsOpen(true) },
-    // The layout switch beside Export, which a narrow window puts away.
+    // The layout switch in the top bar, which a narrow window puts away.
     { id: "right-panel-hide", label: "Hide the right panel", group: "Panels", keywords: ["side panel", "dock", "properties", "close", "layout"], when: () => workstation() && rightShown(), run: () => uiApi().setRightOpen(false) },
     { id: "right-panel-show", label: "Show the right panel", group: "Panels", keywords: ["side panel", "dock", "properties", "open", "layout"], when: () => workstation() && !rightShown(), run: () => uiApi().setRightOpen(true) },
     { id: "sakura", label: "Open Sakura", group: "Panels", shortcut: "⌃L", keywords: ["ai", "copilot", "assistant", "chat"], when: () => !uiApi().copilotOpen, run: () => uiApi().setCopilotOpen(true) },

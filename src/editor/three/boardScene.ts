@@ -42,6 +42,7 @@ import { partBox, setContactShadowBoard } from "./contactShadow"
 import { modelLibrary } from "./files/library"
 import { placeModel } from "./files/place"
 import { frameBox } from "./framing"
+import { BACKDROP, FIT_MARGIN, FIT_MIN_RADIUS, FOV, HOME_DIR } from "./home"
 import { StudioFloor } from "./studio"
 import { createStudioEnvironment, type EnvironmentPreset } from "./studioEnvironment"
 import { ViewCube } from "./viewCube"
@@ -59,13 +60,8 @@ export interface ModelStatus {
   missing: string[]
 }
 
-const FOV = 30
 const TWEEN_MS = 480
-/** Default three-quarter view: from the front right, fairly high. */
-const HOME_DIR = new THREE.Vector3(0.5, -1.05, 1.15).normalize()
 const KEY_DIR = new THREE.Vector3(-0.42, -0.62, 1.25).normalize()
-
-export const BACKDROP = { center: "#2d2a36", mid: "#1d1b23", edge: "#121116" }
 
 const easeInOut = (t: number) => (t < 0.5 ? 4 * t * t * t : 1 - (-2 * t + 2) ** 3 / 2)
 
@@ -154,6 +150,8 @@ export class BoardScene {
   onModelStatus: ((status: ModelStatus) => void) | null = null
   /** Called when a big board starts being made in the worker, and when it is done. */
   onBoardBuilding: ((building: boolean) => void) | null = null
+  /** Called once, when the first frame with the board in it is drawn. */
+  onFirstBoard: (() => void) | null = null
 
   constructor(
     private host: HTMLElement,
@@ -919,10 +917,10 @@ export class BoardScene {
   /** How far back the camera must sit to frame `box`, at its own field of view. */
   private fitDistanceOf(box: THREE.Box3): number {
     const size = box.getSize(new THREE.Vector3())
-    const radius = Math.max(0.5 * Math.hypot(size.x, size.y, size.z), 5)
+    const radius = Math.max(0.5 * Math.hypot(size.x, size.y, size.z), FIT_MIN_RADIUS)
     const vFov = THREE.MathUtils.degToRad(FOV)
     const hFov = 2 * Math.atan(Math.tan(vFov / 2) * this.camera.aspect)
-    return (radius / Math.sin(Math.min(vFov, hFov) / 2)) * 1.06
+    return (radius / Math.sin(Math.min(vFov, hFov) / 2)) * FIT_MARGIN
   }
 
   private fitDistance(): number {
@@ -932,7 +930,7 @@ export class BoardScene {
   view(preset: CameraPreset, animate = true) {
     if (preset === "top") this.viewDirection(new THREE.Vector3(0, 0, 1), animate, true)
     else if (preset === "bottom") this.viewDirection(new THREE.Vector3(0, 0, -1), animate, true)
-    else this.viewDirection(HOME_DIR.clone(), animate, true)
+    else this.viewDirection(new THREE.Vector3(...HOME_DIR), animate, true)
   }
 
   /**
@@ -1122,6 +1120,10 @@ export class BoardScene {
     if (this.compiling) return
     this.renderer.render(this.scene, this.camera)
     this.cube?.sync(this.camera.quaternion)
+    if (this.board && this.onFirstBoard) {
+      this.onFirstBoard()
+      this.onFirstBoard = null
+    }
     if (active) this.requestRender()
   }
 
@@ -1170,5 +1172,3 @@ export function paintBackdrop(ctx: CanvasRenderingContext2D, w: number, h: numbe
   ctx.fillStyle = g
   ctx.fillRect(0, 0, w, h)
 }
-
-export const backdropCss = `radial-gradient(ellipse 90% 85% at 50% 42%, ${BACKDROP.center} 0%, ${BACKDROP.mid} 55%, ${BACKDROP.edge} 100%)`

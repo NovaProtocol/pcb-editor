@@ -5,7 +5,8 @@ import { findPart } from "../../model/library"
 import { createProject } from "../../model/ops"
 import type { BoardDef, ComponentInstance, Model3D, Project } from "../../model/types"
 import { IconButton } from "../../ui/controls"
-import { backdropCss, BoardScene } from "./boardScene"
+import { BoardScene } from "./boardScene"
+import { backdropCss } from "./home"
 
 // One part in 3D for the part editor: alone on a scrap of board just bigger than its courtyard, in
 // the project's board colours, drawn by the same scene as the 3D view, so the model sits exactly

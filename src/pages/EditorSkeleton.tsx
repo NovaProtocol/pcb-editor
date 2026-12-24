@@ -104,11 +104,7 @@ function WorkstationSkeleton() {
           <span className="mx-1 h-4 w-px shrink-0 bg-line" />
           <Bone className="h-3.5 w-28 min-w-0" />
         </div>
-        <div className="flex shrink-0 items-center gap-6 px-2.5">
-          {["w-16", "w-7", "w-5"].map((w, i) => (
-            <Bone key={i} className={`h-2.5 ${w}`} />
-          ))}
-        </div>
+        <Bone className="h-[30px] w-[170px] shrink-0 sm:w-[194px] lg:w-[256px]" />
         <div className="flex flex-1 items-center justify-end gap-1">
           {/* Search, with its word in a wide window. */}
           <Bone className="h-7 w-14 shrink-0 xl:w-[122px]" round="rounded-[6px]" />

@@ -21,7 +21,7 @@ const NO_HISTORY = "This project's storage keeps no version history here, so the
 
 const NAME_REFUSED: Record<Exclude<NameOutcome, { ok: true }>["reason"], string> = {
   invalid: "Give the version a name.",
-  too_many: "The project has 50 named versions, the most it keeps. Ask the user to take the name off one in Version history (the clock beside Export in the top bar), then save again.",
+  too_many: "The project has 50 named versions, the most it keeps. Ask the user to take the name off one in Version history (the clock in the top bar), then save again.",
   forbidden: "The project is shared with the user to view, not to edit, so a version can't be saved or restored.",
   not_found: "No such version: it may have been thinned out of the history. Call list_versions for the versions there are.",
 }

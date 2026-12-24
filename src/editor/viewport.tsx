@@ -112,6 +112,8 @@ interface ViewportProps {
   maxScale: number
   grid: number
   gridColor: string
+  /** The grid as thin square lines, as Altium rules a schematic sheet, rather than dots. */
+  gridLines?: boolean
   /** Optional line grid every `every` world units, under the dot grid. */
   majorGrid?: { every: number; color: string }
   background: string
@@ -232,7 +234,8 @@ export const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewp
     return () => ro.disconnect()
   }, [jump])
 
-  useEffect(() => {
+  // Before the first paint, so no frame shows the drawing at the scale it starts from and then jumps.
+  useLayoutEffect(() => {
     if (fitted.current || !size.w || !size.h) return
     fitted.current = true
     if (fitBox) fit(fitBox)
@@ -328,19 +331,22 @@ export const Viewport = forwardRef<ViewportHandle, ViewportProps>(function Viewp
   }
 
   const gridPx = grid * t.scale
-  const step = gridPx < 7 ? (gridPx * 10 < 7 ? gridPx * 100 : gridPx * 10) : gridPx
-  const dots = { image: `radial-gradient(circle, ${gridColor} 1px, transparent 1.2px)`, size: `${step}px ${step}px`, pos: `${t.tx - step / 2}px ${t.ty - step / 2}px` }
-  const layers = [dots]
-  const major = props.majorGrid
-  if (major && major.every * t.scale >= 40) {
-    const m = major.every * t.scale
-    const size = `${m}px ${m}px`
+  const lines = (every: number, color: string) => {
+    const size = `${every}px ${every}px`
     const pos = `${t.tx}px ${t.ty}px`
-    layers.unshift(
-      { image: `linear-gradient(to right, ${major.color} 1px, transparent 1px)`, size, pos },
-      { image: `linear-gradient(to bottom, ${major.color} 1px, transparent 1px)`, size, pos },
-    )
+    return [
+      { image: `linear-gradient(to right, ${color} 1px, transparent 1px)`, size, pos },
+      { image: `linear-gradient(to bottom, ${color} 1px, transparent 1px)`, size, pos },
+    ]
   }
+  const dots = () => {
+    const step = gridPx < 7 ? (gridPx * 10 < 7 ? gridPx * 100 : gridPx * 10) : gridPx
+    return [{ image: `radial-gradient(circle, ${gridColor} 1px, transparent 1.2px)`, size: `${step}px ${step}px`, pos: `${t.tx - step / 2}px ${t.ty - step / 2}px` }]
+  }
+  // Squares under 8 px would read as a grey wash: zoomed out, every 5th line is drawn, then every 25th.
+  const square = gridPx >= 8 ? gridPx : gridPx * 5 >= 8 ? gridPx * 5 : gridPx * 25
+  const major = props.majorGrid
+  const layers = [...(major && major.every * t.scale >= 40 ? lines(major.every * t.scale, major.color) : []), ...(props.gridLines ? lines(square, gridColor) : dots())]
   // Longhands only: a `background` shorthand would reset the dot size and position whenever
   // the colour changes (theme switch) while React leaves the unchanged longhands alone.
   const gridStyle: CSSProperties = {

@@ -1,6 +1,6 @@
 import { FlipHorizontal2, RotateCw } from "lucide-react"
 import { resolvedComponents } from "../../model/ruleAreas"
-import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react"
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react"
 import {
   boxesOverlap,
   chamferedElbow,
@@ -573,7 +573,8 @@ export function PcbEditor() {
     if (mine.size) projectApi().commit((x) => autoPlacePcb(x, false, { only: mine }))
   }, [])
 
-  useEffect(() => {
+  // Before the canvas is painted, so a view opened on something never shows the whole of it first.
+  useLayoutEffect(() => {
     const vp = vpRef.current
     if (focusRequest?.view !== "pcb" || !vp) return
     if (focusRequest.box && focusRequest.fit) vp.fit(focusRequest.box, 0)

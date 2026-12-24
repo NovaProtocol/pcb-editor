@@ -162,9 +162,9 @@ async function openChecks(page: Page) {
   await expect(page.getByRole("complementary", { name: "Rule checks" })).toBeVisible()
 }
 
-/** The Fabrication panel, which the top bar's Export opens. */
+/** The Fabrication panel, which the top bar's Order opens. */
 async function openFabrication(page: Page) {
-  await page.getByRole("banner").getByRole("button", { name: "Export", exact: true }).click()
+  await page.getByRole("banner").getByRole("button", { name: "Order", exact: true }).click()
   const panel = page.getByRole("complementary", { name: "Fabrication" })
   await expect(panel).toBeVisible()
   return panel

@@ -5,7 +5,7 @@ import { dropdownOpen, isTyping } from "../ui/keys"
 import { projectStorage, useProjectStore } from "../store/projectStore"
 import type { MemberRole, ShareInvite, ShareMember, SharingSource, SharingState } from "../store/sharing"
 import { Avatar } from "../ui/Avatar"
-import { Button, IconButton } from "../ui/controls"
+import { Button, IconButton, TOP_BAR_BUTTON } from "../ui/controls"
 import { Select } from "../ui/select"
 import { Tooltip } from "../ui/Tooltip"
 
@@ -564,7 +564,7 @@ const listOf = (items: string[]) => (items.length <= 2 ? items.join(" and ") : `
 export function ShareButton({ onClick }: { onClick: () => void }) {
   return (
     <Tooltip label="Share" hint="Invite people by email, or share a link, to work on this board with you">
-      <button onClick={onClick} className="flex h-8 shrink-0 items-center gap-1.5 rounded-[var(--radius-ctl)] bg-brand px-3 text-[12.5px] font-[650] text-white transition-[filter] hover:brightness-110">
+      <button onClick={onClick} className={`${TOP_BAR_BUTTON} bg-brand text-white transition-[filter] hover:brightness-110`}>
         Share
       </button>
     </Tooltip>

@@ -4,7 +4,7 @@ import type { View } from "./uiStore"
 /**
  * The right panel: one strip of tabs, as a workstation's panels docked together. Inspect (what is selected, or the project with nothing
  * selected), then the views' own panels: Layers, Nets, Rules, Copper and Board on the PCB; Nets and Simulation on the schematic; Board and
- * Fabrication in 3D (Fabrication opens in any view, from Export in the top bar). A tab is
+ * Fabrication in 3D (Fabrication opens in any view, from Order in the top bar). A tab is
  * dragged along the strip to reorder it, closed by a middle click or from the +, and opened again from the + or the View menu. With every
  * tab closed the right panel is gone. The canvas, Sakura and the parts library are not in it: they keep their places (`pages/Editor.tsx`).
  *

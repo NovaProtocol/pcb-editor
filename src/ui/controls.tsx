@@ -26,6 +26,9 @@ export function Button({
   )
 }
 
+/** A button of the top bar that says its name (Share, Order); its colours are its own. */
+export const TOP_BAR_BUTTON = "flex h-8 shrink-0 items-center gap-1.5 rounded-[var(--radius-ctl)] px-3 text-[12.5px] font-[650]"
+
 export function IconButton({
   label,
   active = false,

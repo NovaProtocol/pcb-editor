@@ -7,7 +7,10 @@ export interface SchPalette {
   paper: string
   /** The canvas outside a sheet's page: a step darker than the paper, as Altium shades it. */
   outside: string
+  /** The grid's dots (the classic layout). */
   grid: string
+  /** The grid's square lines (the new layout): barely off the paper, as they cover all of it and the drawing is what is read. */
+  gridLine: string
   /** The page's border, zones and title block. */
   frame: string
   /** Symbol body and pin lines. */
@@ -49,6 +52,7 @@ export const SCH_LIGHT: SchPalette = {
   paper: "#f8f7f1",
   outside: "#e9e7de",
   grid: "#b4b2a8",
+  gridLine: "#f0eee6",
   frame: "#7a5a52",
   outline: "#840000",
   ink: "#24211c",
@@ -89,6 +93,7 @@ export const SCH_DARK: SchPalette = {
   paper: "#171419",
   outside: "#0e0c0f",
   grid: "#3a353a",
+  gridLine: "#1f1b21",
   frame: "#8a8088",
   outline: "#e6e1d8",
   ink: "#e6e1d8",

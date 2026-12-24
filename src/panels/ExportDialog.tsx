@@ -169,7 +169,7 @@ const GROUPS: Group[] = ["Manufacturing", "Documents", "Other tools", "Mechanica
 const formatOf = (id: ExportFormat) => FORMATS.find((f) => f.id === id) ?? FORMATS[0]
 
 /**
- * The Export dialog as the top bar's Export button opens it, and after a download a line saying what was exported, and nothing more: the
+ * The Export dialog as File > Export opens it (the classic layout's top bar has a button for it), and after a download a line saying what was exported, and nothing more: the
  * exporters' notes (what does not carry over) are for the tests and the docs, not a wall of fine print after every download.
  */
 export function ExportDialogHost({ open, onClose }: { open: boolean; onClose: () => void }) {

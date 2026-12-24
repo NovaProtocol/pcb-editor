@@ -1,6 +1,7 @@
-import { lazy, memo, Suspense, useCallback, useLayoutEffect, useRef, useState, type ReactNode, type RefObject } from "react"
+import { lazy, memo, Suspense, useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode, type RefObject } from "react"
 import { PcbEditor } from "../editor/pcb/PcbEditor"
 import { SchematicEditor } from "../editor/schematic/SchematicEditor"
+import { View3D } from "../editor/three/View3D"
 import { CanvasNotice } from "../panels/CanvasNotice"
 import { ImportedNote } from "../kicadImport/ImportedNote"
 import { PcbToolbar, SchematicToolbar } from "../panels/CanvasToolbar"
@@ -35,16 +36,33 @@ import { TopBar } from "../panels/TopBar"
 import { projectStorage, useProjectStore } from "../store/projectStore"
 import { useDock, type DockTab } from "../store/dock"
 import { COPILOT_WIDTH, PARTS_WIDTH, PROJECT_WIDTH, TOOLS_WIDTH } from "../store/settings"
-import { useUi } from "../store/uiStore"
+import { useUi, type View } from "../store/uiStore"
+import { afterPaint } from "../ui/AfterPaint"
 import { ReadOnly } from "../ui/form"
+import { LoadingNote } from "../ui/LoadingNote"
 import { PanelResizer } from "../ui/PanelResizer"
 
-// three.js is large, and the copilot is only needed once its panel opens; load each when it does.
-const Board3D = lazy(() => import("../editor/three/Board3D").then((m) => ({ default: m.Board3D })))
+// The copilot is only needed once its panel opens; loaded when it does (as the 3D view's three.js is, in `View3D`).
 const CopilotPanel = lazy(() => import("../panels/CopilotPanel").then((m) => ({ default: m.CopilotPanel })))
 
-/** The 3D view while three.js arrives. A word, not a skeleton: there is no layout to stand in for, only the board to come. */
-const Loading3D = () => <div className="flex h-full items-center justify-center text-[12.5px] text-ink-3">Loading…</div>
+/**
+ * The view whose canvas is on screen. A picked tab and its panels show at once; the canvas before stays until the new one is drawn, a moment
+ * later, and gives way to it in one frame: an empty canvas in between is a flash. 3D takes longer, and has a placeholder of its own (`View3D`)
+ * to show at once.
+ */
+function useCanvasView(view: View): View {
+  const [shown, setShown] = useState(view)
+  if (view === "3d" && shown !== "3d") setShown("3d")
+  useEffect(() => (view === shown ? undefined : afterPaint(() => setShown(view))), [view, shown])
+  return shown
+}
+
+/** Over the canvas before, when a big design keeps the new one (`LoadingNote` waits before it shows). */
+const CanvasLoading = ({ view }: { view: View }) => (
+  <div className="pointer-events-none absolute inset-0 z-20 flex items-center justify-center text-ink-2">
+    <LoadingNote pill>{view === "pcb" ? "Loading the PCB" : "Loading the schematic"}</LoadingNote>
+  </div>
+)
 
 /** Version history is a tab only where storage keeps one; Layers and Copper, the board's own, only on the PCB. */
 const tabAvailable = (tab: DockTab, view: string) => (tab === "history" ? !!projectStorage()?.history : tab === "layers" || tab === "copper" ? view === "pcb" : true)
@@ -52,7 +70,7 @@ const tabAvailable = (tab: DockTab, view: string) => (tab === "history" ? !!proj
 /**
  * The right panel: the tool panels as one strip of tabs (`store/dock.ts`, drawn by `panels/Dock.tsx`), docked at the canvas's right as a
  * workstation's are: the canvas ends where it begins. Each view has its own strip (Layers, Rules, Copper and Board on the PCB; Simulation on
- * the schematic; Fabrication in 3D). Opened from the View menu, I, the status bar, or Export or the clock in the top bar. As wide as its left edge is dragged (kept in this
+ * the schematic; Fabrication in 3D). Opened from the View menu, I, the status bar, or Order or the clock in the top bar. As wide as its left edge is dragged (kept in this
  * browser's settings, `toolsWidth`); `max` is how wide it may go, so the canvas keeps its room.
  */
 function ToolsPanel({ width, least, max, onResize, available }: { width: number; least: number; max: () => number; onResize: (w: number | null) => void; available: (tab: DockTab) => boolean }) {
@@ -150,6 +168,7 @@ function LeftColumn({ label, width, children }: { label: string | null; width: n
 
 export function Editor() {
   const view = useUi((s) => s.view)
+  const canvas = useCanvasView(view)
   const copilotOpen = useUi((s) => s.copilotOpen)
   const leftPanel = useUi((s) => s.leftPanel)
   const rightOpen = useUi((s) => s.rightOpen)
@@ -213,25 +232,23 @@ export function Editor() {
         <div data-canvas-column className="flex min-w-0 flex-1 flex-col">
           <main className="relative isolate flex min-h-0 flex-1 flex-col overflow-hidden">
             <div className="relative min-h-0 flex-1 overflow-hidden">
-              {view === "schematic" && (
-                <>
-                  <SchematicEditor />
-                  <SchematicToolbar />
-                </>
-              )}
-              {view === "pcb" && (
-                <>
-                  <PcbEditor />
-                  <PcbToolbar />
-                </>
-              )}
-              {view === "3d" && (
-                <div className="absolute inset-0">
-                  <Suspense fallback={<Loading3D />}>
-                    <Board3D />
-                  </Suspense>
-                </div>
-              )}
+              {/* The canvas before, until the next is drawn, takes no clicks: they are meant for the view just picked. */}
+              <div className="contents" inert={canvas !== view}>
+                {canvas === "schematic" && (
+                  <>
+                    <SchematicEditor />
+                    <SchematicToolbar />
+                  </>
+                )}
+                {canvas === "pcb" && (
+                  <>
+                    <PcbEditor />
+                    <PcbToolbar />
+                  </>
+                )}
+                {canvas === "3d" && <View3D />}
+              </div>
+              {canvas !== view && <CanvasLoading view={view} />}
               <FollowFrame />
               <CollabNotices />
               <CanvasNotice />
@@ -245,7 +262,7 @@ export function Editor() {
               )}
             </div>
             {/* A project with sheets below Main: the sheets as tabs under the schematic, which open and close the tree (⌘B) too. */}
-            {view === "schematic" && <SheetTabs />}
+            {canvas === "schematic" && <SheetTabs />}
           </main>
           <ChecksDrawer />
         </div>

@@ -106,6 +106,10 @@ The server keeps each KiCad library STEP file it fetches at `DATA_DIR/kicad-mode
 
 A daily check (once on startup if due, then every 24 hours) looks up the GitLab tag commit for each release present in the cache. The first check for a release only records its baseline commit, downloading nothing. Later checks do nothing for a release whose commit is unchanged; if the commit changed, only that release's cached files are revalidated with conditional requests using their stored ETags (`If-None-Match`): a 304 leaves the file as it is, and a 200 replaces just that file. Any error keeps the old file and leaves the release commit unadvanced so the next day's check retries it. Cached files are never pruned or deleted.
 
+### Packaged built-in 3D models
+
+The web host ships built-in 3D models for parts KiCad's 3D library has no model of, such as the radial 2.5 mm capacitor, trimmer potentiometer, CR2032 holder, micro-USB B receptacle, EG1218 slide switch, 0.96 inch I2C OLED, and the Arduino Nano, ESP32 DevKit V1, ESP32-DevKitC, WeMos D1 Mini and XIAO ESP32C3 boards. The manifest (`src/model/customModels.json`) registers them globally for every project, and the host serves each GLB read-only by the SHA-256 of its bytes, shipped in `public/builtin-models` and copied to `WEB_DIR/builtin-models` by the web build. Models already mapped from KiCad's library are unchanged, and a project's own model assignment still takes priority.
+
 ### REST API
 
 All paths are relative to the site root (for example `http://127.0.0.1:7095`). JSON bodies are UTF-8; project content is a full Cherry Blossom project file string.
@@ -121,7 +125,7 @@ All paths are relative to the site root (for example `http://127.0.0.1:7095`). J
 | `GET /api/projects/:id/changes?after=N` | Batches after revision `N`, or `{"type":"reset"}`, `{"type":"gone"}` or null |
 | `DELETE /api/projects/:id` | Delete a project |
 | `PUT /api/models/:id` | Store raw model bytes under their lowercase hex SHA-256 id; the server verifies the hash |
-| `GET /api/models/:id` | Download model bytes, or 404 |
+| `GET /api/models/:id` | Download model bytes from the user's model store, or the packaged built-in model under `WEB_DIR/builtin-models/<id>.<format>`; 404 when neither has it |
 | `GET /api/kicad-models/status` | Read-only JSON: `lastCheckAt`, `lastSuccessAt`, `lastError`, total `cachedCount`/`cachedBytes`, and per-release `refCommit`, `checkedAt`, `cachedCount`, `cachedBytes` |
 | `GET /api/kicad-models/:release/:Library.3dshapes/:file.step` | Serve a KiCad 3D library STEP model from the cache, fetching and caching it once on a miss; 400 invalid id, 404 not in KiCad's library, 502/504 upstream failure |
 

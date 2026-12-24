@@ -55,7 +55,7 @@ function netlist(p: Project): Net[] {
     .sort((a, b) => a.pins.join().localeCompare(b.pins.join()))
 }
 
-const padKey = (n: number) => String(Math.round(n * 1000) / 1000)
+const padKey = (n: number) => String(Math.round(n * 10000) / 10000)
 
 function pads(p: Project): Record<string, string[]> {
   return Object.fromEntries(

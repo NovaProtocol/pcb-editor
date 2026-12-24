@@ -59,7 +59,7 @@
 
 ## Self-hosting (web)
 
-This fork adds a small self-hosted web host to the editor: a browser SPA served by a Node 24 server that owns projects, user model files and KiCad's 3D library models on disk, with the REST API the editor uses, a temporary agent link for bringing your own agent to the open project, and an optional always-on MCP endpoint. It is intentionally minimal: no Electron, no built-in agent or managed sign-in, no supplier part lookups, no cloud projects, accounts or sharing. Projects are plain Cherry Blossom project files stored under `DATA_DIR`, and projects, model files and fetched KiCad models survive a server restart. The server fetches KiCad 3D models from GitLab on first use and keeps them for offline drawing.
+This fork adds a small self-hosted web host to the editor: a browser SPA served by a Node 24 server that owns projects, user model files and KiCad's 3D library models on disk, with the REST API the editor uses, a temporary agent link for bringing your own agent to the open project, and an optional always-on MCP endpoint. It is intentionally minimal: no Electron, no built-in agent or managed sign-in, no external part lookups, no cloud projects, accounts or sharing. Projects are plain Cherry Blossom project files stored under `DATA_DIR`, and projects, model files and fetched KiCad models survive a server restart. The server fetches KiCad 3D models from GitLab on first use and keeps them for offline drawing.
 
 ### Docker
 
@@ -115,6 +115,10 @@ A daily check (once on startup if due, then every 24 hours) looks up the GitLab 
 The web host ships built-in 3D models for parts KiCad's 3D library has no model of, such as the radial 2.5 mm capacitor, trimmer potentiometer, CR2032 holder, micro-USB B receptacle, EG1218 slide switch, 0.96 inch I2C OLED, and the Arduino Nano, ESP32 DevKit V1, ESP32-DevKitC, WeMos D1 Mini and XIAO ESP32C3 boards. The manifest (`src/model/customModels.json`) registers them globally for every project, and the host serves each GLB read-only by the SHA-256 of its bytes, shipped in `public/builtin-models` and copied to `WEB_DIR/builtin-models` by the web build. Models already mapped from KiCad's library are unchanged, and a project's own model assignment still takes priority.
 
 A manifest entry may add an optional `mount` (`pins_over`, `female_socket` or `ic_socket`) to register a mounted variant for the same part and footprint; its model file is drawn in the mounted pose as authored, and a project's own model or the unmounted entry still resolves as before. The part editor and Inspector also offer the mounting modes directly: pins under (the default), pins over (flipped and seated on the board top), on a 2.54 mm female socket, and on a DIP IC socket (DIP footprints only). Socket strips and IC socket rails are procedural 3D-view geometry, while the mount's placement applies to the 3D view, PNG renders, STEP and KiCad/Altium exports alike. The built-in models include mounted variants for the six module boards, authored on pin headers and on a female socket.
+
+### Connector and socket library
+
+The parts library includes female dual-row 2.54 mm headers, DIP IC sockets in narrow 7.62 mm and wide 15.24 mm rows, and JST PH, XH, SH, GH and EH wire-to-board connectors in vertical and right-angle versions. Each part has its matching footprint and 3D model from KiCad's library where one exists; search covers the series names, pin counts and terms such as `female header`, `ic socket` and `holder`.
 
 ### Generic IC builder
 
@@ -272,7 +276,7 @@ curl -s -X PUT http://127.0.0.1:7095/agent/<token>/project \
 
 ### What is intentionally omitted
 
-This fork is only the editor and its project store. There is no built-in or managed agent sign-in, no supplier part data or web access, no cloud account or sharing/history, no updates or telemetry, and no always-on server-side tool runner. The legacy `/mcp` endpoint only manages project files (list/create/replace/delete); the temporary agent link runs the editor's project design tools in the open browser only while sharing is enabled. The desktop app remains in `desktop/` for upstream use and is not needed by this stack.
+This fork is only the editor and its project store. There is no built-in or managed agent sign-in, no external part data or web access, no cloud account or sharing/history, no updates or telemetry, and no always-on server-side tool runner. The legacy `/mcp` endpoint only manages project files (list/create/replace/delete); the temporary agent link runs the editor's project design tools in the open browser only while sharing is enabled. The desktop app remains in `desktop/` for upstream use and is not needed by this stack.
 
 <p align="center">
   <a href="#download">Download</a> ·
@@ -566,7 +570,7 @@ Every screenshot here is the editor in this repository, on its shipped examples.
   <tr>
     <td width="33%" valign="top">
       <h4>🧰 Parts</h4>
-      Basic parts built in: resistors, capacitors (ceramic, electrolytic, tantalum), inductors, potentiometers, crystals, diodes, LEDs, BJTs and MOSFETs, power and ground ports, a battery and coin-cell holder, switches, a relay and a buzzer.
+      Basic parts built in: resistors, capacitors (ceramic, electrolytic, tantalum), inductors, potentiometers, crystals, diodes, LEDs, BJTs and MOSFETs, power and ground ports, a battery and coin-cell holder, switches, a relay and a buzzer. The connector and socket library covers female dual-row headers, DIP IC sockets in narrow and wide rows, and JST PH/XH/SH/GH/EH vertical and right-angle headers.
       <br><br>
       Everything else is a part of the project: imported from a KiCad symbol, footprint and 3D model, built with the Generic IC builder for any chip package with optional pin names, or drawn in the part editor. Search understands values and packages: <code>10k 0603</code> places a 10k 0603 resistor.
     </td>

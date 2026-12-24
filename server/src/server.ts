@@ -10,6 +10,7 @@ import { ProjectFolder, fileVersion } from "../../desktop/main/projects"
 import type { ChangesEvent, OutgoingBatch, ProjectRecord, PushOutcome, SaveOutcome } from "../../src/store/storage"
 import { createMcpServer } from "./mcp"
 import { KicadModelCache } from "./kicadModels"
+import { registerCustomModels } from "../../src/model/customModels"
 import { isKicadModelId, KICAD_MODEL_INVALID_ID_ERROR } from "../../src/model/supplier/kicadModelFetch"
 
 const HERE = path.dirname(fileURLToPath(import.meta.url))
@@ -18,6 +19,7 @@ const DATA_DIR = path.resolve(process.env.DATA_DIR ?? "/data")
 const PROJECTS_DIR = path.join(DATA_DIR, "projects")
 const INDEX_FILE = path.join(DATA_DIR, "projects-index.json")
 const MODELS_DIR = path.join(DATA_DIR, "models")
+const BUILTIN_MODELS_DIR = path.join(WEB_DIR, "builtin-models")
 const PORT = Number(process.env.PORT ?? 7096)
 const BIND = process.env.BIND ?? "0.0.0.0"
 const MCP_ENABLED = !["0", "false", "no", "off"].includes((process.env.MCP_ENABLED ?? "true").trim().toLowerCase())
@@ -25,6 +27,14 @@ const MAX_JSON = 64 * 1024 * 1024
 const MAX_MODEL = 45 * 1024 * 1024
 const MODEL_ID = /^[a-f0-9]{64}$/
 const PROJECT_ID = /^[A-Za-z0-9_-]+$/
+const BUILTIN_MODEL_EXTENSIONS = ["glb", "step", "stl", "obj", "wrl"] as const
+const BUILTIN_MODEL_MIME: Record<string, string> = {
+  glb: "model/gltf-binary",
+  step: "application/step",
+  stl: "model/stl",
+  obj: "model/obj",
+  wrl: "model/vrml",
+}
 
 const MIME: Record<string, string> = {
   ".html": "text/html; charset=utf-8",
@@ -343,16 +353,33 @@ async function handleModels(req: http.IncomingMessage, res: http.ServerResponse,
     return true
   }
   if (req.method === "GET") {
-    const file = path.join(MODELS_DIR, id)
-    let body: Buffer
+    let body: Buffer | null = null
+    let type = "application/octet-stream"
     try {
-      body = await readFile(file)
+      body = await readFile(path.join(MODELS_DIR, id))
     } catch {
+      // Not in the user's model store: try the packaged built-in models below.
+    }
+    if (!body) {
+      for (const ext of BUILTIN_MODEL_EXTENSIONS) {
+        const relative = `${id}.${ext}`
+        const file = safeJoin(BUILTIN_MODELS_DIR, relative)
+        if (!file) continue
+        try {
+          body = await readFile(file)
+          type = BUILTIN_MODEL_MIME[ext] ?? type
+          break
+        } catch {
+          // try the next allowed extension
+        }
+      }
+    }
+    if (!body) {
       sendJson(res, 404, { error: "Model file not found." })
       return true
     }
     res.writeHead(200, {
-      "content-type": "application/octet-stream",
+      "content-type": type,
       "content-length": body.length,
       "cache-control": "public, max-age=31536000, immutable",
     })
@@ -443,6 +470,7 @@ async function handleMcp(req: http.IncomingMessage, res: http.ServerResponse, fo
 }
 
 async function main() {
+  registerCustomModels()
   await mkdir(PROJECTS_DIR, { recursive: true })
   await mkdir(MODELS_DIR, { recursive: true })
   const folder = await ProjectFolder.open(PROJECTS_DIR, { indexFile: INDEX_FILE })

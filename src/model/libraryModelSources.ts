@@ -50,6 +50,7 @@ export const LIBRARY_MODEL_SOURCES: LibraryModelSource[] = [
   ...CHIPS.map(([size, metric]) => ({ part: "capacitor", footprint: size, kicad: `Capacitor_SMD:C_${size}_${metric}Metric` })),
   { part: "capacitor_polarized", footprint: "electrolytic_d5mm_p2mm", kicad: "Capacitor_THT:CP_Radial_D5.0mm_P2.00mm" },
   { part: "capacitor_polarized", footprint: "electrolytic_d6.3mm_p2.5mm", kicad: "Capacitor_THT:CP_Radial_D6.3mm_P2.50mm" },
+  { part: "capacitor_polarized", footprint: "electrolytic", kicad: "Capacitor_THT:CP_Radial_D10.0mm_P7.50mm" },
   { part: "capacitor_polarized", footprint: "cap_elec_8x10.5", kicad: "Capacitor_SMD:CP_Elec_8x10.5" },
   { part: "capacitor_tantalum", footprint: "tantalum_3528", kicad: "Capacitor_Tantalum_SMD:CP_EIA-3528-21_Kemet-B" },
   ...CHIPS.filter(([size]) => size !== "0402").map(([size, metric]) => ({ part: "inductor", footprint: size, kicad: `Inductor_SMD:L_${size}_${metric}Metric` })),
@@ -82,6 +83,11 @@ export const LIBRARY_MODEL_SOURCES: LibraryModelSource[] = [
   ...DUAL_HEADER_ROWS.map((n) => ({ part: `header_2x${n}`, footprint: `pinrow${2 * n}_rows2`, kicad: `Connector_PinHeader_2.54mm:PinHeader_2x${nn(n)}_P2.54mm_Vertical`, match: "positions" as const })),
   ...[8, 14, 16, 28].map((n) => ({ part: `socket_dip${n}`, footprint: `dip${n}`, kicad: `Package_DIP:DIP-${n}_W7.62mm_Socket` })),
   ...range(2, 4).map((n) => ({ part: `phoenix_mkds_${n}`, footprint: `terminal_block_5.08mm_${n}`, kicad: `TerminalBlock_Phoenix:TerminalBlock_Phoenix_MKDS-1,5-${n}-5.08_1x${nn(n)}_P5.08mm_Horizontal` })),
+  // Generic screw terminals: our 5.0 mm block is the Phoenix PT 1,5/n-5,0-H land (same body, entry
+  // lines and screw); the pin-row lands put the Phoenix MKDS 1,5 5.00/5.08 mm terminals on their pads.
+  ...range(2, 3).map((n) => ({ part: `screw_terminal_${n}`, footprint: `terminal_block_5mm_${n}`, kicad: `TerminalBlock_Phoenix:TerminalBlock_Phoenix_PT-1,5-${n}-5.0-H_1x${nn(n)}_P5.00mm_Horizontal` })),
+  ...range(2, 3).map((n) => ({ part: `screw_terminal_${n}`, footprint: `pinrow${n}_p5mm_id1.3mm_od2.6mm`, kicad: `TerminalBlock_Phoenix:TerminalBlock_Phoenix_MKDS-1,5-${n}_1x${nn(n)}_P5.00mm_Horizontal` })),
+  ...range(2, 3).map((n) => ({ part: `screw_terminal_${n}`, footprint: `pinrow${n}_p5.08mm`, kicad: `TerminalBlock_Phoenix:TerminalBlock_Phoenix_MKDS-1,5-${n}-5.08_1x${nn(n)}_P5.08mm_Horizontal` })),
   ...range(2, 3).map((n) => ({ part: `phoenix_pt_${n}`, footprint: `terminal_block_3.5mm_${n}`, kicad: `TerminalBlock_Phoenix:TerminalBlock_Phoenix_PT-1,5-${n}-3.5-H_1x${nn(n)}_P3.50mm_Horizontal` })),
   ...range(2, 4).map((n) => ({ part: `phoenix_mc_${n}`, footprint: `phoenix_mc_3.81mm_${n}`, kicad: `Connector_Phoenix_MC:PhoenixContact_MC_1,5_${n}-G-3.81_1x${nn(n)}_P3.81mm_Horizontal` })),
   ...range(2, 3).map((n) => ({ part: `phoenix_mstba_${n}`, footprint: `phoenix_mstba_5.08mm_${n}`, kicad: `Connector_Phoenix_MSTB:PhoenixContact_MSTBA_2,5_${n}-G-5,08_1x${nn(n)}_P5.08mm_Horizontal` })),
@@ -91,6 +97,7 @@ export const LIBRARY_MODEL_SOURCES: LibraryModelSource[] = [
   { part: "usb_c", footprint: "usb_c_16p", kicad: "Connector_USB:USB_C_Receptacle_GCT_USB4105-xx-A_16P_TopMnt_Horizontal" },
   // Our microSD numbers the card-detect switch's pins the other way round.
   { part: "microsd", footprint: "microsd_dm3at", kicad: "Connector_Card:microSD_HC_Hirose_DM3AT-SF-PEJM5", pads: { "9": "10", "10": "9" } },
+  { part: "barrel_jack", footprint: "barrel_jack_pj002a", kicad: "Connector_BarrelJack:BarrelJack_Horizontal" },
 
   // Packages, whatever part is in them
   ...["npn", "pnp", "nmos", "pmos", "*"].map((part) => ({ part, footprint: "sot23", kicad: "Package_TO_SOT_SMD:SOT-23" })),
@@ -99,6 +106,7 @@ export const LIBRARY_MODEL_SOURCES: LibraryModelSource[] = [
   { part: "*", footprint: "soic8", kicad: "Package_SO:SOIC-8_3.9x4.9mm_P1.27mm" },
   { part: "*", footprint: "soic14", kicad: "Package_SO:SOIC-14_3.9x8.7mm_P1.27mm" },
   { part: "*", footprint: "soic16", kicad: "Package_SO:SOIC-16_3.9x9.9mm_P1.27mm" },
+  { part: "*", footprint: "ssop24_p0.65mm_pw0.4mm_pl1.5mm_w7.05mm", kicad: "Package_SO:SSOP-24_5.3x8.2mm_P0.65mm" },
   // The footprinter's TQFP-32 rows are 1.3 mm further out than a 7x7 mm TQFP-32's (an ATmega328P-AU's
   // leads end 4.5 mm from its centre, its pads start at 4.7): drawn all the same, so the 3D view shows it.
   { part: "*", footprint: "tqfp32_p0.8mm", kicad: "Package_QFP:TQFP-32_7x7mm_P0.8mm", tolerance: 1.3 },

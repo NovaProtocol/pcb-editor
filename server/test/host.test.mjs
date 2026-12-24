@@ -1,7 +1,7 @@
 import assert from "node:assert/strict"
 import { spawn } from "node:child_process"
 import { createHash } from "node:crypto"
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises"
+import { mkdir, mkdtemp, rm, stat, writeFile } from "node:fs/promises"
 import net from "node:net"
 import os from "node:os"
 import path from "node:path"
@@ -249,6 +249,24 @@ async function main() {
     const badModel = await fetch(`${base}/api/models/${"1".repeat(64)}`, { method: "PUT", body: modelBytes })
     assert.equal(badModel.status, 400)
     check("model file put/get and SHA-256 check")
+
+    const builtinBytes = Buffer.from("glTF packaged builtin model bytes\n")
+    const builtinId = createHash("sha256").update(builtinBytes).digest("hex")
+    const builtinDir = path.join(WEB_DIR, "builtin-models")
+    const builtinFile = path.join(builtinDir, `${builtinId}.glb`)
+    const builtinDirExisted = await stat(builtinDir).then(() => true, () => false)
+    await mkdir(builtinDir, { recursive: true })
+    await writeFile(builtinFile, builtinBytes)
+    try {
+      const gotBuiltin = await fetch(`${base}/api/models/${builtinId}`)
+      assert.equal(gotBuiltin.status, 200)
+      assert.match(gotBuiltin.headers.get("content-type") ?? "", /gltf-binary|octet-stream/)
+      assert.deepEqual(Buffer.from(await gotBuiltin.arrayBuffer()), builtinBytes)
+    } finally {
+      await rm(builtinFile, { force: true })
+      if (!builtinDirExisted) await rm(builtinDir, { recursive: true, force: true })
+    }
+    check("packaged builtin model GET fallback")
 
     const kicadId = "10.0.7/Resistor_SMD.3dshapes/R_0603_1608Metric.step"
     const kicadBytes = Buffer.from("ISO-10303-21;\nHEADER;\nENDSEC;\nEND-ISO-10303-21;\n")

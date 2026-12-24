@@ -1,11 +1,13 @@
-import { describe, expect, it } from "vitest"
+import { afterEach, describe, expect, it } from "vitest"
 import { getFootprint } from "../src/model/footprints"
 import { stockModelExists } from "../src/model/kicad/board/stockModels"
 import { LIBRARY_MODEL_SOURCES } from "../src/model/libraryModelSources"
-import { libraryModel } from "../src/model/libraryModels"
+import { libraryModel, registerLibraryModels, resetLibraryModels } from "../src/model/libraryModels"
+import { parseCustomModelManifest, registerCustomModels } from "../src/model/customModels"
 import TABLE from "../src/model/libraryModels.json"
 import { KICAD_MODEL_ID } from "../src/model/supplier/kicadModel"
 import PADS from "./library-model-pads.json"
+import type { Model3D } from "../src/model/types"
 
 // The built-in parts' KiCad models (`libraryModels.json`), kept in step with our footprints without
 // fetching anything: `library-models.generate.test.ts` wrote where KiCad's pads land on each
@@ -49,10 +51,40 @@ describe("the built-in parts' 3D models", () => {
     expect(libraryModel("attiny85", "dip8")?.id).toBe("10.0.7/Package_DIP.3dshapes/DIP-8_W7.62mm.step")
     // A chip footprint says nothing about what part is on it: an 0603 of no known kind has no model.
     expect(libraryModel("fuse", "0603")).toBeNull()
-    // No made-up bodies: a screw terminal of no particular maker, a switch or a dev board KiCad has no model of.
-    expect(libraryModel("screw_terminal_2", "pinrow2_p5.08mm")).toBeNull()
+    // No made-up bodies: a switch or a dev board KiCad has no model of.
     expect(libraryModel("slide_switch", "eg1218")).toBeNull()
     expect(libraryModel("esp32_devkit_v1", "esp32_devkit_v1")).toBeNull()
+  })
+
+  it("maps generic screw terminals, the 10 mm radial electrolytic, the SSOP-24 and the barrel jack", () => {
+    expect(libraryModel("screw_terminal_2", "terminal_block_5mm_2")?.id).toBe(
+      "10.0.7/TerminalBlock_Phoenix.3dshapes/TerminalBlock_Phoenix_PT-1,5-2-5.0-H_1x02_P5.00mm_Horizontal.step",
+    )
+    expect(libraryModel("screw_terminal_3", "terminal_block_5mm_3")?.id).toBe(
+      "10.0.7/TerminalBlock_Phoenix.3dshapes/TerminalBlock_Phoenix_PT-1,5-3-5.0-H_1x03_P5.00mm_Horizontal.step",
+    )
+    expect(libraryModel("screw_terminal_2", "pinrow2_p5mm_id1.3mm_od2.6mm")?.id).toBe(
+      "10.0.7/TerminalBlock_Phoenix.3dshapes/TerminalBlock_Phoenix_MKDS-1,5-2_1x02_P5.00mm_Horizontal.step",
+    )
+    expect(libraryModel("screw_terminal_3", "pinrow3_p5mm_id1.3mm_od2.6mm")?.id).toBe(
+      "10.0.7/TerminalBlock_Phoenix.3dshapes/TerminalBlock_Phoenix_MKDS-1,5-3_1x03_P5.00mm_Horizontal.step",
+    )
+    expect(libraryModel("screw_terminal_2", "pinrow2_p5.08mm")?.id).toBe(
+      "10.0.7/TerminalBlock_Phoenix.3dshapes/TerminalBlock_Phoenix_MKDS-1,5-2-5.08_1x02_P5.08mm_Horizontal.step",
+    )
+    expect(libraryModel("screw_terminal_3", "pinrow3_p5.08mm")?.id).toBe(
+      "10.0.7/TerminalBlock_Phoenix.3dshapes/TerminalBlock_Phoenix_MKDS-1,5-3-5.08_1x03_P5.08mm_Horizontal.step",
+    )
+    expect(libraryModel("capacitor_polarized", "electrolytic")?.id).toBe(
+      "10.0.7/Capacitor_THT.3dshapes/CP_Radial_D10.0mm_P7.50mm.step",
+    )
+    expect(libraryModel("anything", "ssop24_p0.65mm_pw0.4mm_pl1.5mm_w7.05mm")?.id).toBe(
+      "10.0.7/Package_SO.3dshapes/SSOP-24_5.3x8.2mm_P0.65mm.step",
+    )
+    expect(libraryModel("barrel_jack", "barrel_jack_pj002a")?.id).toBe(
+      "10.0.7/Connector_BarrelJack.3dshapes/BarrelJack_Horizontal.step",
+    )
+    expect(libraryModel("barrel_jack", "barrel_jack_pj002a")?.rotation.z).toBe(90)
   })
 
   it("turns a diode's model so its band is on our cathode, which is pin 2 where KiCad's is pad 1", () => {
@@ -65,5 +97,73 @@ describe("the built-in parts' 3D models", () => {
     }
     // Polarized capacitors are numbered + first, as KiCad's are.
     expect(libraryModel("capacitor_tantalum", "tantalum_3528")?.rotation.z).toBe(0)
+  })
+})
+
+const packagedModel = (overrides: Partial<Model3D> = {}): Model3D => ({
+  source: "file",
+  id: "a".repeat(64),
+  name: "generic-terminal.glb",
+  format: "glb",
+  origin: "model",
+  offset: { x: 0, y: 0, z: 0 },
+  rotation: { x: 0, y: 0, z: 0 },
+  scale: 1000,
+  ...overrides,
+})
+
+describe("packaged built-in models", () => {
+  afterEach(() => resetLibraryModels())
+
+  it("resolves missing parts from registered models, but the KiCad table wins", () => {
+    const custom = packagedModel()
+    const other = packagedModel({ id: "b".repeat(64), name: "other.glb" })
+    registerLibraryModels([
+      { part: "resistor", footprint: "0603", model: custom },
+      { part: "ne555", footprint: "soic8", model: custom },
+      { part: "slide_switch", footprint: "eg1218", model: custom },
+      { part: "*", footprint: "custom_package", model: other },
+    ])
+    // A KiCad entry of the part's own, or the package's, is never replaced.
+    expect(libraryModel("resistor", "0603")?.id).toBe("10.0.7/Resistor_SMD.3dshapes/R_0603_1608Metric.step")
+    expect(libraryModel("ne555", "soic8")?.id).toBe("10.0.7/Package_SO.3dshapes/SOIC-8_3.9x4.9mm_P1.27mm.step")
+    // A part KiCad has no model for gets the registered one, exact or wildcard.
+    expect(libraryModel("slide_switch", "eg1218")).toEqual(custom)
+    expect(libraryModel("anything", "custom_package")).toEqual(other)
+    resetLibraryModels()
+    expect(libraryModel("slide_switch", "eg1218")).toBeNull()
+    expect(libraryModel("anything", "custom_package")).toBeNull()
+  })
+
+  it("validates the manifest and registers its entries", () => {
+    const model = packagedModel()
+    const valid = { models: [{ part: "slide_switch", footprint: "eg1218", model }] }
+    expect(parseCustomModelManifest(valid)).toEqual(valid.models)
+    registerCustomModels(valid)
+    expect(libraryModel("slide_switch", "eg1218")).toEqual(model)
+  })
+
+  it("rejects a malformed manifest entry", () => {
+    const model = packagedModel()
+    const entry = { part: "slide_switch", footprint: "eg1218", model }
+    const bad: unknown[] = [
+      null,
+      {},
+      { models: {} },
+      { models: [null] },
+      { models: [{ ...entry, part: "" }] },
+      { models: [{ ...entry, footprint: "" }] },
+      { models: [{ ...entry, model: { ...model, source: "kicad" } }] },
+      { models: [{ ...entry, model: { ...model, id: "a".repeat(63) } }] },
+      { models: [{ ...entry, model: { ...model, id: "A".repeat(64) } }] },
+      { models: [{ ...entry, model: { ...model, name: "" } }] },
+      { models: [{ ...entry, model: { ...model, format: "pdf" } }] },
+      { models: [{ ...entry, model: { ...model, origin: "center" } }] },
+      { models: [{ ...entry, model: { ...model, offset: { x: 0, y: 0 } } }] },
+      { models: [{ ...entry, model: { ...model, rotation: { x: 0, y: "0", z: 0 } } }] },
+      { models: [{ ...entry, model: { ...model, scale: 0 } }] },
+      { models: [{ ...entry, model: { ...model, scale: Number.NaN } }] },
+    ]
+    for (const manifest of bad) expect(() => parseCustomModelManifest(manifest)).toThrow()
   })
 })

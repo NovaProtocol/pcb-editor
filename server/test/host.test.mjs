@@ -1,7 +1,7 @@
 import assert from "node:assert/strict"
 import { spawn } from "node:child_process"
 import { createHash } from "node:crypto"
-import { mkdtemp, rm } from "node:fs/promises"
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises"
 import net from "node:net"
 import os from "node:os"
 import path from "node:path"
@@ -250,6 +250,31 @@ async function main() {
     assert.equal(badModel.status, 400)
     check("model file put/get and SHA-256 check")
 
+    const kicadId = "10.0.7/Resistor_SMD.3dshapes/R_0603_1608Metric.step"
+    const kicadBytes = Buffer.from("ISO-10303-21;\nHEADER;\nENDSEC;\nEND-ISO-10303-21;\n")
+    const kicadFile = path.join(dataDir, "kicad-models", ...kicadId.split("/"))
+    await mkdir(path.dirname(kicadFile), { recursive: true })
+    await writeFile(kicadFile, kicadBytes)
+    const cachedKicad = await fetch(`${base}/api/kicad-models/${kicadId}`)
+    assert.equal(cachedKicad.status, 200)
+    assert.match(cachedKicad.headers.get("content-type") ?? "", /step/)
+    assert.deepEqual(Buffer.from(await cachedKicad.arrayBuffer()), kicadBytes)
+    const badKicad = await fetch(`${base}/api/kicad-models/10.0.7/Package_SO.3dshapes/bad.wrl`)
+    assert.equal(badKicad.status, 400)
+    assert.equal(typeof (await badKicad.json()).error, "string")
+    const traversalKicad = await fetch(`${base}/api/kicad-models/10.0.7/%2e%2e%2fsecret.step`)
+    assert.equal(traversalKicad.status, 400)
+    const kicadStatus = await jsonRequest(`${base}/api/kicad-models/status`)
+    assert.equal(kicadStatus.status, 200)
+    assert.equal(kicadStatus.body.cachedCount, 1)
+    assert.equal(kicadStatus.body.cachedBytes, kicadBytes.length)
+    assert.equal(kicadStatus.body.releases["10.0.7"].cachedCount, 1)
+    assert.equal(kicadStatus.body.releases["10.0.7"].cachedBytes, kicadBytes.length)
+    assert.ok("lastCheckAt" in kicadStatus.body)
+    assert.ok("lastSuccessAt" in kicadStatus.body)
+    assert.ok("lastError" in kicadStatus.body)
+    check("KiCad model cache route, validation and status endpoint")
+
     const mcpList = await callTool(base, "list_projects", {})
     assert.equal(mcpList.length, 1)
     const mcpGet = await callTool(base, "get_project", { id })
@@ -276,6 +301,9 @@ async function main() {
     const persistedModel = await fetch(`${base2}/api/models/${modelId}`)
     assert.equal(persistedModel.status, 200)
     assert.deepEqual(Buffer.from(await persistedModel.arrayBuffer()), modelBytes)
+    const persistedKicad = await fetch(`${base2}/api/kicad-models/${kicadId}`)
+    assert.equal(persistedKicad.status, 200)
+    assert.deepEqual(Buffer.from(await persistedKicad.arrayBuffer()), kicadBytes)
     const persistedList = await callTool(base2, "list_projects", {})
     assert.equal(persistedList.length, 1)
     check("persistence across server restart (projects and model files)")

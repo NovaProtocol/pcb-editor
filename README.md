@@ -59,7 +59,7 @@
 
 ## Self-hosting (web)
 
-This fork adds a small self-hosted web host to the editor: a browser SPA served by a Node 24 server that owns projects and 3D model files on disk, with an always-on MCP endpoint and the REST API the editor uses. It is intentionally minimal: no Electron, no Sakura or managed AI, no supplier part lookups or web access, no cloud projects, accounts, sharing or user agents. Projects are plain Cherry Blossom project files stored under `DATA_DIR`, and both projects and files survive a server restart.
+This fork adds a small self-hosted web host to the editor: a browser SPA served by a Node 24 server that owns projects, user model files and KiCad's 3D library models on disk, with an always-on MCP endpoint and the REST API the editor uses. It is intentionally minimal: no Electron, no Sakura or managed AI, no supplier part lookups, no cloud projects, accounts, sharing or user agents. Projects are plain Cherry Blossom project files stored under `DATA_DIR`, and projects, model files and fetched KiCad models survive a server restart. The server fetches KiCad 3D models from GitLab on first use and keeps them for offline drawing.
 
 ### Docker
 
@@ -81,11 +81,12 @@ Open `http://127.0.0.1:7095/`. The stack has two services: `app` (`pcb_editor_ap
 
 | Variable | Default | Meaning |
 |---|---|---|
-| `DATA_DIR` | `/data` | Persistent directory: `projects/<id>.json`, `models/<sha256>`, `projects-index.json` |
+| `DATA_DIR` | `/data` | Persistent directory: `projects/<id>.json`, `models/<sha256>`, `projects-index.json`, `kicad-models/<release>/<Library>.3dshapes/<file>.step`, `kicad-models-state.json` |
 | `PORT` | `7096` | App listen port (internal, behind Caddy) |
 | `BIND` | `0.0.0.0` | App listen address |
 | `WEB_DIR` | `web/dist` beside the bundle | Built SPA static files |
 | `MCP_ENABLED` | `true` | Set to `false` or `0` to turn off `/mcp`; it returns 404 and startup logs that it is off |
+| `KICAD_MODELS_SYNC_INTERVAL_MS` | `86400000` | How often cached KiCad releases are checked against KiCad's GitLab tags (daily by default; useful for tests) |
 
 Building and running without Docker:
 
@@ -98,6 +99,12 @@ npm run test:server
 ```
 
 `npm run test:server` starts the bundled server on a temporary data directory and port, checks the REST and MCP endpoints, the disable switch and persistence across a restart, and exits when done.
+
+### KiCad 3D model cache and daily sync
+
+The server keeps each KiCad library STEP file it fetches at `DATA_DIR/kicad-models/<release>/<Library>.3dshapes/<file>.step`, alongside metadata in `DATA_DIR/kicad-models-state.json`. Both model files and state are written atomically (temp file then rename). A cached file is served even if KiCad's GitLab is unreachable, concurrent requests for one model share a single fetch, and ids are validated against the KiCad model id rule so no path can escape the cache.
+
+A daily check (once on startup if due, then every 24 hours) looks up the GitLab tag commit for each release present in the cache. The first check for a release only records its baseline commit, downloading nothing. Later checks do nothing for a release whose commit is unchanged; if the commit changed, only that release's cached files are revalidated with conditional requests using their stored ETags (`If-None-Match`): a 304 leaves the file as it is, and a 200 replaces just that file. Any error keeps the old file and leaves the release commit unadvanced so the next day's check retries it. Cached files are never pruned or deleted.
 
 ### REST API
 
@@ -115,6 +122,8 @@ All paths are relative to the site root (for example `http://127.0.0.1:7095`). J
 | `DELETE /api/projects/:id` | Delete a project |
 | `PUT /api/models/:id` | Store raw model bytes under their lowercase hex SHA-256 id; the server verifies the hash |
 | `GET /api/models/:id` | Download model bytes, or 404 |
+| `GET /api/kicad-models/status` | Read-only JSON: `lastCheckAt`, `lastSuccessAt`, `lastError`, total `cachedCount`/`cachedBytes`, and per-release `refCommit`, `checkedAt`, `cachedCount`, `cachedBytes` |
+| `GET /api/kicad-models/:release/:Library.3dshapes/:file.step` | Serve a KiCad 3D library STEP model from the cache, fetching and caching it once on a miss; 400 invalid id, 404 not in KiCad's library, 502/504 upstream failure |
 
 ```sh
 curl -s http://127.0.0.1:7095/api/health
@@ -144,6 +153,10 @@ curl -s -X DELETE http://127.0.0.1:7095/api/projects/<id>
 sha256sum model.step
 curl -s -X PUT --data-binary @model.step http://127.0.0.1:7095/api/models/<sha256>
 curl -s http://127.0.0.1:7095/api/models/<sha256> -o model.step
+
+# KiCad 3D library models, cached by the server on first fetch
+curl -s http://127.0.0.1:7095/api/kicad-models/status
+curl -s http://127.0.0.1:7095/api/kicad-models/10.0.7/Resistor_SMD.3dshapes/R_0603_1608Metric.step -o R_0603.step
 ```
 
 ### MCP endpoint

@@ -9,6 +9,8 @@ import pkg from "../../package.json"
 import { ProjectFolder, fileVersion } from "../../desktop/main/projects"
 import type { ChangesEvent, OutgoingBatch, ProjectRecord, PushOutcome, SaveOutcome } from "../../src/store/storage"
 import { createMcpServer } from "./mcp"
+import { KicadModelCache } from "./kicadModels"
+import { isKicadModelId, KICAD_MODEL_INVALID_ID_ERROR } from "../../src/model/supplier/kicadModelFetch"
 
 const HERE = path.dirname(fileURLToPath(import.meta.url))
 const WEB_DIR = path.resolve(process.env.WEB_DIR ?? path.join(HERE, "../../web/dist"))
@@ -254,6 +256,63 @@ async function handleProjects(req: http.IncomingMessage, res: http.ServerRespons
   return false
 }
 
+async function handleKicadModels(
+  req: http.IncomingMessage,
+  res: http.ServerResponse,
+  url: URL,
+  cache: KicadModelCache,
+): Promise<boolean> {
+  if (url.pathname === "/api/kicad-models/status") {
+    if (req.method !== "GET") {
+      sendJson(res, 405, { error: "Method not allowed." })
+      return true
+    }
+    sendJson(res, 200, await cache.status())
+    return true
+  }
+  if (!url.pathname.startsWith("/api/kicad-models/")) return false
+  if (req.method !== "GET") {
+    sendJson(res, 405, { error: "Method not allowed." })
+    return true
+  }
+  const rawSegments = url.pathname.slice("/api/kicad-models/".length).split("/")
+  if (rawSegments.length !== 3) {
+    sendJson(res, 400, { error: KICAD_MODEL_INVALID_ID_ERROR })
+    return true
+  }
+  let id: string
+  try {
+    id = rawSegments.map(decodeURIComponent).join("/")
+  } catch {
+    sendJson(res, 400, { error: KICAD_MODEL_INVALID_ID_ERROR })
+    return true
+  }
+  if (!isKicadModelId(id)) {
+    sendJson(res, 400, { error: KICAD_MODEL_INVALID_ID_ERROR })
+    return true
+  }
+  const outcome = await cache.get(id)
+  if ("bytes" in outcome) {
+    res.writeHead(200, {
+      "content-type": "application/step",
+      "content-length": outcome.bytes.byteLength,
+      "cache-control": "no-cache",
+    })
+    res.end(outcome.bytes)
+    return true
+  }
+  const status =
+    outcome.reason === "invalid"
+      ? 400
+      : outcome.reason === "not_found"
+        ? 404
+        : outcome.reason === "timeout" || outcome.upstreamStatus === 504
+          ? 504
+          : 502
+  sendJson(res, status, { error: outcome.error })
+  return true
+}
+
 async function handleModels(req: http.IncomingMessage, res: http.ServerResponse, url: URL): Promise<boolean> {
   const match = url.pathname.match(/^\/api\/models\/([^/]+)$/)
   if (!match) return false
@@ -387,6 +446,11 @@ async function main() {
   await mkdir(PROJECTS_DIR, { recursive: true })
   await mkdir(MODELS_DIR, { recursive: true })
   const folder = await ProjectFolder.open(PROJECTS_DIR, { indexFile: INDEX_FILE })
+  const syncInterval = Number(process.env.KICAD_MODELS_SYNC_INTERVAL_MS)
+  const kicadModels = new KicadModelCache({
+    dataDir: DATA_DIR,
+    ...(Number.isFinite(syncInterval) && syncInterval > 0 ? { intervalMs: syncInterval } : {}),
+  })
   let server: http.Server
   const handler = async (req: http.IncomingMessage, res: http.ServerResponse) => {
     const url = new URL(req.url ?? "/", `http://${req.headers.host ?? "localhost"}`)
@@ -395,6 +459,7 @@ async function main() {
       return
     }
     if (await handleProjects(req, res, folder, url)) return
+    if (await handleKicadModels(req, res, url, kicadModels)) return
     if (await handleModels(req, res, url)) return
     if (url.pathname.startsWith("/api/")) {
       sendJson(res, 404, { error: "Not found." })
@@ -427,11 +492,13 @@ async function main() {
   console.log(`Cherry Blossom server listening on http://${BIND}:${actualPort}`)
   console.log(`DATA_DIR=${DATA_DIR} WEB_DIR=${WEB_DIR}`)
   console.log(MCP_ENABLED ? "MCP endpoint enabled at /mcp" : `MCP endpoint disabled (MCP_ENABLED=${process.env.MCP_ENABLED ?? "false"}); /mcp returns 404`)
+  kicadModels.schedule()
   let closing = false
   const shutdown = async (signal: string) => {
     if (closing) return
     closing = true
     console.log(`Received ${signal}, shutting down`)
+    kicadModels.stop()
     folder.close()
     server.closeAllConnections()
     await new Promise<void>((resolve) => server.close(() => resolve()))

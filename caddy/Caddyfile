@@ -1,0 +1,16 @@
+:7095 {
+	header {
+		-Server
+		X-Content-Type-Options nosniff
+		Referrer-Policy strict-origin-when-cross-origin
+		X-Frame-Options SAMEORIGIN
+	}
+
+	handle /api/health {
+		reverse_proxy pcb_editor_app:7096
+	}
+
+	handle {
+		reverse_proxy pcb_editor_app:7096
+	}
+}

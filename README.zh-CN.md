@@ -44,7 +44,7 @@
 <br>
 
 <p align="center">
-  <img src="docs/images/desktop-claude-code.png" alt="macOS 上的 Cherry Blossom 桌面版，Claude Code 正在 AI 面板中工作：它被要求修复 ESP32 机器人控制器上的一条去耦警告，已把 C4 放到电机驱动芯片旁边，一次会短接两个网络的移动被拒绝，布通了 2 条连接并运行了检查，检查通过" width="100%">
+  <img src="documentation/images/desktop-claude-code.png" alt="macOS 上的 Cherry Blossom 桌面版，Claude Code 正在 AI 面板中工作：它被要求修复 ESP32 机器人控制器上的一条去耦警告，已把 C4 放到电机驱动芯片旁边，一次会短接两个网络的移动被拒绝，布通了 2 条连接并运行了检查，检查通过" width="100%">
   <br>
   <sub>Claude Code 在 AI 面板中修复 ESP32 机器人控制器的去耦问题：它移动 C4，一次会短接两个网络的移动被拒绝，随后重新布线并运行检查。</sub>
 </p>
@@ -194,7 +194,7 @@ AI 面板（`⌃L`）运行你已经在用的编程智能体，用的是你自�
 <table>
   <tr>
     <td width="50%" valign="top">
-      <img src="docs/images/schematic.jpg" alt="ESP32 机器人控制器的原理图，在米色图纸上分为 POWER、MCU、MOTOR DRIVER、LINE SENSORS、ENCODERS、OLED、BUTTONS 和 RECEIVER 几个模块，元件库和属性检查器（Inspector）处于打开状态" width="100%">
+      <img src="documentation/images/schematic.jpg" alt="ESP32 机器人控制器的原理图，在米色图纸上分为 POWER、MCU、MOTOR DRIVER、LINE SENSORS、ENCODERS、OLED、BUTTONS 和 RECEIVER 几个模块，元件库和属性检查器（Inspector）处于打开状态" width="100%">
       <br>
       <sub>分好模块的原理图，经典的米色 EDA 图纸。</sub>
       <h3>原理图就该有原理图的样子</h3>
@@ -203,7 +203,7 @@ AI 面板（`⌃L`）运行你已经在用的编程智能体，用的是你自�
       <b>Tidy</b>（<code>T</code>）按信号流向重新排布整张图纸：电源输入、稳压、主控，再到与主控通信的外设。<b>Clean up</b> 会先根据连线关系把零散器件归入模块。两者都只占一步撤销，并且都会逐个引脚与网表核对。
     </td>
     <td width="50%" valign="top">
-      <img src="docs/images/pcb.jpg" alt="Node-328 LED 灯条的 PCB：ATmega328P、74HC595、LM7805 和一排 LED，顶层铜（红）和底层铜（蓝）已布线，带地铺铜和缝合过孔" width="100%">
+      <img src="documentation/images/pcb.jpg" alt="Node-328 LED 灯条的 PCB：ATmega328P、74HC595、LM7805 和一排 LED，顶层铜（红）和底层铜（蓝）已布线，带地铺铜和缝合过孔" width="100%">
       <br>
       <sub>双层板，已布线并铺铜，位号都避开了焊盘。</sub>
       <h3>繁琐的布局工作交给它</h3>
@@ -216,7 +216,7 @@ AI 面板（`⌃L`）运行你已经在用的编程智能体，用的是你自�
   </tr>
   <tr>
     <td width="50%" valign="top">
-      <img src="docs/images/3d.jpg" alt="桌面版中 Node-328 LED 灯条的 3D 视图：绿色电路板上的 ATmega328P、74HC595、LM7805、晶振、LED、电阻和电容都用 KiCad 的 3D 模型绘制，下方是带毫米刻度的深色网格" width="100%">
+      <img src="documentation/images/3d.jpg" alt="桌面版中 Node-328 LED 灯条的 3D 视图：绿色电路板上的 ATmega328P、74HC595、LM7805、晶振、LED、电阻和电容都用 KiCad 的 3D 模型绘制，下方是带毫米刻度的深色网格" width="100%">
       <br>
       <sub>元件用 KiCad 自己的 3D 模型绘制；右下角的提示列出了 KiCad 没有模型的两个元件。</sub>
       <h3>投产之前，先看成品</h3>
@@ -227,7 +227,7 @@ AI 面板（`⌃L`）运行你已经在用的编程智能体，用的是你自�
       元件使用 KiCad 自己的 3D 模型绘制：首次从 KiCad 的模型库下载，之后保存在本地，可离线使用。其他元件可以拖入模型（STEP、OBJ、WRL、STL 或 GLB）。STEP 文件由 OpenCascade 在 worker 线程中解析，数据不会离开你的电脑。浏览器版还能显示供应商提供的模型。
     </td>
     <td width="50%" valign="top">
-      <img src="docs/images/checks.jpg" alt="ESP32 机器人控制器的 PCB，检查面板（Checks）已打开，显示一条警告：C4 距 U2 第 24 脚（VM1）7.1 mm，建议小于 3 mm" width="100%">
+      <img src="documentation/images/checks.jpg" alt="ESP32 机器人控制器的 PCB，检查面板（Checks）已打开，显示一条警告：C4 距 U2 第 24 脚（VM1）7.1 mm，建议小于 3 mm" width="100%">
       <br>
       <sub>去耦电容离它所服务的引脚太远：被检查出来并直接定位。</sub>
       <h3>懂电子的检查</h3>
@@ -238,7 +238,7 @@ AI 面板（`⌃L`）运行你已经在用的编程智能体，用的是你自�
   </tr>
   <tr>
     <td width="50%" valign="top">
-      <img src="docs/images/export.jpg" alt="在 ESP32 机器人控制器上打开的导出对话框（Export）：格式分为 Manufacturing、Other tools、Mechanical 和 Project 几组，选中了 Fabrication files，列出其 zip 包含的内容，并提示检查已通过：无 DRC 错误，无未布通连接" width="100%">
+      <img src="documentation/images/export.jpg" alt="在 ESP32 机器人控制器上打开的导出对话框（Export）：格式分为 Manufacturing、Other tools、Mechanical 和 Project 几组，选中了 Fabrication files，列出其 zip 包含的内容，并提示检查已通过：无 DRC 错误，无未布通连接" width="100%">
       <br>
       <sub>板厂、贴片厂或其他工具需要的一切，以及板子还缺什么，下载前一目了然。</sub>
       <h3>导出到哪里都行</h3>
@@ -247,7 +247,7 @@ AI 面板（`⌃L`）运行你已经在用的编程智能体，用的是你自�
       <b>导入 KiCad、Altium 和 EAGLE。</b>一个导入（Import）菜单即可打开 KiCad 工程、PCB 或原理图（KiCad 6 及以上版本，以及 KiCad 4 和 5 的原理图）、Altium Designer 工程、PCB 或原理图，或者 EAGLE 的 PCB 和原理图，连同其中的图纸、总线、覆铜区、网络类和规则一并导入。编辑器暂时还无法承载的内容会在报告中逐项列出，绝不会悄悄丢弃。
     </td>
     <td width="50%" valign="top">
-      <img src="docs/images/dashboard.jpg" alt="项目面板：Import、Import KiCad 和 New project 按钮，一个空白项目和五个以预览图显示的示例板：ESP32 robot controller、Node-328 LED bar、555 LED blinker、3.3 V supply 和 ATmega328P minimal" width="100%">
+      <img src="documentation/images/dashboard.jpg" alt="项目面板：Import、Import KiCad 和 New project 按钮，一个空白项目和五个以预览图显示的示例板：ESP32 robot controller、Node-328 LED bar、555 LED blinker、3.3 V supply 和 ATmega328P minimal" width="100%">
       <br>
       <sub>五个已布线的示例可作为起点，每次打开的都是你自己的副本。</sub>
       <h3>你的项目，就在你的电脑上</h3>

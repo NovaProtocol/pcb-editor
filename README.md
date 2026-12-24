@@ -42,7 +42,7 @@
 <br>
 
 <p align="center">
-  <img src="docs/images/desktop-claude-code.png" alt="Cherry Blossom for desktop on macOS with Claude Code at work in the AI panel: asked to fix a decoupling warning on the ESP32 robot controller, it has placed C4 beside the motor driver, been refused a move that would short two nets, routed 2 connections and run the checks, which pass" width="100%">
+  <img src="documentation/images/desktop-claude-code.png" alt="Cherry Blossom for desktop on macOS with Claude Code at work in the AI panel: asked to fix a decoupling warning on the ESP32 robot controller, it has placed C4 beside the motor driver, been refused a move that would short two nets, routed 2 connections and run the checks, which pass" width="100%">
   <br>
   <sub>Claude Code in the AI panel, fixing the ESP32 robot controller's decoupling: it moves C4, is refused a move that would short two nets, reroutes and runs the checks.</sub>
 </p>
@@ -57,6 +57,123 @@
 > together and version history. A project file opens in both.
 > [Compare them](#desktop-or-browser).
 
+## Self-hosting (web)
+
+This fork adds a small self-hosted web host to the editor: a browser SPA served by a Node 24 server that owns projects and 3D model files on disk, with an always-on MCP endpoint and the REST API the editor uses. It is intentionally minimal: no Electron, no Sakura or managed AI, no supplier part lookups or web access, no cloud projects, accounts, sharing or user agents. Projects are plain Cherry Blossom project files stored under `DATA_DIR`, and both projects and files survive a server restart.
+
+### Docker
+
+```sh
+docker compose up -d --build
+```
+
+Open `http://127.0.0.1:7095/`. The stack has two services: `app` (`pcb_editor_app`, the Node server on 7096, data in the `pcb_editor_data` volume mounted at `/data`) and `caddy` (`pcb_editor_caddy`, publishing the host port and proxying to `pcb_editor_app:7096`).
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `PCB_EDITOR_BIND` | `127.0.0.1` | Host address Caddy publishes the port on |
+| `PCB_EDITOR_PORT` | `7095` | Host port for the web editor, REST API and MCP |
+| `MCP_ENABLED` | `true` | Set to `false` or `0` to disable the `/mcp` endpoint |
+
+`.env.example` documents the compose-time variables; compose reads them from the shell, not a `.env` file.
+
+### Server environment
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `DATA_DIR` | `/data` | Persistent directory: `projects/<id>.json`, `models/<sha256>`, `projects-index.json` |
+| `PORT` | `7096` | App listen port (internal, behind Caddy) |
+| `BIND` | `0.0.0.0` | App listen address |
+| `WEB_DIR` | `web/dist` beside the bundle | Built SPA static files |
+| `MCP_ENABLED` | `true` | Set to `false` or `0` to turn off `/mcp`; it returns 404 and startup logs that it is off |
+
+Building and running without Docker:
+
+```sh
+npm ci --include=dev
+npm run build:web
+npm run build:server
+DATA_DIR=/tmp/cherry-data PORT=7096 node server/dist/server.mjs
+npm run test:server
+```
+
+`npm run test:server` starts the bundled server on a temporary data directory and port, checks the REST and MCP endpoints, the disable switch and persistence across a restart, and exits when done.
+
+### REST API
+
+All paths are relative to the site root (for example `http://127.0.0.1:7095`). JSON bodies are UTF-8; project content is a full Cherry Blossom project file string.
+
+| Method and path | Purpose |
+|---|---|
+| `GET /api/health` | `{"status":"ok","mcpEnabled":true}` |
+| `GET /api/projects` | List project summaries, newest first |
+| `POST /api/projects` | Create from `{"record": ProjectRecord, "dates"?: {"createdAt": number, "updatedAt": number}}`; returns `{"id", "revision"}` |
+| `GET /api/projects/:id` | Load a project: `{"id", "content", "revision", "formatVersion", "createdAt", "updatedAt"}` |
+| `POST /api/projects/:id/push` | Apply an `OutgoingBatch` (`clientId`, `batch`, `changes`, `formatVersion`, `componentCount`); returns a `PushOutcome` |
+| `PUT /api/projects/:id` | Replace a project from `{"baseRevision", "record"}`; returns a `SaveOutcome` (409 on revision conflict) |
+| `GET /api/projects/:id/changes?after=N` | Batches after revision `N`, or `{"type":"reset"}`, `{"type":"gone"}` or null |
+| `DELETE /api/projects/:id` | Delete a project |
+| `PUT /api/models/:id` | Store raw model bytes under their lowercase hex SHA-256 id; the server verifies the hash |
+| `GET /api/models/:id` | Download model bytes, or 404 |
+
+```sh
+curl -s http://127.0.0.1:7095/api/health
+curl -s http://127.0.0.1:7095/api/projects
+
+# create a project (content is a project file JSON string; MCP create_project makes one too)
+curl -s -X POST http://127.0.0.1:7095/api/projects \
+  -H 'content-type: application/json' \
+  --data-binary '{"record":{"name":"LED blinker","description":"","componentCount":0,"formatVersion":9,"content":"{\"format\":\"cherryblossom.project\",\"version\":9,\"project\":{\"name\":\"LED blinker\"}}"}}'
+
+curl -s http://127.0.0.1:7095/api/projects/<id>
+
+# push a batch of edits
+curl -s -X POST http://127.0.0.1:7095/api/projects/<id>/push \
+  -H 'content-type: application/json' \
+  --data-binary '{"clientId":"curl","batch":1,"changes":[],"formatVersion":9,"componentCount":0}'
+
+# replace the whole file at a known revision
+curl -s -X PUT http://127.0.0.1:7095/api/projects/<id> \
+  -H 'content-type: application/json' \
+  --data-binary @replace-body.json
+
+# delete
+curl -s -X DELETE http://127.0.0.1:7095/api/projects/<id>
+
+# 3D model files, addressed by the SHA-256 of their bytes
+sha256sum model.step
+curl -s -X PUT --data-binary @model.step http://127.0.0.1:7095/api/models/<sha256>
+curl -s http://127.0.0.1:7095/api/models/<sha256> -o model.step
+```
+
+### MCP endpoint
+
+`POST /mcp` speaks MCP Streamable HTTP with stateless JSON responses, so it works with no browser open. It uses the same project store as the editor. The tools are:
+
+- `list_projects` - list projects on the server
+- `get_project` - read one project's full file by id
+- `create_project` - create an empty project from a name and description, or from a supplied full project file
+- `replace_project` - save a full project file over an existing project, optionally checking `baseRevision`
+- `delete_project` - delete a project by id
+
+```sh
+curl -s http://127.0.0.1:7095/mcp \
+  -H 'content-type: application/json' \
+  -H 'accept: application/json, text/event-stream' \
+  --data-binary '{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{}}'
+
+curl -s http://127.0.0.1:7095/mcp \
+  -H 'content-type: application/json' \
+  -H 'accept: application/json, text/event-stream' \
+  --data-binary '{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"create_project","arguments":{"name":"LED blinker"}}}'
+```
+
+With `MCP_ENABLED=false` (or `0`), `/mcp` returns 404 and the server logs `MCP endpoint disabled` at startup; the REST API and web editor keep working.
+
+### What is intentionally omitted
+
+This fork is only the editor and its project store. There is no Sakura or managed AI sign-in, no supplier part data or web access, no cloud account or sharing/history, no desktop agent panel, no updates or telemetry, and no desktop MCP tool runner. The MCP endpoint only manages project files (list/get/create/replace/delete); it does not expose Sakura's design tools. The desktop app remains in `desktop/` for upstream use and is not needed by this stack.
+
 <p align="center">
   <a href="#download">Download</a> ·
   <a href="#design-with-your-own-ai">Your own AI</a> ·
@@ -64,6 +181,7 @@
   <a href="#features">Features</a> ·
   <a href="#everything-in-the-box">Everything in the box</a> ·
   <a href="#under-the-hood">Under the hood</a> ·
+  <a href="#self-hosting-web">Self-hosting</a> ·
   <a href="#build-from-source">Build from source</a> ·
   <a href="#license-and-credits">License</a>
 </p>
@@ -274,7 +392,7 @@ Every screenshot here is the editor in this repository, on its shipped examples.
 <table>
   <tr>
     <td width="50%" valign="top">
-      <img src="docs/images/schematic.jpg" alt="The ESP32 robot controller's schematic, grouped into POWER, MCU, MOTOR DRIVER, LINE SENSORS, ENCODERS, OLED, BUTTONS and RECEIVER blocks on a cream sheet, with the parts library and the Inspector open" width="100%">
+      <img src="documentation/images/schematic.jpg" alt="The ESP32 robot controller's schematic, grouped into POWER, MCU, MOTOR DRIVER, LINE SENSORS, ENCODERS, OLED, BUTTONS and RECEIVER blocks on a cream sheet, with the parts library and the Inspector open" width="100%">
       <br>
       <sub>A schematic grouped into blocks, on the classic cream EDA sheet.</sub>
       <h3>A schematic that reads like one</h3>
@@ -283,7 +401,7 @@ Every screenshot here is the editor in this repository, on its shipped examples.
       <b>Tidy</b> (<code>T</code>) lays the sheet out again by signal flow: supply in, regulation, the controller, what it talks to. <b>Clean up</b> groups loose parts into blocks by how they're wired first. Both are one undo step, and both are checked pin for pin against the netlist.
     </td>
     <td width="50%" valign="top">
-      <img src="docs/images/pcb.jpg" alt="The Node-328 LED bar's PCB: an ATmega328P, a 74HC595, an LM7805 and a row of LEDs, routed on red top and blue bottom copper with a ground pour and stitching vias" width="100%">
+      <img src="documentation/images/pcb.jpg" alt="The Node-328 LED bar's PCB: an ATmega328P, a 74HC595, an LM7805 and a row of LEDs, routed on red top and blue bottom copper with a ground pour and stitching vias" width="100%">
       <br>
       <sub>Two layers, routed and poured, with designators placed clear of the pads.</sub>
       <h3>Layout that does the tedious part</h3>
@@ -296,7 +414,7 @@ Every screenshot here is the editor in this repository, on its shipped examples.
   </tr>
   <tr>
     <td width="50%" valign="top">
-      <img src="docs/images/3d.jpg" alt="The Node-328 LED bar in 3D in the desktop app: a green board with its ATmega328P, 74HC595, LM7805, crystal, LEDs, resistors and capacitors drawn with KiCad's 3D models, over a dark grid with millimetre marks" width="100%">
+      <img src="documentation/images/3d.jpg" alt="The Node-328 LED bar in 3D in the desktop app: a green board with its ATmega328P, 74HC595, LM7805, crystal, LEDs, resistors and capacitors drawn with KiCad's 3D models, over a dark grid with millimetre marks" width="100%">
       <br>
       <sub>Parts drawn with KiCad's own 3D models; the notice names the two it has none for.</sub>
       <h3>See it before it's made</h3>
@@ -307,7 +425,7 @@ Every screenshot here is the editor in this repository, on its shipped examples.
       Parts are drawn with KiCad's own 3D models, fetched from KiCad's library the first time and kept for offline use. Drop in a model (STEP, OBJ, WRL, STL or GLB) for any other part. STEP files are read by OpenCascade in a worker, so nothing leaves your machine. The browser app also draws the supplier's models.
     </td>
     <td width="50%" valign="top">
-      <img src="docs/images/checks.jpg" alt="The ESP32 robot controller's PCB with the Checks panel open, showing one warning: C4 is 7.1 mm from U2 pin 24 (VM1); aim for under 3 mm" width="100%">
+      <img src="documentation/images/checks.jpg" alt="The ESP32 robot controller's PCB with the Checks panel open, showing one warning: C4 is 7.1 mm from U2 pin 24 (VM1); aim for under 3 mm" width="100%">
       <br>
       <sub>A decoupling capacitor too far from the pin it serves, found and pointed at.</sub>
       <h3>Checks that know electronics</h3>
@@ -318,7 +436,7 @@ Every screenshot here is the editor in this repository, on its shipped examples.
   </tr>
   <tr>
     <td width="50%" valign="top">
-      <img src="docs/images/export.jpg" alt="The Export dialog open over the ESP32 robot controller: formats grouped as Manufacturing, Other tools, Mechanical and Project, with Fabrication files selected, what its zip holds, and a note that the checks pass with no DRC errors and nothing unrouted" width="100%">
+      <img src="documentation/images/export.jpg" alt="The Export dialog open over the ESP32 robot controller: formats grouped as Manufacturing, Other tools, Mechanical and Project, with Fabrication files selected, what its zip holds, and a note that the checks pass with no DRC errors and nothing unrouted" width="100%">
       <br>
       <sub>Everything a fab, an assembler or another tool needs, and what the board still lacks, before you download.</sub>
       <h3>Take it anywhere</h3>
@@ -327,7 +445,7 @@ Every screenshot here is the editor in this repository, on its shipped examples.
       <b>KiCad, Altium and EAGLE in.</b> One Import menu takes a KiCad project, board or schematic (KiCad 6 and later, and the schematics of KiCad 4 and 5), an Altium Designer project, board or schematic, or an EAGLE board and schematic, with their sheets, buses, zones, net classes and rules. What the editor can't hold yet is named in a report, never dropped quietly.
     </td>
     <td width="50%" valign="top">
-      <img src="docs/images/dashboard.jpg" alt="The projects dashboard: Import, Import KiCad and New project buttons, a blank project and five example boards drawn as previews, ESP32 robot controller, Node-328 LED bar, 555 LED blinker, 3.3 V supply and ATmega328P minimal" width="100%">
+      <img src="documentation/images/dashboard.jpg" alt="The projects dashboard: Import, Import KiCad and New project buttons, a blank project and five example boards drawn as previews, ESP32 robot controller, Node-328 LED bar, 555 LED blinker, 3.3 V supply and ATmega328P minimal" width="100%">
       <br>
       <sub>Five routed examples to start from, each opening as your own copy.</sub>
       <h3>Yours, on your computer</h3>

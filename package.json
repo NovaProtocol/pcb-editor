@@ -43,7 +43,10 @@
     "check": "npm run typecheck && npm run test",
     "desktop": "npm --prefix desktop start",
     "desktop:dev": "npm --prefix desktop run dev",
-    "desktop:dist": "npm --prefix desktop run dist"
+    "desktop:dist": "npm --prefix desktop run dist",
+    "build:web": "vite build --config web/vite.config.ts",
+    "build:server": "node server/build.mjs",
+    "test:server": "node server/test/host.test.mjs"
   },
   "dependencies": {
     "@base-ui/react": "^1.4.0",
@@ -76,6 +79,7 @@
     "zustand": "^5.0.15"
   },
   "devDependencies": {
+    "@modelcontextprotocol/sdk": "^1.32.3",
     "@playwright/test": "^1.62.0",
     "@tailwindcss/vite": "^4.3.3",
     "@tscircuit/alphabet": "^0.0.27",
@@ -87,6 +91,7 @@
     "cfb": "^1.2.2",
     "circuit-json-to-connectivity-map": "^0.0.23",
     "circuit-to-svg": "^0.0.452",
+    "esbuild": "^0.28.2",
     "jsdom": "^29.1.1",
     "tailwindcss": "^4.3.3",
     "typescript": "^5.9.3",

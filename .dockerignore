@@ -1,0 +1,17 @@
+.git
+node_modules
+desktop/node_modules
+desktop/out
+desktop/release
+desktop/e2e
+desktop/tests
+web/dist
+server/dist
+tests
+docs
+documentation
+test-results
+playwright-report
+*.log
+.env
+.env.*

@@ -11,6 +11,9 @@ node_modules
 # The desktop app's build and its installers
 desktop/out
 desktop/release
+# The self-hosted web build and server bundle
+web/dist
+server/dist
 # Playwright generated artifacts — never commit these
 test-results
 playwright-report
@@ -19,6 +22,7 @@ playwright-report
 *.local
 .env
 .env.*
+!.env.example
 
 # Editor directories and files
 .vscode/*

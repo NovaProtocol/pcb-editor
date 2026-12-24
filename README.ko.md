@@ -44,7 +44,7 @@
 <br>
 
 <p align="center">
-  <img src="docs/images/desktop-claude-code.png" alt="macOS에서 실행한 Cherry Blossom 데스크톱과 AI 패널에서 작업 중인 Claude Code: ESP32 로봇 컨트롤러의 디커플링 경고를 고쳐 달라는 요청을 받고, C4를 모터 드라이버 옆에 배치했으며, 두 넷을 단락시킬 이동은 거부당했고, 연결 2개를 배선한 뒤 검사를 실행해 통과함" width="100%">
+  <img src="documentation/images/desktop-claude-code.png" alt="macOS에서 실행한 Cherry Blossom 데스크톱과 AI 패널에서 작업 중인 Claude Code: ESP32 로봇 컨트롤러의 디커플링 경고를 고쳐 달라는 요청을 받고, C4를 모터 드라이버 옆에 배치했으며, 두 넷을 단락시킬 이동은 거부당했고, 연결 2개를 배선한 뒤 검사를 실행해 통과함" width="100%">
   <br>
   <sub>AI 패널에서 ESP32 로봇 컨트롤러의 디커플링을 고치는 Claude Code: C4를 옮기고, 두 넷을 단락시킬 이동은 거부당한 뒤, 다시 배선하고 검사를 실행합니다.</sub>
 </p>
@@ -249,7 +249,7 @@ AI 패널(`⌃L`)은 이미 갖고 있는 코딩 에이전트를 내 플랜으�
 <table>
   <tr>
     <td width="50%" valign="top">
-      <img src="docs/images/schematic.jpg" alt="ESP32 로봇 컨트롤러의 회로도: 크림색 시트 위에 POWER, MCU, MOTOR DRIVER, LINE SENSORS, ENCODERS, OLED, BUTTONS, RECEIVER 블록으로 묶여 있고, 부품 라이브러리와 Inspector가 열려 있음" width="100%">
+      <img src="documentation/images/schematic.jpg" alt="ESP32 로봇 컨트롤러의 회로도: 크림색 시트 위에 POWER, MCU, MOTOR DRIVER, LINE SENSORS, ENCODERS, OLED, BUTTONS, RECEIVER 블록으로 묶여 있고, 부품 라이브러리와 Inspector가 열려 있음" width="100%">
       <br>
       <sub>고전적인 크림색 EDA 시트 위, 블록으로 묶인 회로도.</sub>
       <h3>회로도다운 회로도</h3>
@@ -258,7 +258,7 @@ AI 패널(`⌃L`)은 이미 갖고 있는 코딩 에이전트를 내 플랜으�
       <b>Tidy</b>(<code>T</code>)는 신호 흐름에 따라 시트를 다시 배치합니다. 전원 입력, 레귤레이션, 컨트롤러, 그리고 컨트롤러와 통신하는 부분 순입니다. <b>Clean up</b>은 그에 앞서 흩어진 부품을 연결 관계에 따라 블록으로 묶습니다. 둘 다 실행 취소 한 번으로 되돌릴 수 있고, 둘 다 넷리스트와 핀 단위로 대조해 검사합니다.
     </td>
     <td width="50%" valign="top">
-      <img src="docs/images/pcb.jpg" alt="Node-328 LED 바의 PCB: ATmega328P, 74HC595, LM7805와 LED 한 줄이 빨간색 상단 동박과 파란색 하단 동박으로 배선되어 있고, GND 푸어와 스티칭 비아가 있음" width="100%">
+      <img src="documentation/images/pcb.jpg" alt="Node-328 LED 바의 PCB: ATmega328P, 74HC595, LM7805와 LED 한 줄이 빨간색 상단 동박과 파란색 하단 동박으로 배선되어 있고, GND 푸어와 스티칭 비아가 있음" width="100%">
       <br>
       <sub>2층 보드, 배선과 카퍼 푸어 완료. 부품 번호는 패드를 피해 배치.</sub>
       <h3>귀찮은 일은 레이아웃이 알아서</h3>
@@ -271,7 +271,7 @@ AI 패널(`⌃L`)은 이미 갖고 있는 코딩 에이전트를 내 플랜으�
   </tr>
   <tr>
     <td width="50%" valign="top">
-      <img src="docs/images/3d.jpg" alt="데스크톱 앱에서 3D로 본 Node-328 LED 바: 녹색 보드 위의 ATmega328P, 74HC595, LM7805, 크리스털, LED, 저항, 커패시터가 KiCad 3D 모델로 그려져 있고, 밀리미터 눈금이 있는 어두운 그리드 위에 있음" width="100%">
+      <img src="documentation/images/3d.jpg" alt="데스크톱 앱에서 3D로 본 Node-328 LED 바: 녹색 보드 위의 ATmega328P, 74HC595, LM7805, 크리스털, LED, 저항, 커패시터가 KiCad 3D 모델로 그려져 있고, 밀리미터 눈금이 있는 어두운 그리드 위에 있음" width="100%">
       <br>
       <sub>부품을 KiCad의 3D 모델로 그립니다. 오른쪽 아래 안내는 KiCad에 모델이 없는 부품 두 개를 알려 줍니다.</sub>
       <h3>만들기 전에 미리 보기</h3>
@@ -282,7 +282,7 @@ AI 패널(`⌃L`)은 이미 갖고 있는 코딩 에이전트를 내 플랜으�
       부품은 KiCad의 3D 모델로 그려집니다. 처음 한 번 KiCad 라이브러리에서 받아 저장하므로 이후에는 오프라인에서도 보입니다. 그 밖의 부품에는 모델(STEP, OBJ, WRL, STL, GLB)을 끌어다 놓을 수 있습니다. STEP 파일은 워커 안의 OpenCascade가 읽으므로, 어떤 데이터도 내 컴퓨터 밖으로 나가지 않습니다. 브라우저 앱은 공급사 모델도 그려 줍니다.
     </td>
     <td width="50%" valign="top">
-      <img src="docs/images/checks.jpg" alt="검사(Checks) 패널이 열린 ESP32 로봇 컨트롤러 PCB. 경고 1건: C4가 U2 24번 핀(VM1)에서 7.1 mm 떨어져 있음, 3 mm 이내 권장" width="100%">
+      <img src="documentation/images/checks.jpg" alt="검사(Checks) 패널이 열린 ESP32 로봇 컨트롤러 PCB. 경고 1건: C4가 U2 24번 핀(VM1)에서 7.1 mm 떨어져 있음, 3 mm 이내 권장" width="100%">
       <br>
       <sub>담당 핀에서 너무 멀리 떨어진 디커플링 커패시터를 찾아 위치를 짚어 줍니다.</sub>
       <h3>전자 회로를 아는 검사</h3>
@@ -293,7 +293,7 @@ AI 패널(`⌃L`)은 이미 갖고 있는 코딩 에이전트를 내 플랜으�
   </tr>
   <tr>
     <td width="50%" valign="top">
-      <img src="docs/images/export.jpg" alt="ESP32 로봇 컨트롤러 위에 열린 내보내기(Export) 대화 상자: 형식이 Manufacturing, Other tools, Mechanical, Project로 묶여 있고, Fabrication files가 선택되어 zip에 무엇이 들어가는지 보여 주며, DRC 오류 없이 검사를 통과했고 미배선 연결도 없다는 메모가 있음" width="100%">
+      <img src="documentation/images/export.jpg" alt="ESP32 로봇 컨트롤러 위에 열린 내보내기(Export) 대화 상자: 형식이 Manufacturing, Other tools, Mechanical, Project로 묶여 있고, Fabrication files가 선택되어 zip에 무엇이 들어가는지 보여 주며, DRC 오류 없이 검사를 통과했고 미배선 연결도 없다는 메모가 있음" width="100%">
       <br>
       <sub>다운로드하기 전에, 제조사·조립 업체·다른 도구에 필요한 모든 것과 보드에 아직 부족한 점을 보여 줍니다.</sub>
       <h3>어디로든 가져가기</h3>
@@ -302,7 +302,7 @@ AI 패널(`⌃L`)은 이미 갖고 있는 코딩 에이전트를 내 플랜으�
       <b>KiCad, Altium, EAGLE 가져오기.</b> 가져오기(Import) 메뉴 하나로 KiCad 프로젝트·보드·회로도(KiCad 6 이상, KiCad 4·5는 회로도만), Altium Designer 프로젝트·보드·회로도, EAGLE 보드와 회로도를 시트, 버스, 존, 넷 클래스, 룰과 함께 가져옵니다. 에디터가 아직 담지 못하는 항목은 보고서에 명시되며, 말없이 누락되는 일은 없습니다.
     </td>
     <td width="50%" valign="top">
-      <img src="docs/images/dashboard.jpg" alt="프로젝트 대시보드: Import, Import KiCad, New project 버튼과 빈 프로젝트, 그리고 미리보기로 그려진 예제 보드 다섯 개(ESP32 robot controller, Node-328 LED bar, 555 LED blinker, 3.3 V supply, ATmega328P minimal)" width="100%">
+      <img src="documentation/images/dashboard.jpg" alt="프로젝트 대시보드: Import, Import KiCad, New project 버튼과 빈 프로젝트, 그리고 미리보기로 그려진 예제 보드 다섯 개(ESP32 robot controller, Node-328 LED bar, 555 LED blinker, 3.3 V supply, ATmega328P minimal)" width="100%">
       <br>
       <sub>바로 시작할 수 있는 배선 완료 예제 다섯 개. 각각 내 사본으로 열립니다.</sub>
       <h3>내 컴퓨터 안의 내 프로젝트</h3>

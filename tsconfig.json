@@ -20,5 +20,5 @@
       "@cherryblossom/project-changes": ["./host/project-changes.ts"]
     }
   },
-  "include": ["src", "tests", "host", "vitest.config.ts"]
+  "include": ["src", "tests", "host", "vitest.config.ts", "main.tsx", "web", "server/src"]
 }

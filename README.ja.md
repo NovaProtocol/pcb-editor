@@ -44,7 +44,7 @@
 <br>
 
 <p align="center">
-  <img src="docs/images/desktop-claude-code.png" alt="macOS で動く Cherry Blossom デスクトップ版。AI パネルで Claude Code が作業している。ESP32 ロボットコントローラのパスコンに関する警告を直すよう頼まれ、C4 をモータードライバの横に配置し、2 つのネットをショートさせる移動を拒否され、2 つの接続を配線してチェックを実行し、チェックに合格している" width="100%">
+  <img src="documentation/images/desktop-claude-code.png" alt="macOS で動く Cherry Blossom デスクトップ版。AI パネルで Claude Code が作業している。ESP32 ロボットコントローラのパスコンに関する警告を直すよう頼まれ、C4 をモータードライバの横に配置し、2 つのネットをショートさせる移動を拒否され、2 つの接続を配線してチェックを実行し、チェックに合格している" width="100%">
   <br>
   <sub>AI パネルの Claude Code が、ESP32 ロボットコントローラのパスコンを直しているところ。C4 を動かし、2 つのネットをショートさせる移動は拒否され、配線し直してチェックを実行します。</sub>
 </p>
@@ -242,7 +242,7 @@ Send の横のメニューでエージェントを選んで、頼むだけです
 <table>
   <tr>
     <td width="50%" valign="top">
-      <img src="docs/images/schematic.jpg" alt="ESP32 ロボットコントローラの回路図。クリーム色のシート上で POWER、MCU、MOTOR DRIVER、LINE SENSORS、ENCODERS、OLED、BUTTONS、RECEIVER の各ブロックにまとめられ、部品ライブラリとインスペクタが開いている" width="100%">
+      <img src="documentation/images/schematic.jpg" alt="ESP32 ロボットコントローラの回路図。クリーム色のシート上で POWER、MCU、MOTOR DRIVER、LINE SENSORS、ENCODERS、OLED、BUTTONS、RECEIVER の各ブロックにまとめられ、部品ライブラリとインスペクタが開いている" width="100%">
       <br>
       <sub>ブロックごとにまとめた回路図。EDA でおなじみのクリーム色のシート。</sub>
       <h3>回路図として読める回路図</h3>
@@ -251,7 +251,7 @@ Send の横のメニューでエージェントを選んで、頼むだけです
       <b>Tidy</b>（<code>T</code>）は、電源入力、レギュレータ、コントローラ、その通信先という信号の流れに沿ってシートを配置し直します。<b>Clean up</b> は、まずバラバラの部品を結線にもとづいてブロックにまとめます。どちらも 1 回で元に戻せる 1 つの操作で、ネットリストとピン単位で照合されます。
     </td>
     <td width="50%" valign="top">
-      <img src="docs/images/pcb.jpg" alt="Node-328 LED バーの基板。ATmega328P、74HC595、LM7805 と一列に並んだ LED が、赤の表面銅箔と青の裏面銅箔で配線され、GND ベタとスティッチングビアが入っている" width="100%">
+      <img src="documentation/images/pcb.jpg" alt="Node-328 LED バーの基板。ATmega328P、74HC595、LM7805 と一列に並んだ LED が、赤の表面銅箔と青の裏面銅箔で配線され、GND ベタとスティッチングビアが入っている" width="100%">
       <br>
       <sub>2 層基板。配線とベタ済みで、リファレンスはパッドにかからない位置に配置。</sub>
       <h3>面倒な作業を引き受けるレイアウト</h3>
@@ -264,7 +264,7 @@ Send の横のメニューでエージェントを選んで、頼むだけです
   </tr>
   <tr>
     <td width="50%" valign="top">
-      <img src="docs/images/3d.jpg" alt="デスクトップ版での Node-328 LED バーの 3D 表示。緑の基板上の ATmega328P、74HC595、LM7805、水晶、LED、抵抗、コンデンサが KiCad の 3D モデルで描画され、ミリ目盛り付きの暗いグリッドの上に表示されている" width="100%">
+      <img src="documentation/images/3d.jpg" alt="デスクトップ版での Node-328 LED バーの 3D 表示。緑の基板上の ATmega328P、74HC595、LM7805、水晶、LED、抵抗、コンデンサが KiCad の 3D モデルで描画され、ミリ目盛り付きの暗いグリッドの上に表示されている" width="100%">
       <br>
       <sub>部品は KiCad 自身の 3D モデルで描画。右下の通知は、KiCad にモデルがない 2 つの部品を示しています。</sub>
       <h3>製造前に完成形を確認</h3>
@@ -275,7 +275,7 @@ Send の横のメニューでエージェントを選んで、頼むだけです
       部品は KiCad 自身の 3D モデルで描画されます。初回に KiCad のライブラリから取得して保存するので、以後はオフラインでも表示できます。それ以外の部品にはモデル（STEP、OBJ、WRL、STL、GLB）をドロップして割り当てられます。STEP ファイルはワーカー上の OpenCascade で読み込むため、データが手元のマシンから出ることはありません。ブラウザ版アプリではサプライヤーのモデルも描画します。
     </td>
     <td width="50%" valign="top">
-      <img src="docs/images/checks.jpg" alt="チェックパネルを開いた ESP32 ロボットコントローラの基板。警告が 1 件表示されている: C4 が U2 のピン 24（VM1）から 7.1 mm 離れており、3 mm 未満が目安" width="100%">
+      <img src="documentation/images/checks.jpg" alt="チェックパネルを開いた ESP32 ロボットコントローラの基板。警告が 1 件表示されている: C4 が U2 のピン 24（VM1）から 7.1 mm 離れており、3 mm 未満が目安" width="100%">
       <br>
       <sub>受け持つピンから離れすぎたパスコンを検出し、その場所を指摘。</sub>
       <h3>電子回路を理解したチェック</h3>
@@ -286,7 +286,7 @@ Send の横のメニューでエージェントを選んで、頼むだけです
   </tr>
   <tr>
     <td width="50%" valign="top">
-      <img src="docs/images/export.jpg" alt="ESP32 ロボットコントローラの上に開いたエクスポートダイアログ。形式が Manufacturing、Other tools、Mechanical、Project に分類され、Fabrication files が選択されて zip の中身が表示されているほか、DRC エラーも未配線もなくチェックに合格したことが示されている" width="100%">
+      <img src="documentation/images/export.jpg" alt="ESP32 ロボットコントローラの上に開いたエクスポートダイアログ。形式が Manufacturing、Other tools、Mechanical、Project に分類され、Fabrication files が選択されて zip の中身が表示されているほか、DRC エラーも未配線もなくチェックに合格したことが示されている" width="100%">
       <br>
       <sub>基板メーカー、実装業者、他のツールが必要とするものすべてと、基板にまだ足りないものを、ダウンロード前に確認。</sub>
       <h3>どこへでも持ち出せる</h3>
@@ -295,7 +295,7 @@ Send の横のメニューでエージェントを選んで、頼むだけです
       <b>KiCad、Altium、EAGLE を読み込み。</b>1 つの Import メニューから、KiCad のプロジェクト・基板・回路図（KiCad 6 以降と、KiCad 4・5 の回路図）、Altium Designer のプロジェクト・基板・回路図、EAGLE の基板と回路図を、シート、バス、ゾーン、ネットクラス、ルールごと読み込めます。エディタがまだ扱えない要素はレポートに明記され、黙って捨てられることはありません。
     </td>
     <td width="50%" valign="top">
-      <img src="docs/images/dashboard.jpg" alt="プロジェクトのダッシュボード。Import、Import KiCad、New project のボタンと、空のプロジェクト、プレビュー付きの 5 つのサンプル基板（ESP32 robot controller、Node-328 LED bar、555 LED blinker、3.3 V supply、ATmega328P minimal）が並んでいる" width="100%">
+      <img src="documentation/images/dashboard.jpg" alt="プロジェクトのダッシュボード。Import、Import KiCad、New project のボタンと、空のプロジェクト、プレビュー付きの 5 つのサンプル基板（ESP32 robot controller、Node-328 LED bar、555 LED blinker、3.3 V supply、ATmega328P minimal）が並んでいる" width="100%">
       <br>
       <sub>配線済みの 5 つのサンプルから始められます。開くと自分用のコピーになります。</sub>
       <h3>データはあなたのコンピューターに</h3>

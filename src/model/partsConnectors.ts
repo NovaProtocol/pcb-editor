@@ -1,3 +1,4 @@
+import { DIP_SOCKET_NARROW, DIP_SOCKET_WIDE, JST_EXISTING_VERTICAL, JST_SERIES, type JstSeries } from "./connectorSizes"
 import { DUAL_HEADER_ROWS, HEADER_COUNTS } from "./headerSizes"
 import { connector, dualHeader, header, numbered, passive } from "./partKit"
 import { makeBoxSymbol } from "./symbols"
@@ -7,8 +8,8 @@ import type { PartDef } from "./types"
 function dipSocket(n: number, wide = false): PartDef {
   const pins = Array.from({ length: n }, (_, i) => ({ number: String(i + 1), name: String(i + 1) }))
   return {
-    id: `socket_dip${n}`,
-    name: `IC Socket DIP-${n}`,
+    id: wide ? `socket_dip${n}_w15.24mm` : `socket_dip${n}`,
+    name: wide ? `IC Socket DIP-${n} Wide` : `IC Socket DIP-${n}`,
     category: "Connectors",
     description: `${n}-pin DIP socket, ${wide ? "15.24" : "7.62"} mm rows, for a socketed through-hole IC`,
     refPrefix: "XU",
@@ -16,7 +17,7 @@ function dipSocket(n: number, wide = false): PartDef {
     symbol: makeBoxSymbol({ left: pins.slice(0, n / 2), right: pins.slice(n / 2).reverse() }),
     footprints: [wide ? `dip${n}_w15.24mm` : `dip${n}`],
     defaultProps: {},
-    keywords: ["socket", "ic socket", "dip socket", "dil", "turned pin"],
+    keywords: ["socket", "ic socket", "ic base", "holder", "dip socket", "dil", "turned pin", ...(wide ? ["wide"] : [])],
   }
 }
 
@@ -46,17 +47,49 @@ const phoenixHeader = (series: string, n: number, pitch: string, mpn: string, fo
     keywords: ["pluggable terminal block", "terminal header", "phoenix", "combicon", series.toLowerCase(), `${pitch}mm`],
   })
 
-/** Vertical JST wire-to-board header. */
-const jst = (series: "PH" | "XH", n: number): PartDef =>
-  connector({
-    id: `jst_${series.toLowerCase()}_${n}`,
-    name: `JST ${series} ${n}P`,
-    description: `JST ${series} ${series === "PH" ? "2.0" : "2.5"} mm wire-to-board header, vertical, ${n} positions`,
-    footprints: [`jst_${series.toLowerCase()}_${n}`],
+const jstMpn = (series: JstSeries, n: number, horizontal: boolean): string => {
+  const pad2 = String(n).padStart(2, "0")
+  switch (series) {
+    case "PH":
+      return `${horizontal ? "S" : "B"}${n}B-PH-K-S(LF)(SN)`
+    case "XH":
+      return `${horizontal ? "S" : "B"}${n}B-XH-A(LF)(SN)`
+    case "EH":
+      return horizontal ? `S${n}B-EH(LF)(SN)` : `B${n}B-EH-A(LF)(SN)`
+    case "SH":
+      return horizontal ? `SM${pad2}B-SRSS-TB(LF)(SN)` : `BM${pad2}B-SRSS-TB(LF)(SN)`
+    case "GH":
+      return horizontal ? `SM${pad2}B-GHS-TB(LF)(SN)` : `BM${pad2}B-GHS-TBT(LF)(SN)`
+  }
+}
+
+/** JST wire-to-board header, vertical or right-angle. */
+const jst = (series: JstSeries, n: number, horizontal = false): PartDef => {
+  const key = series.toLowerCase()
+  const id = `jst_${key}_${n}${horizontal ? "_horizontal" : ""}`
+  return connector({
+    id,
+    name: horizontal ? `JST ${series} ${n}P Right-Angle` : `JST ${series} ${n}P`,
+    description: `JST ${series} ${JST_SERIES[series].pitch} mm wire-to-board header, ${horizontal ? "right-angle" : "vertical"}, ${n} positions`,
+    footprints: [id],
     pins: numbered(n),
-    mpn: series === "PH" ? `B${n}B-PH-K-S(LF)(SN)` : `B${n}B-XH-A(LF)(SN)`,
-    keywords: ["jst", series.toLowerCase(), "wire to board", "battery", "lipo", "connector"],
+    mpn: jstMpn(series, n, horizontal),
+    keywords: ["jst", key, "wire to board", ...(series === "PH" || series === "XH" ? ["battery", "lipo"] : []), "connector"],
   })
+}
+
+const JST_EXPANSION: PartDef[] = (Object.keys(JST_SERIES) as JstSeries[]).flatMap((series) => [
+  ...JST_SERIES[series].vertical.map((n) => jst(series, n)).filter((part) => !JST_EXISTING_VERTICAL.has(part.id)),
+  ...JST_SERIES[series].horizontal.map((n) => jst(series, n, true)),
+])
+
+/** Everything else in the connector library, after the original set, kept in one place. */
+const CONNECTOR_EXPANSION: PartDef[] = [
+  ...DUAL_HEADER_ROWS.map((n) => dualHeader(n, { female: true })),
+  ...DIP_SOCKET_NARROW.filter((n) => ![8, 14, 16, 28].includes(n)).map((n) => dipSocket(n)),
+  ...DIP_SOCKET_WIDE.map((n) => dipSocket(n, true)),
+  ...JST_EXPANSION,
+]
 
 export const CONNECTOR_PARTS: PartDef[] = [
   ...HEADER_COUNTS.map((n) => header(n)),
@@ -125,6 +158,7 @@ export const CONNECTOR_PARTS: PartDef[] = [
   jst("XH", 2),
   jst("XH", 3),
   jst("XH", 4),
+  ...CONNECTOR_EXPANSION,
   connector({
     id: "qwiic",
     name: "Qwiic / STEMMA QT",

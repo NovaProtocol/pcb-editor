@@ -7,6 +7,7 @@
 // `tests/library-models.generate.test.ts` reads these from KiCad's libraries and writes where each
 // model sits on our footprint to `libraryModels.json`, which is what the editor reads.
 
+import { DIP_SOCKET_NARROW, DIP_SOCKET_WIDE, JST_EXISTING_VERTICAL, JST_SERIES, type JstSeries } from "./connectorSizes"
 import { DUAL_HEADER_ROWS, HEADER_COUNTS } from "./headerSizes"
 
 /** The KiCad library release the models are read from: the one the parts index serves. */
@@ -42,6 +43,41 @@ const CHIPS: [string, string][] = [
 
 const range = (from: number, to: number) => Array.from({ length: to - from + 1 }, (_, i) => from + i)
 const nn = (n: number) => String(n).padStart(2, "0")
+
+/** KiCad's footprint and stock 3D model for a JST header, vertical or right-angle. */
+function jstModelSource(series: JstSeries, n: number, horizontal: boolean): LibraryModelSource {
+  const part = `jst_${series.toLowerCase()}_${n}${horizontal ? "_horizontal" : ""}`
+  const side = horizontal ? "Horizontal" : "Vertical"
+  const prefix = horizontal ? "S" : "B"
+  const pad2 = (v: number) => String(v).padStart(2, "0")
+  let kicad: string
+  let ignore: string[] | undefined
+  switch (series) {
+    case "PH":
+      kicad = `Connector_JST:JST_PH_${prefix}${n}B-PH-K_1x${nn(n)}_P2.00mm_${side}`
+      break
+    case "XH":
+      kicad = `Connector_JST:JST_XH_${prefix}${n}B-XH-A_1x${nn(n)}_P2.50mm_${side}`
+      break
+    case "SH":
+      kicad = `Connector_JST:JST_SH_${horizontal ? "SM" : "BM"}${pad2(n)}B-SRSS-TB_1x${nn(n)}-1MP_P1.00mm_${side}`
+      ignore = ["MP"]
+      break
+    case "GH":
+      kicad = `Connector_JST:JST_GH_${horizontal ? "SM" : "BM"}${pad2(n)}B-GHS-${horizontal ? "TB" : "TBT"}_1x${nn(n)}-1MP_P1.25mm_${side}`
+      ignore = ["MP"]
+      break
+    case "EH":
+      kicad = `Connector_JST:JST_EH_${prefix}${n}B-EH${horizontal ? "" : "-A"}_1x${nn(n)}_P2.50mm_${side}`
+      break
+  }
+  return { part, footprint: part, kicad, ...(ignore ? { ignore } : {}) }
+}
+
+const JST_EXPANDED_MODEL_SOURCES = (Object.keys(JST_SERIES) as JstSeries[]).flatMap((series) => [
+  ...JST_SERIES[series].vertical.map((n) => jstModelSource(series, n, false)).filter((s) => !JST_EXISTING_VERTICAL.has(s.part)),
+  ...JST_SERIES[series].horizontal.map((n) => jstModelSource(series, n, true)),
+])
 
 export const LIBRARY_MODEL_SOURCES: LibraryModelSource[] = [
   // Passives
@@ -81,7 +117,23 @@ export const LIBRARY_MODEL_SOURCES: LibraryModelSource[] = [
     { part: `header_1x${n}_f`, footprint: `pinrow${n}_female`, kicad: `Connector_PinSocket_2.54mm:PinSocket_1x${nn(n)}_P2.54mm_Vertical` },
   ]),
   ...DUAL_HEADER_ROWS.map((n) => ({ part: `header_2x${n}`, footprint: `pinrow${2 * n}_rows2`, kicad: `Connector_PinHeader_2.54mm:PinHeader_2x${nn(n)}_P2.54mm_Vertical`, match: "positions" as const })),
+  ...DUAL_HEADER_ROWS.map((n) => ({
+    part: `header_2x${n}_f`,
+    footprint: `pinrow${2 * n}_rows2_female`,
+    kicad: `Connector_PinSocket_2.54mm:PinSocket_2x${nn(n)}_P2.54mm_Vertical`,
+    match: "positions" as const,
+  })),
   ...[8, 14, 16, 28].map((n) => ({ part: `socket_dip${n}`, footprint: `dip${n}`, kicad: `Package_DIP:DIP-${n}_W7.62mm_Socket` })),
+  ...DIP_SOCKET_NARROW.filter((n) => ![8, 14, 16, 28].includes(n)).map((n) => ({
+    part: `socket_dip${n}`,
+    footprint: `dip${n}`,
+    kicad: `Package_DIP:DIP-${n}_W7.62mm_Socket`,
+  })),
+  ...DIP_SOCKET_WIDE.map((n) => ({
+    part: `socket_dip${n}_w15.24mm`,
+    footprint: `dip${n}_w15.24mm`,
+    kicad: `Package_DIP:DIP-${n}_W15.24mm_Socket`,
+  })),
   ...range(2, 4).map((n) => ({ part: `phoenix_mkds_${n}`, footprint: `terminal_block_5.08mm_${n}`, kicad: `TerminalBlock_Phoenix:TerminalBlock_Phoenix_MKDS-1,5-${n}-5.08_1x${nn(n)}_P5.08mm_Horizontal` })),
   // Generic screw terminals: our 5.0 mm block is the Phoenix PT 1,5/n-5,0-H land (same body, entry
   // lines and screw); the pin-row lands put the Phoenix MKDS 1,5 5.00/5.08 mm terminals on their pads.
@@ -93,6 +145,7 @@ export const LIBRARY_MODEL_SOURCES: LibraryModelSource[] = [
   ...range(2, 3).map((n) => ({ part: `phoenix_mstba_${n}`, footprint: `phoenix_mstba_5.08mm_${n}`, kicad: `Connector_Phoenix_MSTB:PhoenixContact_MSTBA_2,5_${n}-G-5,08_1x${nn(n)}_P5.08mm_Horizontal` })),
   ...range(2, 4).map((n) => ({ part: `jst_ph_${n}`, footprint: `jst_ph_${n}`, kicad: `Connector_JST:JST_PH_B${n}B-PH-K_1x${nn(n)}_P2.00mm_Vertical` })),
   ...range(2, 4).map((n) => ({ part: `jst_xh_${n}`, footprint: `jst_xh_${n}`, kicad: `Connector_JST:JST_XH_B${n}B-XH-A_1x${nn(n)}_P2.50mm_Vertical` })),
+  ...JST_EXPANDED_MODEL_SOURCES,
   { part: "qwiic", footprint: "qwiic_jst_sh_4", kicad: "Connector_JST:JST_SH_SM04B-SRSS-TB_1x04-1MP_P1.00mm_Horizontal" },
   { part: "usb_c", footprint: "usb_c_16p", kicad: "Connector_USB:USB_C_Receptacle_GCT_USB4105-xx-A_16P_TopMnt_Horizontal" },
   // Our microSD numbers the card-detect switch's pins the other way round.

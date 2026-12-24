@@ -24,22 +24,25 @@ export function header(n: number, female = false): PartDef {
   }
 }
 
-/** 2 x n male header on 2.54 mm, odd pins in one row and even pins in the other. */
-export function dualHeader(n: number, extra: { name?: string; description?: string; keywords?: string[] } = {}): PartDef {
+/** 2 x n male header or female socket on 2.54 mm, odd pins in one row and even pins in the other. */
+export function dualHeader(n: number, extra: { name?: string; description?: string; keywords?: string[]; female?: boolean } = {}): PartDef {
   const count = 2 * n
+  const female = !!extra.female
   const pins = Array.from({ length: count }, (_, i) => ({ number: String(i + 1), name: String(i + 1) }))
   return {
-    id: `header_2x${n}`,
-    name: extra.name ?? `Pin Header 2x${n}`,
+    id: `header_2x${n}${female ? "_f" : ""}`,
+    name: extra.name ?? `${female ? "Socket" : "Pin Header"} 2x${n}`,
     category: "Connectors",
-    description: extra.description ?? `2.54 mm dual-row male pin header, ${count} positions`,
+    description: extra.description ?? `2.54 mm dual-row ${female ? "female socket" : "male pin header"}, ${count} positions`,
     refPrefix: "J",
     pins: pins.map((p) => ({ ...p, kind: "passive" })),
     // Odd pins down the left and even pins down the right, as the header reads from above.
     symbol: makeBoxSymbol({ left: pins.filter((_, i) => i % 2 === 0), right: pins.filter((_, i) => i % 2 === 1) }),
-    footprints: [`pinrow${count}_rows2`],
+    footprints: [`pinrow${count}_rows2${female ? "_female" : ""}`],
     defaultProps: {},
-    keywords: ["connector", "header", "dual row", "box header", "idc", ...(extra.keywords ?? [])],
+    keywords: female
+      ? ["connector", "socket", "female header", "dual row", "receptacle", "dupont", ...(extra.keywords ?? [])]
+      : ["connector", "header", "dual row", "box header", "idc", ...(extra.keywords ?? [])],
   }
 }
 

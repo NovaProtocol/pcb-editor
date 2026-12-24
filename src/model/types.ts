@@ -882,6 +882,14 @@ export interface PartSource {
 export type Model3DFormat = "step" | "obj" | "wrl" | "stl" | "glb"
 
 /**
+ * How a part's 3D model is mounted on its footprint. `pins_under` is the default and unchanged
+ * placement. `pins_over` turns the model over about the footprint's x axis and seats it on the
+ * board so its pins point up. `female_socket` and `ic_socket` raise it on 2.54 mm socket strips or
+ * a DIP IC socket.
+ */
+export type ModelMount = "pins_under" | "pins_over" | "female_socket" | "ic_socket"
+
+/**
  * A part's 3D model: a file the 3D view draws and the STEP export writes as it is. Until the file
  * has loaded, and whenever it can't be, the part shows only its pads.
  */
@@ -917,6 +925,10 @@ export interface Model3D {
   named?: string
   /** Who made the model, as it should be credited wherever it is used. */
   attribution?: string
+  /** How the part is mounted. Absent is `pins_under`, the unchanged placement. */
+  mount?: ModelMount
+  /** The file already shows the mounted pose (a built-in mount variant): the mount transform and procedural socket are not applied to it. */
+  preMounted?: true
 }
 
 /** The model a part has on one footprint: every component of that part on that footprint is drawn with it. */

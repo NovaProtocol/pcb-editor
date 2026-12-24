@@ -125,7 +125,10 @@ function modelLines(project: Project, refs: string[] | undefined, numbersOnly: b
         m.origin === "center"
           ? `centred over its pads with its bottom ${m.offset_mm.z} mm ${m.offset_mm.z < 0 ? "into" : "above"} the board`
           : "placed by the file's own origin"
-      return `- ${c.ref} (${c.footprint}, ${c.pcb.side}): ${what}, ${at}; offset ${v(m.offset_mm)}, rotation ${v(m.rotation_deg)}${m.scale !== undefined ? `, scale ${m.scale}` : ""}.`
+      const mount = m.mount
+        ? `, mounting ${m.mount === "pins_over" ? "pins over" : m.mount === "female_socket" ? "on a female socket" : m.mount === "ic_socket" ? "on an IC socket" : "pins under"}${m.pre_mounted ? " (in the model)" : ""}`
+        : ""
+      return `- ${c.ref} (${c.footprint}, ${c.pcb.side}): ${what}, ${at}; offset ${v(m.offset_mm)}, rotation ${v(m.rotation_deg)}${m.scale !== undefined ? `, scale ${m.scale}` : ""}${mount}.`
     }),
   ]
   if (missing.length) lines.push(`Not on the board, so with no model to list: ${missing.join(", ")}.`)

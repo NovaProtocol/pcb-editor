@@ -166,8 +166,11 @@ export function modelFileStem(m: Model3D, fallback: string): string {
 export async function readPlacedModels(project: Project, reader: ModelReader, options: ReadModelsOptions = {}): Promise<PlacedModels> {
   const parts = options.components ?? placedParts(project)
   const plans = parts.map((c) => ({ c, model: componentModel(project, c) }))
+  // A mount whose fit depends on the footprint (a DIP socket on a DIP land, or not) is keyed with it.
+  const keyOf = (model: Model3D, footprint: string) =>
+    model.mount && model.mount !== "pins_under" ? `${JSON.stringify(model)}\n${footprint}` : JSON.stringify(model)
   const distinct = new Map<string, Model3D>()
-  for (const p of plans) if (p.model && !options.skip?.(p.model)) distinct.set(JSON.stringify(p.model), p.model)
+  for (const p of plans) if (p.model && !options.skip?.(p.model)) distinct.set(keyOf(p.model, p.c.footprint), p.model)
 
   const stepFiles = new Map<string, Promise<Uint8Array>>()
   const stepOf = (m: Model3D) => {
@@ -209,7 +212,7 @@ export async function readPlacedModels(project: Project, reader: ModelReader, op
       continue
     }
     if (options.skip?.(model)) continue
-    const key = JSON.stringify(model)
+    const key = keyOf(model, c.footprint)
     const got = read.get(key)
     if (!got) continue
     let file = files.get(key)
@@ -218,10 +221,10 @@ export async function readPlacedModels(project: Project, reader: ModelReader, op
       // A model KiCad stretches cannot be placed by a rigid transform, so it is written as its mesh, stretched.
       if (got.step && !isStretched(model) && (model.origin === "model" || object)) {
         // A model placed by its own origin needs no meshes to place it.
-        const matrix = placementMatrix(model, object ?? new THREE.Group())
+        const matrix = placementMatrix(model, object ?? new THREE.Group(), c.footprint)
         file = { key, model, shape: { kind: "step", bytes: got.step, matrix, ...(object && { fallback: meshesOf(object) }) }, box: object ? boundsUnder(object, matrix) : null }
       } else if (object) {
-        const matrix = placementMatrix(model, object)
+        const matrix = placementMatrix(model, object, c.footprint)
         file = { key, model, shape: { kind: "mesh", meshes: meshesOf(object, matrix) }, box: boundsUnder(object, matrix) }
       }
       if (file) files.set(key, file)

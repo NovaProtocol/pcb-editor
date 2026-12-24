@@ -3,10 +3,11 @@ import { Box, FileUp, RotateCw, Search, Trash2 } from "lucide-react"
 import { useRef, useState } from "react"
 import { lookupFailure, supplierParts } from "../ai/supplierParts"
 import { modelLibrary, useModelState } from "../editor/three/files/library"
-import { libraryModel } from "../model/libraryModels"
+import { libraryModel, libraryMountVariant } from "../model/libraryModels"
+import { FEMALE_SOCKET_HEIGHT_MM, IC_SOCKET_HEIGHT_MM, footprintSupportsMount, mountOf } from "../model/mounts"
 import { fileModel, MODEL_FILE_ACCEPT, modelAssignment, modelFormatOf, modelOrigin, setModel } from "../model/models3d"
 import { supplierModelOn } from "../model/supplier/model"
-import type { ComponentInstance, Model3D, PartDef, Project } from "../model/types"
+import type { ComponentInstance, Model3D, ModelMount, PartDef, Project } from "../model/types"
 import { MAX_MODEL_FILE_BYTES, modelFileId, modelFiles } from "../store/modelFiles"
 import { partModels } from "../store/partModels"
 import { projectApi } from "../store/projectStore"
@@ -55,6 +56,7 @@ export function ModelSection({ c, part, project }: { c: ComponentInstance; part:
       <ModelControls
         model={modelAssignment(project, c.partId, c.footprint)}
         builtIn={libraryModel(c.partId, c.footprint)}
+        partId={c.partId}
         footprint={c.footprint}
         lcsc={lcscOf(c, part, project)}
         searchText={searchFor(c, part)}
@@ -77,6 +79,7 @@ export function ModelSection({ c, part, project }: { c: ComponentInstance; part:
 export function ModelControls({
   model: assigned,
   builtIn,
+  partId,
   footprint,
   lcsc,
   searchText,
@@ -86,6 +89,8 @@ export function ModelControls({
   model: Model3D | null
   /** The model the part has without one (`libraryModels.ts`). */
   builtIn: Model3D | null
+  /** The part's id, to find a packaged mount variant for its footprint. */
+  partId?: string
   footprint: string
   /** The LCSC number the part is sold under, when it says: its model is one click away. */
   lcsc: string | null
@@ -105,6 +110,64 @@ export function ModelControls({
   const supplierModels = !!source && !!partModels()
 
   const edit = (patch: Partial<Model3D>) => model && onChange({ ...model, ...patch })
+  const stripMount = (m: Model3D) => {
+    const { mount: _mount, preMounted: _preMounted, ...rest } = m
+    const canonical = (value: unknown): unknown =>
+      Array.isArray(value)
+        ? value.map(canonical)
+        : value && typeof value === "object"
+          ? Object.fromEntries(Object.entries(value as Record<string, unknown>).sort(([a], [b]) => a.localeCompare(b)).map(([k, v]) => [k, canonical(v)]))
+          : value
+    return JSON.stringify(canonical(rest))
+  }
+  const chooseMount = (value: string) => {
+    if (!model) return
+    const mount = value as ModelMount
+    const next = mount === "pins_under" ? undefined : mount
+    // A built-in base (or a packaged mounted variant) switches to the registered variant when there is one.
+    const builtInBase = !!builtIn && (!assigned || assigned.preMounted === true || stripMount(assigned) === stripMount(builtIn))
+    if (builtInBase && builtIn) {
+      if (!next) {
+        onChange(null)
+        return
+      }
+      const variant = partId ? libraryMountVariant(partId, footprint, mount) : null
+      if (variant) {
+        onChange(variant)
+        return
+      }
+      const { preMounted: _preMounted, ...rest } = builtIn
+      onChange({ ...rest, mount: next })
+      return
+    }
+    const source = assigned ?? model
+    if (!next) {
+      const { mount: _mount, preMounted: _preMounted, ...rest } = source
+      onChange(rest)
+    } else {
+      const { preMounted: _preMounted, ...rest } = source
+      onChange({ ...rest, mount: next })
+    }
+  }
+  const currentMount = model ? mountOf(model) : "pins_under"
+  const femaleOk = footprintSupportsMount(footprint, "female_socket")
+  const dipOk = footprintSupportsMount(footprint, "ic_socket")
+  const mountOptions = [
+    { value: "pins_under", label: "Pins under", title: "Pins point down through the board (default)" },
+    { value: "pins_over", label: "Pins over", title: "Flipped over and seated on the board, pins pointing up" },
+    {
+      value: "female_socket",
+      label: "On female socket",
+      disabled: !femaleOk,
+      title: femaleOk ? `Raised ${FEMALE_SOCKET_HEIGHT_MM} mm on 2.54 mm female header strips` : "Needs a footprint with plated through-hole pads",
+    },
+    {
+      value: "ic_socket",
+      label: "On IC socket",
+      disabled: !dipOk,
+      title: dipOk ? `Raised ${IC_SOCKET_HEIGHT_MM} mm on a DIP IC socket` : "Only for DIP footprints (dip8, dip14, dip16, dip28, ...)",
+    },
+  ]
   const run = async (what: string, work: () => Promise<void>) => {
     setBusy(what)
     setProblem(null)
@@ -248,6 +311,19 @@ export function ModelControls({
 
       {model && (
         <>
+          <Field label="Mounting">
+            <Select value={currentMount} options={mountOptions} onValueChange={chooseMount} aria-label="Mounting" />
+          </Field>
+          <p className="text-[11.5px] text-ink-3">
+            {currentMount === "pins_over"
+              ? "Flipped about the board's x axis and seated on the board top, pins pointing up."
+              : currentMount === "female_socket"
+                ? `Raised ${FEMALE_SOCKET_HEIGHT_MM} mm on 2.54 mm female header strips.`
+                : currentMount === "ic_socket"
+                  ? `Raised ${IC_SOCKET_HEIGHT_MM} mm on a DIP IC socket.`
+                  : "Pins under the body, through the board."}
+            {model.preMounted ? " Its built-in mounted variant includes the socket." : ""}
+          </p>
           <Field label="Placed by">
             <Select
               value={model.origin}

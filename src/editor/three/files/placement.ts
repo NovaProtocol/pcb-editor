@@ -1,4 +1,5 @@
 import * as THREE from "three"
+import { effectiveMount, mountLift } from "../../../model/mounts"
 import type { Model3D } from "../../../model/types"
 
 // Where a model file's points go on its footprint (`Model3D`): scaled, rotated about x, then y,
@@ -51,13 +52,36 @@ function standPoint(object: THREE.Object3D, rs: THREE.Matrix4, key: string): THR
   return p
 }
 
-/** The model file's frame to the footprint's frame. */
-export function placementMatrix(model: Model3D, object: THREE.Object3D): THREE.Matrix4 {
-  const rs = rotationScale(model)
+/** A half turn about the footprint's x axis: y and z are negated. */
+const FLIP_X = new THREE.Matrix4().makeRotationX(Math.PI)
+
+/**
+ * The model file's frame to the footprint's frame. The mount turn is applied in the model's frame
+ * before the user's rotation: pins over turns the model about the footprint's x axis and seats
+ * its lowest point at `offset.z` on the board, and socket modes lift it by the socket height. The
+ * user's turn and offset act in the footprint's frame as ever. A built-in pre-mounted variant or a
+ * mode the footprint can't hold is placed as pins under. `footprint` is optional: without it a
+ * mount mode is assumed applicable.
+ */
+export function placementMatrix(model: Model3D, object: THREE.Object3D, footprint?: string): THREE.Matrix4 {
+  const mount = effectiveMount(model, footprint)
+  let rs = rotationScale(model)
+  if (mount === "pins_over") rs = rs.clone().multiply(FLIP_X)
   const move = new THREE.Vector3(model.offset.x, model.offset.y, model.offset.z)
-  if (model.origin === "center") {
+  if (mount === "pins_over") {
+    // Seat the turned model on the board top (offset.z) and centre it in plan when it is centred.
+    const b = boundsUnder(object, rs)
+    if (!b.isEmpty()) {
+      if (model.origin === "center") {
+        move.x -= (b.min.x + b.max.x) / 2
+        move.y -= (b.min.y + b.max.y) / 2
+      }
+      move.z -= b.min.z
+    }
+  } else if (model.origin === "center") {
     const key = `${model.rotation.x},${model.rotation.y},${model.rotation.z},${model.scale ?? 1},${model.stretch ? `${model.stretch.x},${model.stretch.y},${model.stretch.z}` : ""}`
     move.sub(standPoint(object, rs, key))
   }
+  move.z += mountLift(mount)
   return new THREE.Matrix4().makeTranslation(move.x, move.y, move.z).multiply(rs)
 }

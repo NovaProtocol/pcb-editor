@@ -1,6 +1,7 @@
 import { viaLayers } from "../../model/stack"
 import { viaTentedOn } from "../../model/viaRules"
 import * as THREE from "three"
+import { componentModel } from "../../model/models3d"
 import { resolvedComponents } from "../../model/ruleAreas"
 import { mergeGeometries } from "three/examples/jsm/utils/BufferGeometryUtils.js"
 import { boardColors, boardFinish, finishMetal, mountingHoles } from "../../model/board"
@@ -12,6 +13,7 @@ import type { ComponentInstance, Project, Vec2 } from "../../model/types"
 import { makeCanvas, paintBoardSides, pictureTexture, sideTextures, texelsPerMm, type BoardPicture, type BoardTextureSet, type SidePictures } from "./boardTextures"
 import { contactShadow, createContactShadowMaterial } from "./contactShadow"
 import { onBoard } from "../../model/partFlags"
+import { socketOverlay } from "./socketGeometry"
 import { CellGrid } from "../../lib/cellGrid"
 import { COPPER_BOTTOM_MESH, COPPER_TOP_MESH, MASK_BOTTOM_MESH, MASK_TOP_MESH, PARTS_BOTTOM_MESH, PARTS_TOP_MESH } from "./explodeLayers"
 
@@ -33,6 +35,9 @@ export interface SharedMaterials {
   barrel: Record<FinishMetal, THREE.MeshStandardMaterial>
   /** The soft shadow under each part's model (`contactShadow.ts`). */
   contact: THREE.ShaderMaterial
+  /** Procedural socket bodies and contacts drawn under a mounted model (`socketGeometry.ts`). */
+  socketBody: THREE.MeshStandardMaterial
+  socketContact: THREE.MeshStandardMaterial
 }
 
 type FinishMetal = ReturnType<typeof finishMetal>
@@ -53,11 +58,13 @@ export function createSharedMaterials(): SharedMaterials {
       copper: new THREE.MeshStandardMaterial({ color: "#9a6644", metalness: 1, roughness: 0.6, side: THREE.DoubleSide }),
     },
     contact: createContactShadowMaterial(),
+    socketBody: new THREE.MeshStandardMaterial({ color: "#17181b", roughness: 0.74, metalness: 0 }),
+    socketContact: new THREE.MeshStandardMaterial({ color: "#c9a55c", roughness: 0.36, metalness: 0.85 }),
   }
 }
 
 export function disposeSharedMaterials(m: SharedMaterials) {
-  for (const mat of [m.edge, m.hidden, m.contact, ...Object.values(m.pad), ...Object.values(m.barrel)]) mat.dispose()
+  for (const mat of [m.edge, m.hidden, m.contact, m.socketBody, m.socketContact, ...Object.values(m.pad), ...Object.values(m.barrel)]) mat.dispose()
 }
 
 // ---------- 2D shapes (board plane is XY, mm, y up) ----------
@@ -637,6 +644,11 @@ export function partModel(project: Project, c: ComponentInstance, model: THREE.G
   const { holder, content } = partHolder(project, c)
   // Measured before the model is in the holder, so in the footprint's own frame.
   const shadow = contactShadow(model, shared.contact)
+  const socket = componentModel(project, c)
+  if (socket) {
+    const overlay = socketOverlay(socket, c.footprint, { body: shared.socketBody, contact: shared.socketContact })
+    if (overlay) content.add(overlay)
+  }
   content.add(model)
   if (shadow) content.add(shadow)
   return holder

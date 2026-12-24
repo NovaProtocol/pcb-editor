@@ -374,6 +374,7 @@ function PartEditorBody({ spec, askRemove, startTab }: { spec: CustomPartSpec; a
             {tab === "footprint" && <FootprintTab form={form} set={set} footprints={(project.footprints ?? []).map((f) => f.name)} drawn={drawn} modelLost={modelLost} readOnly={readOnly} />}
             {tab === "model" && footprintFound && (
               <ModelTab
+                partId={spec.id}
                 footprint={normalized.footprint}
                 model={model}
                 builtIn={libraryModel(spec.id, normalized.footprint)}
@@ -685,6 +686,7 @@ const aliasText = (alias: Record<string, string>) =>
 
 /** The part's 3D model on its footprint: chosen and placed as in the Inspector, kept in the draft until Save. */
 function ModelTab({
+  partId,
   footprint,
   model,
   builtIn,
@@ -694,6 +696,7 @@ function ModelTab({
   lost,
   elsewhere,
 }: {
+  partId: string
   footprint: string
   model: Model3D | null
   builtIn: Model3D | null
@@ -716,7 +719,7 @@ function ModelTab({
         </p>
       )}
       <div className="space-y-2.5">
-        <ModelControls model={model} builtIn={builtIn} footprint={footprint} lcsc={lcsc} searchText={searchText} onChange={onChange} />
+        <ModelControls model={model} builtIn={builtIn} partId={partId} footprint={footprint} lcsc={lcsc} searchText={searchText} onChange={onChange} />
       </div>
       <p className="text-[11.5px] text-ink-3">
         Every component of this part on {footprint} is drawn with it.

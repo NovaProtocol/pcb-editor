@@ -419,7 +419,7 @@ export class BoardScene {
     const model = componentModel(project, c)
     if (!model) return null
     const object = modelLibrary.peek(model)
-    if (object) return placeModel(model, object)
+    if (object) return placeModel(model, object, c.footprint)
     modelLibrary.request(model)
     return null
   }

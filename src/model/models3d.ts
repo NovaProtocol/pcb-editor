@@ -1,7 +1,8 @@
 import { libraryModel } from "./libraryModels"
+import { MODEL_MOUNTS } from "./mounts"
 import { KICAD_MODEL_ID } from "./supplier/kicadModel"
 import type { PartIndexKicadModel, SupplierModel3D } from "@cherryblossom/api-contract"
-import type { ComponentInstance, Model3D, Model3DFormat, ModelAssignment, Project } from "./types"
+import type { ComponentInstance, Model3D, Model3DFormat, ModelAssignment, ModelMount, Project } from "./types"
 
 // 3D models in the document: which file a part is drawn with on a footprint. The files
 // themselves are the host's (`store/modelFiles.ts`, `store/partModels.ts`); the project
@@ -49,8 +50,8 @@ export function modelAssignment(project: Pick<Project, "models">, part: string, 
  * The model a component is drawn with: the project's for its part on its footprint, else the
  * built-in one (`libraryModels.ts`), else null, and the 3D view and the STEP export draw only its pads.
  */
-export const componentModel = (project: Pick<Project, "models">, c: Pick<ComponentInstance, "partId" | "footprint">) =>
-  modelAssignment(project, c.partId, c.footprint) ?? libraryModel(c.partId, c.footprint)
+export const componentModel = (project: Pick<Project, "models">, c: Pick<ComponentInstance, "partId" | "footprint">, mount?: ModelMount) =>
+  modelAssignment(project, c.partId, c.footprint) ?? libraryModel(c.partId, c.footprint, mount)
 
 /**
  * A component's model as the tools read it (`get_design`, `look`): what it is and the placement `set_3d_model` adjusts, or
@@ -71,6 +72,8 @@ export function modelPlacement(project: Pick<Project, "models">, c: Pick<Compone
     origin: m.origin === "center" ? ("center" as const) : ("file" as const),
     offset_mm: r(m.offset),
     rotation_deg: r(m.rotation),
+    ...(m.mount && { mount: m.mount }),
+    ...(m.preMounted && { pre_mounted: true as const }),
     ...(m.scale !== undefined && { scale: m.scale }),
     ...(m.stretch && { stretch: m.stretch }),
   }
@@ -202,6 +205,7 @@ function normalizeModel(raw: unknown): Model3D | null {
   const scale = num(raw.scale, 1)
   const stretch = isRecord(raw.stretch) ? vec(raw.stretch) : null
   const stretched = stretch && stretch.x > 0 && stretch.y > 0 && stretch.z > 0 && (stretch.x !== 1 || stretch.y !== 1 || stretch.z !== 1)
+  const mount = MODEL_MOUNTS.includes(raw.mount as ModelMount) ? (raw.mount as ModelMount) : undefined
   return {
     source,
     id,
@@ -212,6 +216,8 @@ function normalizeModel(raw: unknown): Model3D | null {
     rotation: vec(raw.rotation),
     ...(scale > 0 && scale !== 1 && format !== "step" ? { scale } : {}),
     ...(stretched ? { stretch } : {}),
+    ...(mount ? { mount } : {}),
+    ...(raw.preMounted === true && mount && mount !== "pins_under" ? { preMounted: true as const } : {}),
     ...(typeof raw.named === "string" && raw.named ? { named: raw.named } : {}),
     ...(typeof raw.attribution === "string" && raw.attribution ? { attribution: raw.attribution } : {}),
   }

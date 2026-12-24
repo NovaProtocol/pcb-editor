@@ -1,7 +1,8 @@
 import MANIFEST from "./customModels.json"
 import { registerLibraryModels } from "./libraryModels"
 import { MODEL_FORMATS } from "./models3d"
-import type { Model3D, Model3DFormat, ModelAssignment } from "./types"
+import { MODEL_MOUNTS } from "./mounts"
+import type { Model3D, Model3DFormat, ModelAssignment, ModelMount } from "./types"
 
 // The packaged built-in 3D models of the web host: custom GLB/STEP/STL/OBJ/WRL files shipped with
 // the app for parts KiCad's library has no model of. The manifest says which part on which
@@ -65,6 +66,13 @@ export function parseCustomModelManifest(raw: unknown): ModelAssignment[] {
       }
       scale = rawModel.scale
     }
+    let mount: ModelMount | undefined
+    if (value.mount !== undefined) {
+      if (typeof value.mount !== "string" || !MODEL_MOUNTS.includes(value.mount as ModelMount)) {
+        throw new Error(`${at}.mount must be one of ${MODEL_MOUNTS.join(", ")}.`)
+      }
+      mount = value.mount as ModelMount
+    }
     const model: Model3D = {
       source: "file",
       id: rawModel.id,
@@ -74,6 +82,7 @@ export function parseCustomModelManifest(raw: unknown): ModelAssignment[] {
       offset,
       rotation,
       ...(scale !== undefined ? { scale } : {}),
+      ...(mount ? { mount, ...(mount !== "pins_under" ? { preMounted: true as const } : {}) } : {}),
     }
     return { part, footprint, model }
   })

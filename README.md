@@ -110,6 +110,8 @@ A daily check (once on startup if due, then every 24 hours) looks up the GitLab 
 
 The web host ships built-in 3D models for parts KiCad's 3D library has no model of, such as the radial 2.5 mm capacitor, trimmer potentiometer, CR2032 holder, micro-USB B receptacle, EG1218 slide switch, 0.96 inch I2C OLED, and the Arduino Nano, ESP32 DevKit V1, ESP32-DevKitC, WeMos D1 Mini and XIAO ESP32C3 boards. The manifest (`src/model/customModels.json`) registers them globally for every project, and the host serves each GLB read-only by the SHA-256 of its bytes, shipped in `public/builtin-models` and copied to `WEB_DIR/builtin-models` by the web build. Models already mapped from KiCad's library are unchanged, and a project's own model assignment still takes priority.
 
+A manifest entry may add an optional `mount` (`pins_over`, `female_socket` or `ic_socket`) to register a mounted variant for the same part and footprint; its model file is drawn in the mounted pose as authored, and a project's own model or the unmounted entry still resolves as before. The part editor and Inspector also offer the mounting modes directly: pins under (the default), pins over (flipped and seated on the board top), on a 2.54 mm female socket, and on a DIP IC socket (DIP footprints only). Socket strips and IC socket rails are procedural 3D-view geometry, while the mount's placement applies to the 3D view, PNG renders, STEP and KiCad/Altium exports alike.
+
 ### REST API
 
 All paths are relative to the site root (for example `http://127.0.0.1:7095`). JSON bodies are UTF-8; project content is a full Cherry Blossom project file string.

@@ -2,6 +2,7 @@ import { Download, Eye, History, Redo2, Search, Undo2 } from "lucide-react"
 import { useEffect, useRef, useState } from "react"
 import { goHome } from "../App"
 import { useEditorAccount } from "../store/account"
+import { agentBridgeCapability } from "../store/agentBridge"
 import { isShown, useDock } from "../store/classicDock"
 import { stopFollowing, usePresence } from "../store/presence"
 import { tipsApi } from "../store/tips"
@@ -95,7 +96,7 @@ export function ClassicTopBar() {
           onKeyDown={(e) => e.key === "Enter" && (e.target as HTMLInputElement).blur()}
         />
         {viewer && !previewing && (
-          <Tooltip label="View only" hint={visitor ? "You can look around, select, run checks and export. Sign in to do more." : "You can look around, select, run checks and export. Ask the owner for edit access to change it."}>
+          <Tooltip label="View only" hint={visitor ? (agentBridgeCapability() ? "You can look around, select, run checks and export. Editing is not available on this project." : "You can look around, select, run checks and export. Sign in to do more.") : "You can look around, select, run checks and export. Ask the owner for edit access to change it."}>
             <span className="flex h-6 shrink-0 items-center gap-1 rounded-full bg-chrome-2 px-2 text-[11.5px] font-[600] text-ink-2">
               <Eye size={12} />
               View only

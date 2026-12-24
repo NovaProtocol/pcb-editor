@@ -6,6 +6,7 @@ import { CATEGORIES, PARTS } from "../model/library"
 import { unusedParts } from "../model/projectParts"
 import { searchLibrary, type PartHit } from "../model/search"
 import type { PartDef } from "../model/types"
+import { agentBridgeCapability } from "../store/agentBridge"
 import { askCopilot, useCopilot } from "../store/copilotStore"
 import { useProjectStore } from "../store/projectStore"
 import { PART_MIME, PRESET_MIME, useUi, useWorkstation } from "../store/uiStore"
@@ -322,19 +323,38 @@ export function LibraryPanel() {
  */
 function NotFound({ query, prominent, onImport }: { query: string; prominent: boolean; onImport?: () => void }) {
   const busy = useCopilot((s) => s.runningProject !== null)
+  const bridge = agentBridgeCapability()
   const ask = () => askCopilot(`Add a ${query.slice(0, 80)} to the schematic. If the parts library doesn't have it, create the part.`)
   if (!prominent) {
     const row = "flex w-full items-center gap-1.5 rounded-[8px] px-1.5 py-1.5 text-left text-[12px] text-ink-2 transition-colors hover:bg-surface hover:text-ink disabled:opacity-50"
     return (
       <div className="mt-2">
-        <button disabled={busy} onClick={ask} className={row}>
-          <Sparkles size={13} className="shrink-0 text-brand" />
-          <span className="truncate">Not here? Ask Sakura to create it</span>
-        </button>
+        {!bridge && (
+          <button disabled={busy} onClick={ask} className={row}>
+            <Sparkles size={13} className="shrink-0 text-brand" />
+            <span className="truncate">Not here? Ask Sakura to create it</span>
+          </button>
+        )}
         {onImport && (
           <button onClick={onImport} className={row}>
             <Upload size={13} className="shrink-0 text-ink-3" />
-            <span className="truncate">Or import its KiCad files</span>
+            <span className="truncate">{bridge ? "Import its KiCad files" : "Or import its KiCad files"}</span>
+          </button>
+        )}
+      </div>
+    )
+  }
+  if (bridge) {
+    return (
+      <div className="mx-1 mt-3 rounded-[var(--radius-panel)] border border-line bg-surface p-3 text-center">
+        <p className="text-[12px] text-ink-2">Can't find "{query}"?</p>
+        {onImport && (
+          <button
+            onClick={onImport}
+            className="mx-auto mt-2.5 inline-flex h-7 items-center gap-1.5 rounded-full border border-line px-3 text-[12px] font-medium text-ink-2 transition-colors hover:bg-chrome-2 hover:text-ink"
+          >
+            <Upload size={13} />
+            Import KiCad files
           </button>
         )}
       </div>

@@ -19,6 +19,7 @@ import type { ProjectPlace } from "./store/places"
 import { browserPresence } from "./store/presence"
 import { connectTips } from "./store/tips"
 import { localSharing } from "./store/sharing"
+import { connectAgentBridge, type AgentBridgeCapability } from "./store/agentBridge"
 import { connectProjectStorage, settleSaves, useProjectStore } from "./store/projectStore"
 import { browserProjectStorage, inInstalledApp, movedProjectId, moveBrowserProjects, openStoredProject, projectRecord, storageAdvice, type ProjectStorage } from "./store/storage"
 import { useUi, useWorkstation, type View } from "./store/uiStore"
@@ -143,6 +144,12 @@ export interface AppProps {
    */
   account?: EditorAccount
   /**
+   * Temporary agent access for the web host (`web/agentBridge.ts`): the Agents panel and its
+   * Enable agents pill replace the assistant panel's entry points here. Without it the host keeps
+   * its own assistant panel and controls, as the desktop app does.
+   */
+  agentBridge?: AgentBridgeCapability
+  /**
    * The places the host keeps projects, for a host with more than one (the desktop app: this
    * computer and the account), each its own dashboard: the dashboard switches between them and
    * copies projects across. Without it the dashboard shows `storage` alone.
@@ -188,7 +195,7 @@ let promptHandled = false
 
 type Load = { state: "loading" } | { state: "ready" } | { state: "missing" } | { state: "failed"; message: string }
 
-export function App({ managedAi, storage: given, initialPrompt, supplierParts, web, agents, modelFiles, partModels, account, places, feedback, updates, fabQuotes, tips = false, basePath: base = "" }: AppProps) {
+export function App({ managedAi, storage: given, initialPrompt, supplierParts, web, agents, modelFiles, partModels, account, agentBridge, places, feedback, updates, fabQuotes, tips = false, basePath: base = "" }: AppProps) {
   // During render rather than in an effect: the copilot panel's effects run before this
   // component's, and its first account fetch needs the host's token already. Only when the
   // prop changes, so a host installed through the development hook isn't undone by a re-render.
@@ -205,6 +212,7 @@ export function App({ managedAi, storage: given, initialPrompt, supplierParts, w
     connectWebSource(web)
   }
   connectAgents(agents)
+  connectAgentBridge(agentBridge)
   // This browser's tabs see each other on a project, as people on an account's project do; with a
   // stand-in account (the harness's `?account`), the Share dialog works on invitations kept in memory.
   const storage =

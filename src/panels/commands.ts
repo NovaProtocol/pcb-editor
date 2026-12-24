@@ -31,6 +31,7 @@ import { clampLayer, copperLayers, layerLabel, layerType } from "../model/stack"
 import type { Project } from "../model/types"
 import { isWholeBoardPour } from "../model/zones"
 import { withBoard } from "../store/boardLease"
+import { agentBridgeCapability } from "../store/agentBridge"
 import { useDock } from "../store/dock"
 import { projectApi, projectStorage } from "../store/projectStore"
 import type { OtherLayers, PourLook } from "../store/settings"
@@ -386,7 +387,12 @@ export function buildCommands(ctx: CommandContext): Command[] {
     // The layout switch in the top bar, which a narrow window puts away.
     { id: "right-panel-hide", label: "Hide the right panel", group: "Panels", keywords: ["side panel", "dock", "properties", "close", "layout"], when: () => workstation() && rightShown(), run: () => uiApi().setRightOpen(false) },
     { id: "right-panel-show", label: "Show the right panel", group: "Panels", keywords: ["side panel", "dock", "properties", "open", "layout"], when: () => workstation() && !rightShown(), run: () => uiApi().setRightOpen(true) },
-    { id: "sakura", label: "Open Sakura", group: "Panels", shortcut: "⌃L", keywords: ["ai", "copilot", "assistant", "chat"], when: () => !uiApi().copilotOpen, run: () => uiApi().setCopilotOpen(true) },
+    (() => {
+      const bridge = agentBridgeCapability()
+      return bridge
+        ? { id: "sakura", label: "Enable agents", group: "Panels", shortcut: "⌃L", keywords: ["agents", "link", "temporary", "share", "panel"], when: () => !uiApi().copilotOpen, run: () => bridge.open() }
+        : { id: "sakura", label: "Open Sakura", group: "Panels", shortcut: "⌃L", keywords: ["ai", "copilot", "assistant", "chat"], when: () => !uiApi().copilotOpen, run: () => uiApi().setCopilotOpen(true) }
+    })(),
   )
 
   // ---------- views ----------

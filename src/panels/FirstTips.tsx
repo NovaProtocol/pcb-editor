@@ -1,6 +1,7 @@
 import { X } from "lucide-react"
 import { useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode, type RefObject } from "react"
 import { copilotAccess, useAccount } from "../store/accountStore"
+import { agentBridgeCapability } from "../store/agentBridge"
 import { useProjectStore } from "../store/projectStore"
 import { tipsApi, useTips } from "../store/tips"
 import { isWorkstation, uiApi, useUi } from "../store/uiStore"
@@ -23,6 +24,20 @@ interface Tip {
   targets: Target[]
   /** Brings what the card points at into view as it shows. */
   enter?: () => void
+}
+
+const AGENT_TIP: Tip = {
+  title: "Enable agents",
+  body: (
+    <>
+      Open a temporary link for an agent to work on the project open here. It only reaches this project and ends when the
+      panel closes or the page leaves. <Kbd>⌃L</Kbd> opens it.
+    </>
+  ),
+  targets: [
+    { selector: '[data-tip="agents"]', side: "top", round: true },
+    { selector: 'aside[aria-label="Agents"]', side: "right" },
+  ],
 }
 
 const TIPS: Tip[] = [
@@ -84,8 +99,9 @@ export function FirstTips({ area }: { area: RefObject<HTMLElement | null> }) {
     if (ready) tipsApi.offer()
   }, [ready])
 
-  if (step === null || !TIPS[step] || !ready) return null
-  return <TipCard key={step} step={step} area={area} />
+  const tips = agentBridgeCapability() ? [TIPS[0], TIPS[1], AGENT_TIP] : TIPS
+  if (step === null || !tips[step] || !ready) return null
+  return <TipCard key={step} step={step} area={area} tips={tips} />
 }
 
 type Placed = { left: number; top: number; side: TipSide | null; caret: number; ring: Box | null; round: boolean }
@@ -93,14 +109,14 @@ type Placed = { left: number; top: number; side: TipSide | null; caret: number; 
 /** Placed the same: measured every frame, it draws again only when something moved. */
 const samePlace = (a: Placed | null, b: Placed) => !!a && JSON.stringify(a) === JSON.stringify(b)
 
-function TipCard({ step, area }: { step: number; area: RefObject<HTMLElement | null> }) {
-  const tip = TIPS[step]
-  const last = step === TIPS.length - 1
+function TipCard({ step, area, tips }: { step: number; area: RefObject<HTMLElement | null>; tips: Tip[] }) {
+  const tip = tips[step]
+  const last = step === tips.length - 1
   const id = useId()
   const card = useRef<HTMLDivElement>(null)
   const [placed, setPlaced] = useState<Placed | null>(null)
-  // Sakura comes with Pro: a Free account is told so on its card.
-  const pro = useAccount((s) => !!s.account && copilotAccess(s.account) === "upgrade")
+  // Sakura comes with Pro: a Free account is told so on its card. Not on the web host's agent link card.
+  const pro = useAccount((s) => !!s.account && copilotAccess(s.account) === "upgrade") && !agentBridgeCapability()
 
   useEffect(() => tip.enter?.(), [tip])
 
@@ -160,8 +176,8 @@ function TipCard({ step, area }: { step: number; area: RefObject<HTMLElement | n
           {tip.body}
         </p>
         <div className="mt-3 flex items-center gap-2">
-          <span className="flex gap-1" aria-label={`Tip ${step + 1} of ${TIPS.length}`} role="img">
-            {TIPS.map((t, i) => (
+          <span className="flex gap-1" aria-label={`Tip ${step + 1} of ${tips.length}`} role="img">
+            {tips.map((t, i) => (
               <span key={t.title} className={`h-1.5 rounded-full transition-all ${i === step ? "w-3.5 bg-brand" : "w-1.5 bg-chrome-2"}`} />
             ))}
           </span>

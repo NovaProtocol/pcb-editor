@@ -1,6 +1,7 @@
 import { Check, ChevronLeft, ChevronRight, Menu as MenuIcon } from "lucide-react"
 import { useEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from "react"
 import { goHome } from "../App"
+import { agentBridgeCapability } from "../store/agentBridge"
 import { dockApi, hasTab, useDock } from "../store/dock"
 import { projectStorage } from "../store/projectStore"
 import { CHECKS_HEIGHT, OTHER_LAYERS, PARTS_WIDTH, PROJECT_WIDTH, TOOLS_WIDTH, type ExportFormat, type OtherLayers } from "../store/settings"
@@ -122,12 +123,13 @@ export function menuRows(menu: MenuName, ctx: CommandContext, host: MenuHost): R
       return { kind: "item", label: info.title, shortcut: info.shortcut, checked: open && !off, disabled: off, ...(off && { hint: "On the PCB" }), run: () => ui.togglePanel(p) }
     }
     const right: ToolPanel[] = ["inspect", "layers", "nets", "rules", "copper", "board", "fab", "checks", "simulate", ...(projectStorage()?.history ? (["history"] as const) : [])]
+    const bridge = agentBridgeCapability()
     return tidy([
       ...views.map(([v, label]): Row => ({ kind: "item", label, radio: true, checked: ctx.view === v, run: () => ui.setView(v) })),
       SEP,
       head("Panels"),
       // The left column's, in the rail's order.
-      { kind: "item", label: "Sakura", shortcut: "⌃L", checked: ui.copilotOpen, run: () => ui.toggleCopilot() },
+      { kind: "item", label: bridge ? "Agents" : "Sakura", shortcut: "⌃L", checked: ui.copilotOpen, run: () => (bridge ? bridge.toggle() : ui.toggleCopilot()) },
       { kind: "item", label: "Project", checked: ui.leftPanel === "project" && !ui.copilotOpen, run: () => toggleProject() },
       panel("parts"),
       SEP,

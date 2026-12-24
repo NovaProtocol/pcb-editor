@@ -6,6 +6,7 @@ import { useEditorAccount } from "../store/account"
 import { isShown, useDock } from "../store/dock"
 import { stopFollowing, usePresence } from "../store/presence"
 import { tipsApi } from "../store/tips"
+import { agentBridgeCapability } from "../store/agentBridge"
 import { projectApi, projectStorage, useProjectStore } from "../store/projectStore"
 import { uiApi, useUi, type LeftPanel, type View } from "../store/uiStore"
 import { IconButton, Kbd, TOP_BAR_BUTTON } from "../ui/controls"
@@ -61,7 +62,7 @@ function LayoutSwitches() {
     <div role="group" aria-label="Layout" className="flex shrink-0 items-center">
       <LayoutSwitch
         label={leftShown ? "Hide the left panel" : "Show the left panel"}
-        hint="The Project navigator, the parts library or Sakura"
+        hint={agentBridgeCapability() ? "The Project navigator, the parts library or the Agents panel" : "The Project navigator, the parts library or Sakura"}
         on={leftShown}
         onClick={() => {
           const ui = uiApi()
@@ -212,7 +213,7 @@ export function TopBar() {
           onKeyDown={(e) => e.key === "Enter" && (e.target as HTMLInputElement).blur()}
         />
         {viewer && !previewing && (
-          <Tooltip label="View only" hint={visitor ? "You can look around, select, run checks and export. Sign in to do more." : "You can look around, select, run checks and export. Ask the owner for edit access to change it."}>
+          <Tooltip label="View only" hint={visitor ? (agentBridgeCapability() ? "You can look around, select, run checks and export. Editing is not available on this project." : "You can look around, select, run checks and export. Sign in to do more.") : "You can look around, select, run checks and export. Ask the owner for edit access to change it."}>
             <span className="flex h-6 shrink-0 items-center gap-1 rounded-full bg-chrome-2 px-2 text-[11.5px] font-[600] text-ink-2">
               <Eye size={12} />
               <span className="hidden sm:inline">View only</span>

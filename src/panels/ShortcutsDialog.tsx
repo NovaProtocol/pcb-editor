@@ -5,6 +5,7 @@ import { DRAW_TOOL_KEYS } from "../editor/pcb/shapeEditing"
 import { TEXT_TOOL_KEY } from "../editor/pcb/textEditing"
 import { KEEPOUT_TOOL_KEY, PLACEMENT_TOOL_KEY, ZONE_TOOL_KEY } from "../editor/pcb/zoneEditing"
 import { isTyping } from "../ui/keys"
+import { agentBridgeCapability } from "../store/agentBridge"
 import { useUi, useWorkstation } from "../store/uiStore"
 import { IconButton, Kbd } from "../ui/controls"
 import { toolShortcut } from "./toolPanels"
@@ -122,8 +123,15 @@ function ShortcutSection({ section }: { section: Section }) {
 }
 
 /** The keys, with the classic layout's name for Properties (Inspect) where that layout is shown. */
-const sectionsFor = (workstation: boolean) =>
-  workstation ? SECTIONS : SECTIONS.map((s) => ({ ...s, rows: s.rows.map((r) => (r.does === INSPECT_ROW ? { ...r, does: "Show or hide Inspect" } : r)) }))
+const sectionsFor = (workstation: boolean, bridge: boolean) =>
+  SECTIONS.map((s) => ({
+    ...s,
+    rows: s.rows.map((r) => {
+      if (r.does === INSPECT_ROW && !workstation) return { ...r, does: "Show or hide Inspect" }
+      if (bridge && r.does === "Open or close Sakura") return { ...r, does: "Open or close Agents" }
+      return r
+    }),
+  }))
 
 /** Every keyboard shortcut, from the Settings menu or `?`: the keys shared by both canvases, the schematic's and the PCB's. */
 export function ShortcutsDialog() {
@@ -149,7 +157,7 @@ export function ShortcutsDialog() {
     return () => window.removeEventListener("keydown", onKey, true)
   }, [open])
   if (!open) return null
-  const [everywhere, schematic, pcb, routing] = sectionsFor(workstation)
+  const [everywhere, schematic, pcb, routing] = sectionsFor(workstation, !!agentBridgeCapability())
   return (
     <div
       className="fixed inset-0 z-50 flex items-start justify-center overflow-y-auto bg-black/40 p-4 pt-[8vh]"

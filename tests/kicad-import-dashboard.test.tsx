@@ -103,6 +103,25 @@ describe("the editor's dashboard", () => {
     expect(host.textContent).not.toMatch(/browser/i)
   })
 
+  it("describes the self-hosted server storage and backups, never a projects folder on this computer", () => {
+    act(() => root.render(<Dashboard storage={fakeStorage({ location: "server" }).storage} />))
+    expect(host.textContent).toContain("all saved on this server")
+    expect(host.textContent).toContain("Projects are saved on this server as you work.")
+    expect(host.textContent).toContain("Use Export (or Download project file) to back one up")
+    expect(host.textContent).not.toMatch(/your computer|projects folder on this computer|in this browser/i)
+
+    const failing = fakeStorage({
+      location: "server",
+      watchList: (_listener, onError) => {
+        onError(new Error("offline"))
+        return () => {}
+      },
+    }).storage
+    act(() => root.render(<Dashboard storage={failing} />))
+    expect(host.textContent).toContain("Couldn't load projects from the server. Check that it is running and reload the page.")
+    expect(host.textContent).not.toMatch(/projects folder|your computer/i)
+  })
+
   it("asks a desktop user to install a newer Cherry Blossom, and a browser's to reload", () => {
     const tooNew = new ProjectFileError("too_new", "")
     expect(actionFailure(tooNew, "open it", "folder")).toContain("Install the latest version")
@@ -111,5 +130,7 @@ describe("the editor's dashboard", () => {
     expect(actionFailure(tooNew, "open it", "account", true)).toContain("Install the latest version")
     expect(actionFailure(new Error("x"), "rename it", "folder")).toBe("Couldn't rename it. Check that the projects folder is still there and try again.")
     expect(actionFailure(new Error("x"), "rename it")).toBe("Couldn't rename it. Check your connection and try again.")
+    expect(actionFailure(new Error("x"), "rename it", "server")).toBe("Couldn't rename it. Check that the server is running and try again.")
+    expect(actionFailure(tooNew, "open it", "server")).toContain("Reload the page")
   })
 })

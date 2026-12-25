@@ -31,7 +31,7 @@ export interface ProjectStorage {
    * project files on this computer (the desktop app's). The copy about getting a newer editor follows it too, since
    * a page reloads into one and an app that keeps a folder is installed again (`storageAdvice`).
    */
-  location: "account" | "browser" | "folder"
+  location: "account" | "browser" | "folder" | "server"
   /**
    * Whether the editor here is an installed app rather than a page: a newer editor is installed, not loaded by a reload,
    * and it has windows rather than tabs. Unset, a folder's storage is the app's (`inInstalledApp`).
@@ -205,8 +205,14 @@ export const inInstalledApp = (storage: Pick<ProjectStorage, "location" | "insta
  */
 export function storageAdvice(location: ProjectStorage["location"], installedApp = location === "folder") {
   const folder = location === "folder"
+  const check =
+    location === "server"
+      ? "Check that the server is running"
+      : folder
+        ? "Check that the projects folder is still there"
+        : "Check your connection"
   return {
-    check: folder ? "Check that the projects folder is still there" : "Check your connection",
+    check,
     newer: installedApp ? "Install the latest Cherry Blossom" : "Reload the page",
     tooNew: installedApp
       ? "This project was saved by a newer version of Cherry Blossom. Install the latest version, then open it again."

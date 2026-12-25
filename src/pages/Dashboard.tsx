@@ -1,4 +1,4 @@
-import { ChevronDown, CircuitBoard, Cloud, CloudUpload, Copy, Download, Ellipsis, FileUp, Folder, FolderOpen, HardDrive, HardDriveDownload, LayoutGrid, List, Loader2, LogOut, Monitor, Pencil, Plus, Search, Trash2, Upload, X } from "lucide-react"
+import { ChevronDown, CircuitBoard, Cloud, CloudUpload, Copy, Download, Ellipsis, FileUp, Folder, FolderOpen, HardDrive, HardDriveDownload, LayoutGrid, List, Loader2, LogOut, Monitor, Pencil, Plus, Search, Server, Trash2, Upload, X } from "lucide-react"
 import { useCallback, useEffect, useMemo, useRef, useState, type DragEvent, type ReactNode } from "react"
 import { leaveFor, openProjectRoute } from "../App"
 import { agentSource, type ChatFolder } from "../ai/agents"
@@ -300,7 +300,19 @@ function ProjectRow({ meta, storage, renaming, onRenamed, actions }: ItemProps) 
  * Delete or leave a project, once confirmed. Where the user's agents worked in folders for its chats (the desktop app),
  * it asks too whether those go to the Trash (`onConfirm`'s `chatFolders`), ticked.
  */
-export function ConfirmDelete({ meta, location, onCancel, onConfirm }: { meta: StoredProjectSummary; location: ProjectStorage["location"]; onCancel: () => void; onConfirm: (options: { chatFolders: boolean }) => void }) {
+export function ConfirmDelete({
+  meta,
+  location,
+  onCancel,
+  onConfirm,
+  onDownload,
+}: {
+  meta: StoredProjectSummary
+  location: ProjectStorage["location"]
+  onCancel: () => void
+  onConfirm: (options: { chatFolders: boolean }) => void
+  onDownload?: () => void
+}) {
   const leave = leaves(meta)
   const [folders, setFolders] = useState<ChatFolder[]>([])
   const [trashFolders, setTrashFolders] = useState(true)
@@ -310,6 +322,7 @@ export function ConfirmDelete({ meta, location, onCancel, onConfirm }: { meta: S
     return () => window.removeEventListener("keydown", onKey)
   }, [onCancel])
   useEffect(() => {
+    if (location === "server") return
     let live = true
     agentSource()
       ?.projectFolders?.(meta.id)
@@ -320,7 +333,7 @@ export function ConfirmDelete({ meta, location, onCancel, onConfirm }: { meta: S
     return () => {
       live = false
     }
-  }, [meta.id])
+  }, [meta.id, location])
   const items = folders.reduce((n, f) => n + f.items, 0)
   return (
     <div
@@ -344,9 +357,11 @@ export function ConfirmDelete({ meta, location, onCancel, onConfirm }: { meta: S
             ? `It stays with ${meta.owner?.name || meta.owner?.email || "its owner"}, and goes from your projects. To open it again, ask to be invited back.`
             : location === "folder"
               ? "Its file is moved from your projects folder to the trash."
-              : `${location === "account" ? "It is deleted from your account, for everyone it is shared with, and can't be brought back." : "It is only saved in this browser, so it can't be brought back."} Download the project file first to keep a copy.`}
+              : location === "server"
+                ? "It is permanently deleted from this server and can't be brought back. Download the project file first to keep a copy."
+                : `${location === "account" ? "It is deleted from your account, for everyone it is shared with, and can't be brought back." : "It is only saved in this browser, so it can't be brought back."} Download the project file first to keep a copy.`}
         </p>
-        {folders.length > 0 && (
+        {location !== "server" && folders.length > 0 && (
           <label title={folders.map((f) => f.path).join("\n")} className="mt-3 flex items-center gap-2 text-[13px] text-ink-2">
             <input type="checkbox" checked={trashFolders} onChange={(e) => setTrashFolders(e.target.checked)} className="accent-select" />
             Also move its chats' folders to the Trash
@@ -355,7 +370,12 @@ export function ConfirmDelete({ meta, location, onCancel, onConfirm }: { meta: S
             </span>
           </label>
         )}
-        <div className="mt-5 flex justify-end gap-2">
+        <div className="mt-5 flex flex-wrap justify-end gap-2">
+          {location === "server" && onDownload && (
+            <Button onClick={onDownload}>
+              <Download size={15} /> Download project file
+            </Button>
+          )}
           <Button onClick={onCancel}>Cancel</Button>
           <Button autoFocus variant="danger" onClick={() => onConfirm({ chatFolders: folders.length > 0 && trashFolders })}>
             {leave ? <LogOut size={15} /> : <Trash2 size={15} />} {leave ? "Leave project" : "Delete project"}
@@ -408,6 +428,7 @@ const WHERE: Record<ProjectStorage["location"], string> = {
   folder: "all on your computer",
   browser: "all in the browser",
   account: "saved to your account and edited live with the people you share them with",
+  server: "all saved on this server",
 }
 
 export function Dashboard({ storage, places }: { storage: ProjectStorage; places?: ProjectPlace[] }) {
@@ -443,7 +464,9 @@ export function Dashboard({ storage, places }: { storage: ProjectStorage; places
           setError(
             storage.location === "folder"
               ? "Couldn't read your projects folder. Check that it is still there."
-              : "Couldn't load your projects. Check your connection and reload the page.",
+              : storage.location === "server"
+                ? "Couldn't load projects from the server. Check that it is running and reload the page."
+                : "Couldn't load your projects. Check your connection and reload the page.",
           ),
       ),
     [storage],
@@ -714,6 +737,11 @@ export function Dashboard({ storage, places }: { storage: ProjectStorage; places
               <Cloud size={14} className="shrink-0" />
               Projects are saved to your account as you work, and open on any computer you sign in on. Share one to edit it together, live.
             </>
+          ) : storage.location === "server" ? (
+            <>
+              <Server size={14} className="shrink-0" />
+              Projects are saved on this server as you work. Use Export (or Download project file) to back one up or move it to another server.
+            </>
           ) : storage.location === "folder" ? (
             <>
               <Folder size={14} className="shrink-0" />
@@ -745,7 +773,15 @@ export function Dashboard({ storage, places }: { storage: ProjectStorage; places
           openProjectRoute(id)
         }}
       />
-      {deleting && <ConfirmDelete meta={deleting} location={storage.location} onCancel={cancelDelete} onConfirm={confirmDelete} />}
+      {deleting && (
+        <ConfirmDelete
+          meta={deleting}
+          location={storage.location}
+          onCancel={cancelDelete}
+          onConfirm={confirmDelete}
+          onDownload={storage.location === "server" ? () => void attempt("download the project", () => downloadStoredProject(storage, deleting)) : undefined}
+        />
+      )}
     </div>
   )
 }

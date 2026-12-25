@@ -11,6 +11,7 @@ import type { ChangesEvent, OutgoingBatch, ProjectRecord, PushOutcome, SaveOutco
 import { createMcpServer } from "./mcp"
 import { AgentBridge } from "./agentBridge"
 import { KicadModelCache } from "./kicadModels"
+import { checkRequest, isJsonContentType, requestGuardFromEnv } from "./requestGuard"
 import { registerCustomModels } from "../../src/model/customModels"
 import { isKicadModelId, KICAD_MODEL_INVALID_ID_ERROR } from "../../src/model/supplier/kicadModelFetch"
 
@@ -119,6 +120,7 @@ async function readBody(req: http.IncomingMessage, limit: number): Promise<Buffe
 }
 
 async function readJson(req: http.IncomingMessage): Promise<unknown> {
+  if (!isJsonContentType(req)) throw new HttpError(415, "Content-Type must be application/json.")
   const body = await readBody(req, MAX_JSON)
   if (!body.length) throw new HttpError(400, "Request body is required.")
   try {
@@ -455,6 +457,10 @@ async function handleMcp(req: http.IncomingMessage, res: http.ServerResponse, fo
     sendJson(res, 405, { error: "Use POST for MCP requests." })
     return
   }
+  if (!isJsonContentType(req)) {
+    sendJson(res, 415, { error: "Content-Type must be application/json." })
+    return
+  }
   const server = createMcpServer(folder, pkg.version)
   const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined, enableJsonResponse: true })
   res.on("close", () => {
@@ -482,8 +488,14 @@ async function main() {
     ...(Number.isFinite(syncInterval) && syncInterval > 0 ? { intervalMs: syncInterval } : {}),
   })
   let server: http.Server
+  const guard = requestGuardFromEnv(process.env)
   const handler = async (req: http.IncomingMessage, res: http.ServerResponse) => {
-    const url = new URL(req.url ?? "/", `http://${req.headers.host ?? "localhost"}`)
+    const url = new URL(req.url ?? "/", "http://localhost")
+    const refused = checkRequest(req, url, guard)
+    if (refused) {
+      sendJson(res, refused.status, { error: refused.error })
+      return
+    }
     if (url.pathname === "/mcp") {
       await handleMcp(req, res, folder)
       return

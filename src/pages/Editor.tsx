@@ -33,7 +33,7 @@ import { ShortcutsDialog } from "../panels/ShortcutsDialog"
 import { ViaFenceDialog } from "../panels/ViaFenceDialog"
 import { toolTitle } from "../panels/toolPanels"
 import { TopBar } from "../panels/TopBar"
-import { agentBridgeCapability } from "../store/agentBridge"
+import { AGENT_UI, agentBridgeCapability } from "../store/agentBridge"
 import { projectStorage, useProjectStore } from "../store/projectStore"
 import { useDock, type DockTab } from "../store/dock"
 import { COPILOT_WIDTH, PARTS_WIDTH, PROJECT_WIDTH, TOOLS_WIDTH } from "../store/settings"
@@ -131,7 +131,7 @@ const CANVAS_PEEK = 160
 
 /** What the left column can hold, each with its own width: as saved, the limits it is dragged within, and its edge's name. */
 const LEFT = {
-  agents: { limits: COPILOT_WIDTH, setting: "copilotWidth", resize: "Resize Agents" } as const,
+  agents: { limits: COPILOT_WIDTH, setting: "copilotWidth", resize: AGENT_UI.resize } as const,
   sakura: { limits: COPILOT_WIDTH, setting: "copilotWidth", resize: "Resize Sakura" } as const,
   project: { limits: PROJECT_WIDTH, setting: "projectWidth", resize: "Resize the Project panel" },
   parts: { limits: PARTS_WIDTH, setting: "partsWidth", resize: "Resize the parts library" },
@@ -209,7 +209,7 @@ export function Editor() {
         <ActivityRail />
         {left && (
           // The library names itself ("Parts library"): its column is no landmark of its own around it.
-          <LeftColumn label={left === "agents" ? "Agents" : left === "sakura" ? "Sakura" : left === "project" ? "Project" : null} width={drawnLeft}>
+          <LeftColumn label={left === "agents" ? AGENT_UI.panel : left === "sakura" ? "Sakura" : left === "project" ? "Project" : null} width={drawnLeft}>
             {left === "agents" && AgentsPanel ? (
               <AgentsPanel />
             ) : left === "sakura" ? (

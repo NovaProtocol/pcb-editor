@@ -12,6 +12,9 @@
 
 <p align="center"><sub>本文译自英文 README，如有出入，以英文版为准。</sub></p>
 
+> [!NOTE]
+> **关于此分支：** 本仓库是 Cherry Blossom 的自托管 Web 分支。自托管服务器、临时智能体链接、REST API、MCP 与安全设置仅记录在英文版 [Self-hosting (web)](README.md#self-hosting-web) 和 [Temporary agent link](README.md#temporary-agent-link) 中。此分支不包含托管版 Sakura、托管 AI 登录、账户、云项目或共享、供应商 LCSC 查询；下方的桌面版与浏览器版功能说明来自上游项目，供参考。
+
 <p align="center">
   <b>在你自己的电脑上设计 PCB——开源，为 AI 而生。</b><br>
   一款适用于 macOS、Windows 和 Linux 的原理图与 PCB 编辑器，可离线使用，项目以文件形式保存。<br>

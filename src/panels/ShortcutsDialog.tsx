@@ -5,7 +5,7 @@ import { DRAW_TOOL_KEYS } from "../editor/pcb/shapeEditing"
 import { TEXT_TOOL_KEY } from "../editor/pcb/textEditing"
 import { KEEPOUT_TOOL_KEY, PLACEMENT_TOOL_KEY, ZONE_TOOL_KEY } from "../editor/pcb/zoneEditing"
 import { isTyping } from "../ui/keys"
-import { agentBridgeCapability } from "../store/agentBridge"
+import { AGENT_UI, agentBridgeCapability } from "../store/agentBridge"
 import { useUi, useWorkstation } from "../store/uiStore"
 import { IconButton, Kbd } from "../ui/controls"
 import { toolShortcut } from "./toolPanels"
@@ -128,7 +128,7 @@ const sectionsFor = (workstation: boolean, bridge: boolean) =>
     ...s,
     rows: s.rows.map((r) => {
       if (r.does === INSPECT_ROW && !workstation) return { ...r, does: "Show or hide Inspect" }
-      if (bridge && r.does === "Open or close Sakura") return { ...r, does: "Open or close Agents" }
+      if (bridge && r.does === "Open or close Sakura") return { ...r, does: AGENT_UI.shortcut }
       return r
     }),
   }))

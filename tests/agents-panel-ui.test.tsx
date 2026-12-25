@@ -4,8 +4,8 @@ import { createRoot, type Root } from "react-dom/client"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { createProject } from "../src/model/ops"
 import { projectApi } from "../src/store/projectStore"
-import { AgentsPanel } from "../web/AgentsPanel"
-import { initialAgentBridgeState, resetAgentBridgeForTests, useAgentBridge, type AgentBridgeSession } from "../web/agentBridge"
+import { AgentsPanel, AgentsPill } from "../web/AgentsPanel"
+import { AGENT_UI, agentPrompt, initialAgentBridgeState, resetAgentBridgeForTests, useAgentBridge, type AgentBridgeSession } from "../web/agentBridge"
 
 // The temporary Agents panel: read-only scope is visible, copy feedback is announced and actionable,
 // and no link or token remains visible once sharing ends.
@@ -127,6 +127,101 @@ describe("the Agents panel", () => {
     })
     expect(line?.textContent).toBe("Couldn't copy the prompt. Select the link and copy it instead.")
     expect(document.activeElement).toBe(input)
+  })
+
+  it("shows the prompt that Copy prompt copies and keeps copy status in an aria-live line", () => {
+    const project = openProject("owner", "Prompt board")
+    const link = `${window.location.origin}/agent/secret-token`
+    useAgentBridge.getState().setState(activeState(project.id, project.name, sessionFor(project.id, link, false)))
+    mount(<AgentsPanel />)
+    const summary = [...document.querySelectorAll("summary")].find((el) => el.textContent === AGENT_UI.promptPreview)
+    expect(summary).toBeTruthy()
+    const prompt = agentPrompt(project.name, link)
+    const pre = summary!.parentElement?.querySelector("pre")
+    expect(pre?.textContent).toBe(prompt)
+    expect(pre?.className).toContain("[overflow-wrap:anywhere]")
+    expect(status("agent-copy-status")?.getAttribute("aria-live")).toBe("polite")
+  })
+
+  it("uses one vocabulary and consistent aria labels for the panel and pill", () => {
+    const project = openProject("owner")
+    mount(
+      <>
+        <AgentsPanel />
+        <AgentsPill />
+      </>,
+    )
+    expect(document.querySelector("h2")?.textContent).toBe(AGENT_UI.panel)
+    expect(document.querySelector('button[aria-label="Close Agents"]')).toBeTruthy()
+    expect(document.querySelector('button[aria-label="Enable agents"]')).toBeTruthy()
+    expect(button("Enable agents")).toBeTruthy()
+    const link = `${window.location.origin}/agent/secret-token`
+    useAgentBridge.getState().setState(activeState(project.id, project.name, sessionFor(project.id, link, false)))
+    mount(<AgentsPanel />)
+    expect(button("Copy link")).toBeTruthy()
+    expect(button("Copy prompt")).toBeTruthy()
+    expect(button("Stop sharing")).toBeTruthy()
+  })
+
+  it("wraps long unbroken project names in active and ended prose and scrolls only vertically", () => {
+    const longName = "Project-" + "x".repeat(160)
+    const project = openProject("owner", longName)
+    const link = `${window.location.origin}/agent/secret-token`
+    useAgentBridge.getState().setState(activeState(project.id, project.name, sessionFor(project.id, link, false)))
+    mount(<AgentsPanel />)
+    const scroller = document.querySelector(".scroll-thin")
+    expect(scroller?.className).toContain("overflow-x-hidden")
+    expect(scroller?.className).toContain("overflow-y-auto")
+    const activeLines = [...document.querySelectorAll("p")].filter((p) => p.textContent?.includes(longName))
+    expect(activeLines.length).toBeGreaterThan(0)
+    for (const line of activeLines) expect(line.className).toContain("[overflow-wrap:anywhere]")
+
+    useAgentBridge.getState().setState({
+      ...activeState(project.id, project.name, sessionFor(project.id, link, false)),
+      phase: "ended",
+      session: null,
+      endReason: "stopped",
+    })
+    mount(<AgentsPanel />)
+    const endedLines = [...document.querySelectorAll("p")].filter((p) => p.textContent?.includes(longName))
+    expect(endedLines.length).toBeGreaterThan(0)
+    for (const line of endedLines) expect(line.className).toContain("[overflow-wrap:anywhere]")
+  })
+
+  it("shows a danger status dot for errors and a distinct tone for ended", () => {
+    const project = openProject("owner")
+    const base = activeState(project.id, project.name, sessionFor(project.id, `${window.location.origin}/agent/tok`, false))
+    useAgentBridge.getState().setState({ ...base, phase: "error", session: null, error: "Couldn't start", errorDetail: "Failed to fetch" })
+    mount(<AgentsPanel />)
+    expect(document.querySelector('[data-testid="agent-status-dot"]')?.className).toContain("bg-danger")
+    expect(text()).toContain("Failed to fetch")
+
+    useAgentBridge.getState().setState({ ...base, phase: "ended", session: null, endReason: "stopped" })
+    mount(<AgentsPanel />)
+    const endedDot = document.querySelector('[data-testid="agent-status-dot"]')?.className
+    expect(endedDot).toContain("bg-ink-2")
+    expect(endedDot).not.toContain("bg-danger")
+
+    useAgentBridge.getState().setState({ ...base, phase: "idle", session: null })
+    mount(<AgentsPanel />)
+    expect(document.querySelector('[data-testid="agent-status-dot"]')?.className).toContain("bg-ink-3")
+  })
+
+  it("names every end reason rather than calling them all expired", () => {
+    const project = openProject("owner")
+    const base = activeState(project.id, project.name, sessionFor(project.id, `${window.location.origin}/agent/tok`, false))
+    const cases: Array<[string, string]> = [
+      ["expired", "The temporary link expired."],
+      ["revoked", "The temporary link was revoked."],
+      ["replaced", "Sharing was replaced by a newer link."],
+      ["restarted", "The server restarted, so the temporary link ended."],
+      ["stopped", "Sharing was stopped."],
+    ]
+    for (const [endReason, expected] of cases) {
+      useAgentBridge.getState().setState({ ...base, phase: "ended", session: null, endReason: endReason as never })
+      mount(<AgentsPanel />)
+      expect(text()).toContain(expected)
+    }
   })
 
   it("does not show the link or token after sharing ends", () => {

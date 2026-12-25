@@ -1,7 +1,7 @@
 import { Check, ChevronLeft, ChevronRight, Menu as MenuIcon } from "lucide-react"
 import { useEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from "react"
 import { goHome } from "../App"
-import { agentBridgeCapability } from "../store/agentBridge"
+import { AGENT_UI, agentBridgeCapability } from "../store/agentBridge"
 import { dockApi, hasTab, useDock } from "../store/dock"
 import { projectStorage } from "../store/projectStore"
 import { CHECKS_HEIGHT, OTHER_LAYERS, PARTS_WIDTH, PROJECT_WIDTH, TOOLS_WIDTH, type ExportFormat, type OtherLayers } from "../store/settings"
@@ -129,7 +129,7 @@ export function menuRows(menu: MenuName, ctx: CommandContext, host: MenuHost): R
       SEP,
       head("Panels"),
       // The left column's, in the rail's order.
-      { kind: "item", label: bridge ? "Agents" : "Sakura", shortcut: "⌃L", checked: ui.copilotOpen, run: () => (bridge ? bridge.toggle() : ui.toggleCopilot()) },
+      { kind: "item", label: bridge ? AGENT_UI.panel : "Sakura", shortcut: "⌃L", checked: ui.copilotOpen, run: () => (bridge ? bridge.toggle() : ui.toggleCopilot()) },
       { kind: "item", label: "Project", checked: ui.leftPanel === "project" && !ui.copilotOpen, run: () => toggleProject() },
       panel("parts"),
       SEP,

@@ -1,5 +1,6 @@
 import { create } from "zustand"
-import type { AgentBridgeCapability } from "../src/store/agentBridge"
+import { AGENT_UI, type AgentBridgeCapability } from "../src/store/agentBridge"
+export { AGENT_UI }
 import type { ComponentType } from "react"
 import { mcpToolNames, READ_ONLY_TOOLS } from "../desktop/mcp/tools"
 import { callTool, type CallHost, type McpToolResult } from "../desktop/mcp/calls"
@@ -56,7 +57,7 @@ export interface AgentBridgeActivity {
 }
 
 export type AgentBridgePhase = "idle" | "starting" | "active" | "ended" | "error"
-export type AgentBridgeEndReason = "stopped" | "expired" | "revoked" | "project-changed" | "pagehide" | "error" | null
+export type AgentBridgeEndReason = "stopped" | "expired" | "revoked" | "replaced" | "restarted" | "project-changed" | "pagehide" | "error" | null
 
 export interface AgentBridgeSession {
   id: string
@@ -76,6 +77,7 @@ export interface AgentBridgeState {
   projectDescription: string
   session: AgentBridgeSession | null
   error: string | null
+  errorDetail: string | null
   endReason: AgentBridgeEndReason
   activity: AgentBridgeActivity
   requestsHandled: number
@@ -98,6 +100,7 @@ export const initialAgentBridgeState = (): AgentBridgeState => ({
   projectDescription: "",
   session: null,
   error: null,
+  errorDetail: null,
   endReason: null,
   activity: { ...EMPTY_ACTIVITY },
   requestsHandled: 0,
@@ -144,6 +147,7 @@ export function bridgeStateOnCreated(
       startedAt: now,
     },
     error: null,
+    errorDetail: null,
     endReason: null,
     activity: { ...EMPTY_ACTIVITY },
     requestsHandled: 0,
@@ -178,6 +182,7 @@ export function bridgeStateOnEnded(
   state: AgentBridgeState,
   reason: Exclude<AgentBridgeEndReason, null>,
   message: string | null = null,
+  detail: string | null = null,
 ): AgentBridgeState {
   return {
     ...state,
@@ -185,6 +190,7 @@ export function bridgeStateOnEnded(
     // Drop the token and link the moment sharing ends.
     session: null,
     error: message,
+    errorDetail: detail,
     endReason: reason,
     activity: { ...state.activity, pendingRequests: 0 },
   }
@@ -217,6 +223,16 @@ export const agentLink = (origin: string, token: string) => `${origin.replace(/\
 
 export const agentPrompt = (projectName: string, link: string) =>
   `Read the instructions at ${link} and work only on the Cherry Blossom project "${projectName}" that is currently open. The link is temporary and only reaches that one project.`
+
+/** Turn a browser fetch failure into a sentence someone can act on, keeping the raw text only as a detail. */
+export function networkFailure(error: unknown): { message: string; detail: string | null } {
+  const raw = error instanceof Error ? error.message : typeof error === "string" ? error : ""
+  const network =
+    error instanceof TypeError ||
+    /failed to fetch|networkerror|network error|load failed|fetch failed|unable to connect/i.test(raw)
+  if (network) return { message: "Couldn't reach the server. Check that it is running and try again.", detail: raw || null }
+  return { message: raw || "Couldn't reach the server. Check that it is running and try again.", detail: null }
+}
 
 /** Tools a temporary agent link may run. Admin/export tools are not part of a one-project capability; the safe projectless lookups read_guide and search_parts are. */
 const AGENT_BRIDGE_EXCLUDED_TOOLS = new Set(["list_projects", "create_project", "delete_project", "export_files"])
@@ -409,6 +425,7 @@ export const useAgentBridge = create<BridgeStore>((set) => ({
         projectDescription: state.projectDescription,
         session: state.session,
         error: state.error,
+        errorDetail: state.errorDetail,
         endReason: state.endReason,
         activity: state.activity,
         requestsHandled: state.requestsHandled,
@@ -427,6 +444,7 @@ const stateOf = () => {
     projectDescription: s.projectDescription,
     session: s.session,
     error: s.error,
+    errorDetail: s.errorDetail,
     endReason: s.endReason,
     activity: s.activity,
     requestsHandled: s.requestsHandled,
@@ -466,17 +484,45 @@ function resetStateForProject(project = currentProject()) {
   })
 }
 
-async function readError(response: Response): Promise<string> {
+interface FailureBody {
+  error: string | null
+  reason: string | null
+}
+
+async function readFailure(response: Response): Promise<FailureBody> {
   try {
     const text = await response.text()
     if (text) {
-      const body = JSON.parse(text) as { error?: unknown }
-      if (typeof body.error === "string") return body.error
+      const body = JSON.parse(text) as { error?: unknown; reason?: unknown }
+      return {
+        error: typeof body.error === "string" ? body.error : null,
+        reason: typeof body.reason === "string" ? body.reason : null,
+      }
     }
   } catch {
     // use the status line
   }
-  return `Request failed (${response.status})`
+  return { error: `Request failed (${response.status})`, reason: null }
+}
+
+type SessionEndReason = "expired" | "revoked" | "replaced" | "restarted"
+
+function sessionEndReason(status: number, bodyReason: string | null): SessionEndReason {
+  if (bodyReason === "expired" || bodyReason === "revoked" || bodyReason === "replaced" || bodyReason === "restarted") return bodyReason
+  return status === 410 ? "expired" : "restarted"
+}
+
+function sessionEndedMessage(reason: SessionEndReason): string {
+  switch (reason) {
+    case "expired":
+      return "The temporary link expired."
+    case "revoked":
+      return "The temporary link was revoked."
+    case "replaced":
+      return "Sharing was replaced by a newer link."
+    case "restarted":
+      return "The server restarted, so the temporary link ended."
+  }
 }
 
 async function revokeRemote(sessionId: string, keepalive = false) {
@@ -529,14 +575,14 @@ function stopActiveRun(reason: Exclude<AgentBridgeEndReason, null>, mode: "ended
   return run
 }
 
-function finishRunEnded(run: ActiveRun, reason: "expired" | "revoked" | "error", message?: string) {
+function finishRunEnded(run: ActiveRun, reason: SessionEndReason | "error", message?: string) {
   if (active !== run) return
   active = null
   run.stopped = true
   clearRunTimers(run)
   run.controller.abort()
-  if (run.sessionId && reason !== "expired") void revokeRemote(run.sessionId)
-  setState((state) => bridgeStateOnEnded(state, reason, message ?? (reason === "expired" ? "The temporary link expired." : "Sharing ended.")))
+  if (run.sessionId && reason === "error") void revokeRemote(run.sessionId)
+  setState((state) => bridgeStateOnEnded(state, reason, message ?? (reason === "error" ? "Sharing ended." : sessionEndedMessage(reason))))
 }
 
 async function createSessionFor(project: { id: string; name: string; description?: string }) {
@@ -574,7 +620,8 @@ async function createSessionFor(project: { id: string; name: string; description
   } catch (error) {
     if (run.stopped || run.generation !== generation) return
     active = null
-    setState((state) => bridgeStateOnEnded(state, "error", error instanceof Error ? error.message : "Couldn't reach the server."))
+    const failure = networkFailure(error)
+    setState((state) => bridgeStateOnEnded(state, "error", failure.message, failure.detail))
     return
   }
   if (run.stopped || run.generation !== generation || active !== run) {
@@ -589,10 +636,10 @@ async function createSessionFor(project: { id: string; name: string; description
     return
   }
   if (!response.ok) {
-    const message = await readError(response)
+    const failure = await readFailure(response)
     if (run.stopped || run.generation !== generation) return
     active = null
-    setState((state) => bridgeStateOnEnded(state, "error", message))
+    setState((state) => bridgeStateOnEnded(state, "error", failure.error ?? `Request failed (${response.status})`))
     return
   }
   let created: AgentBridgeSessionResponse
@@ -659,7 +706,9 @@ async function pollOnce(run: ActiveRun) {
     })
     if (run.stopped || active !== run) return
     if (response.status === 404 || response.status === 410) {
-      finishRunEnded(run, "expired")
+      const failure = await readFailure(response)
+      if (run.stopped || active !== run) return
+      finishRunEnded(run, sessionEndReason(response.status, failure.reason))
       return
     }
     if (!response.ok) {
@@ -712,7 +761,9 @@ async function pollOnce(run: ActiveRun) {
       })
       if (run.stopped || active !== run) return
       if (posted.status === 404 || posted.status === 410) {
-        finishRunEnded(run, "expired")
+        const failure = await readFailure(posted)
+        if (run.stopped || active !== run) return
+        finishRunEnded(run, sessionEndReason(posted.status, failure.reason))
         return
       }
       if (!posted.ok) {
@@ -748,7 +799,9 @@ async function heartbeatOnce(run: ActiveRun) {
     })
     if (run.stopped || active !== run) return
     if (response.status === 404 || response.status === 410) {
-      finishRunEnded(run, "expired")
+      const failure = await readFailure(response)
+      if (run.stopped || active !== run) return
+      finishRunEnded(run, sessionEndReason(response.status, failure.reason))
       return
     }
     if (response.ok) {

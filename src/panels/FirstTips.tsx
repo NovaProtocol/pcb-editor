@@ -1,7 +1,7 @@
 import { X } from "lucide-react"
 import { useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode, type RefObject } from "react"
 import { copilotAccess, useAccount } from "../store/accountStore"
-import { agentBridgeCapability } from "../store/agentBridge"
+import { AGENT_UI, agentBridgeCapability } from "../store/agentBridge"
 import { useProjectStore } from "../store/projectStore"
 import { tipsApi, useTips } from "../store/tips"
 import { isWorkstation, uiApi, useUi } from "../store/uiStore"
@@ -27,7 +27,7 @@ interface Tip {
 }
 
 const AGENT_TIP: Tip = {
-  title: "Enable agents",
+  title: AGENT_UI.enable,
   body: (
     <>
       Open a temporary link for an agent to work on the project open here. It only reaches this project and ends when the
@@ -36,7 +36,7 @@ const AGENT_TIP: Tip = {
   ),
   targets: [
     { selector: '[data-tip="agents"]', side: "top", round: true },
-    { selector: 'aside[aria-label="Agents"]', side: "right" },
+    { selector: `aside[aria-label="${AGENT_UI.panel}"]`, side: "right" },
   ],
 }
 

@@ -149,4 +149,3 @@ export function socketOverlay(model: Model3D, footprint: string, materials: Sock
   }
   return femaleOverlay(pads, mountLift(mount), materials)
 }
-

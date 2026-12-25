@@ -23,7 +23,7 @@ import { ShortcutsDialog } from "../panels/ShortcutsDialog"
 import { ViaFenceDialog } from "../panels/ViaFenceDialog"
 import { toolTitle } from "../panels/toolPanels"
 import { ClassicTopBar } from "../panels/ClassicTopBar"
-import { agentBridgeCapability } from "../store/agentBridge"
+import { AGENT_UI, agentBridgeCapability } from "../store/agentBridge"
 import { projectStorage, useProjectStore } from "../store/projectStore"
 import { useDock, type DockTab } from "../store/classicDock"
 import { COPILOT_WIDTH, TOOLS_WIDTH } from "../store/settings"
@@ -138,8 +138,8 @@ export function ClassicEditor() {
   const bridge = agentBridgeCapability()
   const AgentsPanel = bridge?.Panel
   const AgentsPill = bridge?.Pill
-  const panelLabel = bridge ? "Agents" : "Sakura"
-  const resizeLabel = bridge ? "Resize Agents" : "Resize Sakura"
+  const panelLabel = bridge ? AGENT_UI.panel : "Sakura"
+  const resizeLabel = bridge ? AGENT_UI.resize : "Resize Sakura"
   const view = useUi((s) => s.view)
   const copilotOpen = useUi((s) => s.copilotOpen)
   // Whether the right panel has a tab (with every tab closed it is gone), and the least it can be

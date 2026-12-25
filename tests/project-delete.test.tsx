@@ -46,6 +46,26 @@ async function open(id: string) {
 const confirm = () => act(() => void [...host.querySelectorAll("button")].find((b) => b.textContent?.includes("Delete project"))!.click())
 
 describe("deleting a project", () => {
+  it("says a server-host delete is permanent and offers a download first, without Trash wording", async () => {
+    connectAgents(null)
+    const onConfirm = vi.fn()
+    const onDownload = vi.fn()
+    await act(async () => root.render(<ConfirmDelete meta={meta("lamp")} location="server" onCancel={() => {}} onConfirm={onConfirm} onDownload={onDownload} />))
+    expect(host.textContent).toContain("It is permanently deleted from this server and can't be brought back.")
+    expect(host.textContent).toContain("Download the project file first to keep a copy.")
+    expect(host.textContent).not.toMatch(/trash|projects folder/i)
+    const download = [...host.querySelectorAll("button")].find((b) => b.textContent?.includes("Download project file"))!
+    act(() => void download.click())
+    expect(onDownload).toHaveBeenCalledTimes(1)
+    confirm()
+    expect(onConfirm).toHaveBeenCalledWith({ chatFolders: false })
+  })
+
+  it("keeps the desktop folder's Trash wording where the file really goes to the Trash", async () => {
+    await act(async () => root.render(<ConfirmDelete meta={meta("lamp")} location="folder" onCancel={() => {}} onConfirm={() => {}} />))
+    expect(host.textContent).toContain("Its file is moved from your projects folder to the trash.")
+  })
+
   it("asks whether its chats' folders go to the Trash too, ticked", async () => {
     const onConfirm = await open("lamp")
     const label = host.querySelector("label")!

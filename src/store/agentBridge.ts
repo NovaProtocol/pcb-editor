@@ -27,3 +27,20 @@ export const agentBridgeCapability = () => current
 
 /** Whether this host presents the temporary agent bridge instead of the assistant panel. */
 export const agentBridgeEnabled = () => current !== null
+
+/** One vocabulary for the temporary Agents panel and every control that opens or resizes it. */
+export const AGENT_UI = {
+  panel: "Agents",
+  enable: "Enable agents",
+  stop: "Stop sharing",
+  copyLink: "Copy link",
+  copyPrompt: "Copy prompt",
+  copied: "Copied",
+  close: "Close Agents",
+  resize: "Resize Agents",
+  shortcut: "Open or close Agents",
+  hint: "Temporary link for an agent on the open project",
+  linkLabel: "Temporary link",
+  linkAria: "Temporary agent link",
+  promptPreview: "What will be copied",
+} as const

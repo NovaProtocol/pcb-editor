@@ -12,6 +12,9 @@ services:
       MCP_ENABLED: ${MCP_ENABLED:-false}
       AGENT_SESSION_TTL_MS: ${AGENT_SESSION_TTL_MS:-40000}
       AGENT_TOOL_TIMEOUT_MS: ${AGENT_TOOL_TIMEOUT_MS:-60000}
+      # Optional extra Host/Origin allowlists; localhost, private IPs and .local work without them.
+      ALLOWED_HOSTS: ${ALLOWED_HOSTS:-}
+      ALLOWED_ORIGINS: ${ALLOWED_ORIGINS:-}
     volumes:
       - pcb_editor_data:/data
     healthcheck:
@@ -20,6 +23,9 @@ services:
       timeout: 5s
       retries: 3
       start_period: 10s
+    # No ports are published for app: port 7096 stays on the internal Docker network.
+    expose:
+      - "7096"
     networks:
       - default
 

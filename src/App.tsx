@@ -358,9 +358,11 @@ export function App({ managedAi, storage: given, initialPrompt, supplierParts, w
         <Notice>
           {storage.location === "account"
             ? "This project doesn't exist, or it isn't shared with you."
-            : storage.location === "folder"
-              ? "This project isn't in your projects folder."
-              : "This project isn't saved in this browser."}
+            : storage.location === "server"
+              ? "This project isn't on this server, or it was deleted."
+              : storage.location === "folder"
+                ? "This project isn't in your projects folder."
+                : "This project isn't saved in this browser."}
         </Notice>
       )
     }

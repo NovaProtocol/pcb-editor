@@ -12,6 +12,9 @@
 
 <p align="center"><sub>この README は英語版を翻訳したものです。内容に相違がある場合は英語版が優先されます。</sub></p>
 
+> [!NOTE]
+> **このフォークについて:** このリポジトリは Cherry Blossom のセルフホスト Web フォークです。セルフホストサーバー、一時エージェントリンク、REST API、MCP、セキュリティ設定は英語版の [Self-hosting (web)](README.md#self-hosting-web) と [Temporary agent link](README.md#temporary-agent-link) にのみ記載しています。このフォークにはホスト版 Sakura、マネージド AI ログイン、アカウント、クラウドプロジェクトや共有、サプライヤー LCSC 検索は含まれません。以下のデスクトップ版・ブラウザ版の説明は上流プロジェクトのもので、参考情報です。
+
 <p align="center">
   <b>手元のコンピューターで動く、AI のために作られたオープンソースのプリント基板設計ツール。</b><br>
   macOS、Windows、Linux 向けの回路図・基板エディタで、オフラインで動作し、プロジェクトはファイルとして保存されます。<br>

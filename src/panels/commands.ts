@@ -31,7 +31,7 @@ import { clampLayer, copperLayers, layerLabel, layerType } from "../model/stack"
 import type { Project } from "../model/types"
 import { isWholeBoardPour } from "../model/zones"
 import { withBoard } from "../store/boardLease"
-import { agentBridgeCapability } from "../store/agentBridge"
+import { AGENT_UI, agentBridgeCapability } from "../store/agentBridge"
 import { useDock } from "../store/dock"
 import { projectApi, projectStorage } from "../store/projectStore"
 import type { OtherLayers, PourLook } from "../store/settings"
@@ -390,7 +390,7 @@ export function buildCommands(ctx: CommandContext): Command[] {
     (() => {
       const bridge = agentBridgeCapability()
       return bridge
-        ? { id: "sakura", label: "Enable agents", group: "Panels", shortcut: "⌃L", keywords: ["agents", "link", "temporary", "share", "panel"], when: () => !uiApi().copilotOpen, run: () => bridge.open() }
+        ? { id: "sakura", label: AGENT_UI.enable, group: "Panels", shortcut: "⌃L", keywords: ["agents", "link", "temporary", "share", "panel"], when: () => !uiApi().copilotOpen, run: () => bridge.open() }
         : { id: "sakura", label: "Open Sakura", group: "Panels", shortcut: "⌃L", keywords: ["ai", "copilot", "assistant", "chat"], when: () => !uiApi().copilotOpen, run: () => uiApi().setCopilotOpen(true) }
     })(),
   )

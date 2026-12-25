@@ -4,6 +4,7 @@ import { useProjectStore } from "../src/store/projectStore"
 import { useUi } from "../src/store/uiStore"
 import { Button, IconButton } from "../src/ui/controls"
 import {
+  AGENT_UI,
   agentPrompt,
   agentBridgeProjectChanged,
   bridgeStatusLabel,
@@ -57,7 +58,9 @@ function fallbackCopy(text: string): boolean {
 }
 
 function statusDot(state: AgentBridgeState): string {
-  if (state.phase === "ended" || state.phase === "error" || state.phase === "idle") return "bg-ink-3"
+  if (state.phase === "error") return "bg-danger"
+  if (state.phase === "ended") return "bg-ink-2"
+  if (state.phase === "idle") return "bg-ink-3"
   if (state.activity.pendingRequests > 0) return "animate-pulse bg-brand"
   if (state.activity.agentCalls > 0) return "bg-ok"
   return "bg-ink-3"
@@ -75,6 +78,10 @@ function endedMessage(state: AgentBridgeState): string {
       return "The page was left, so the temporary link ended."
     case "revoked":
       return "The temporary link was revoked."
+    case "replaced":
+      return "Sharing was replaced by a newer link."
+    case "restarted":
+      return "The server restarted, so the temporary link ended."
     default:
       return "The temporary link ended."
   }
@@ -120,6 +127,7 @@ export function AgentsPanel() {
   const status = bridgeStatusLabel(state)
   const copied = feedback?.kind === "copied" ? feedback.what : null
   const readOnly = viewer || session?.readOnly === true
+  const prompt = session ? agentPrompt(project.name, session.link) : ""
   const lastActivity = Math.max(state.activity.lastAgentCallAt ?? 0, state.activity.lastToolAt ?? 0)
 
   const copy = async (what: "link" | "prompt", text: string) => {
@@ -138,9 +146,9 @@ export function AgentsPanel() {
   return (
     <div className="flex min-h-0 min-w-0 flex-1 flex-col bg-surface">
       <PanelHeader />
-      <div className="scroll-thin min-h-0 flex-1 overflow-y-auto px-3.5 py-3 text-[12.5px] leading-[1.55] text-ink-2">
+      <div className="scroll-thin min-h-0 flex-1 overflow-x-hidden overflow-y-auto px-3.5 py-3 text-[12.5px] leading-[1.55] text-ink-2">
         <div className="flex items-center gap-2">
-          <span aria-hidden className={`size-2 shrink-0 rounded-full ${statusDot(state)}`} />
+          <span aria-hidden data-testid="agent-status-dot" className={`size-2 shrink-0 rounded-full ${statusDot(state)}`} />
           <span role="status" className="min-w-0 flex-1 truncate text-[12.5px] font-medium text-ink">
             {status}
           </span>
@@ -148,8 +156,8 @@ export function AgentsPanel() {
 
         {state.phase === "idle" && (
           <div className="mt-3">
-            <p className="break-words">
-              Give an agent temporary access to <span className="font-medium text-ink">{project.name}</span>. The link works only
+            <p className="break-words [overflow-wrap:anywhere]">
+              Give an agent temporary access to <span className="break-words font-medium text-ink [overflow-wrap:anywhere]">{project.name}</span>. The link works only
               on this project, and only while this panel stays open.
             </p>
             {viewer && (
@@ -159,7 +167,7 @@ export function AgentsPanel() {
               </p>
             )}
             <Button variant="primary" className="mt-3 w-full justify-center" onClick={enableAgents}>
-              Enable agents
+              {AGENT_UI.enable}
             </Button>
             <p className="mt-2.5 text-[11.5px] leading-snug text-ink-3">
               Kept in memory only. Closing this panel, switching project or leaving the page ends the link.
@@ -176,8 +184,8 @@ export function AgentsPanel() {
 
         {active && session && (
           <>
-            <p className="mt-2 break-words text-[12px] text-ink-3">
-              Only <span className="font-medium text-ink-2">{project.name}</span> is shared.
+            <p className="mt-2 break-words [overflow-wrap:anywhere] text-[12px] text-ink-3">
+              Only <span className="break-words font-medium text-ink-2 [overflow-wrap:anywhere]">{project.name}</span> is shared.
             </p>
             {readOnly && (
               <p className="mt-2 break-words rounded-[8px] border border-line bg-chrome px-2.5 py-2 text-[11.5px] leading-snug text-ink-2">
@@ -187,7 +195,7 @@ export function AgentsPanel() {
             )}
             <div className="mt-3">
               <label htmlFor="agent-bridge-link" className="block text-[11.5px] text-ink-3">
-                Temporary link
+                {AGENT_UI.linkLabel}
               </label>
               <div className="mt-1 flex items-center gap-1.5">
                 <input
@@ -198,23 +206,23 @@ export function AgentsPanel() {
                   spellCheck={false}
                   value={session.link}
                   onFocus={(e) => e.currentTarget.select()}
-                  aria-label="Temporary agent link"
+                  aria-label={AGENT_UI.linkAria}
                   aria-describedby="agent-copy-status"
                   className="field mono h-8 min-w-0 flex-1 px-2 text-[11px] text-ink"
                 />
                 <Button variant="plain" className="shrink-0 px-2.5" onClick={() => void copy("link", session.link)}>
                   {copied === "link" ? <Check size={13} /> : <Copy size={13} />}
-                  {copied === "link" ? "Copied" : "Copy link"}
+                  {copied === "link" ? AGENT_UI.copied : AGENT_UI.copyLink}
                 </Button>
               </div>
-              <Button
-                variant="plain"
-                className="mt-1.5 w-full justify-center"
-                onClick={() => void copy("prompt", agentPrompt(project.name, session.link))}
-              >
+              <Button variant="plain" className="mt-1.5 w-full justify-center" onClick={() => void copy("prompt", prompt)}>
                 {copied === "prompt" ? <Check size={13} /> : <Copy size={13} />}
-                {copied === "prompt" ? "Copied" : "Copy prompt"}
+                {copied === "prompt" ? AGENT_UI.copied : AGENT_UI.copyPrompt}
               </Button>
+              <details className="mt-1.5 rounded-[8px] border border-line bg-chrome/60 px-2.5 py-2 text-[11.5px] leading-snug text-ink-2">
+                <summary className="cursor-pointer select-none font-medium text-ink-2">{AGENT_UI.promptPreview}</summary>
+                <pre className="mt-1.5 whitespace-pre-wrap break-words [overflow-wrap:anywhere] font-sans text-[11.5px] leading-snug text-ink-2">{prompt}</pre>
+              </details>
               <p
                 id="agent-copy-status"
                 role="status"
@@ -243,7 +251,7 @@ export function AgentsPanel() {
                 className="mt-2 inline-flex h-7 items-center gap-1.5 rounded-[var(--radius-ctl)] border border-line px-2.5 text-[12px] font-medium text-ink-2 transition-colors hover:bg-chrome hover:text-ink"
               >
                 <Unplug size={13} />
-                Stop sharing
+                {AGENT_UI.stop}
               </button>
             </div>
             <p className="mt-2.5 text-[11px] leading-snug text-ink-3">
@@ -256,9 +264,9 @@ export function AgentsPanel() {
           <div className="mt-3">
             <p className="text-ink-2">{endedMessage(state)}</p>
             <Button variant="plain" className="mt-2.5 w-full justify-center" onClick={enableAgents}>
-              Enable agents
+              {AGENT_UI.enable}
             </Button>
-            <p className="mt-2.5 break-words text-[11.5px] leading-snug text-ink-3">
+            <p className="mt-2.5 break-words [overflow-wrap:anywhere] text-[11.5px] leading-snug text-ink-3">
               A new link will work only on {project.name}.{viewer ? " It will be view only." : ""}
             </p>
           </div>
@@ -266,11 +274,14 @@ export function AgentsPanel() {
 
         {state.phase === "error" && (
           <div className="mt-3">
-            <p role="alert" className="text-danger">
+            <p role="alert" className="break-words [overflow-wrap:anywhere] text-danger">
               {state.error ?? "The temporary link couldn't be created."}
             </p>
+            {state.errorDetail && (
+              <p className="mt-1 break-words [overflow-wrap:anywhere] text-[11px] leading-snug text-ink-3">{state.errorDetail}</p>
+            )}
             <Button variant="plain" className="mt-2.5 w-full justify-center" onClick={enableAgents}>
-              Enable agents
+              {AGENT_UI.enable}
             </Button>
           </div>
         )}
@@ -282,8 +293,8 @@ export function AgentsPanel() {
 function PanelHeader() {
   return (
     <header className="flex h-11 shrink-0 items-center gap-2 border-b border-line pl-3.5 pr-1.5">
-      <h2 className="min-w-0 flex-1 truncate text-[13px] font-[650] text-ink">Agents</h2>
-      <IconButton label="Close Agents" shortcut="⌃L" onClick={() => useUi.getState().setCopilotOpen(false)}>
+      <h2 className="min-w-0 flex-1 truncate text-[13px] font-[650] text-ink">{AGENT_UI.panel}</h2>
+      <IconButton label={AGENT_UI.close} shortcut="⌃L" onClick={() => useUi.getState().setCopilotOpen(false)}>
         <X size={14} />
       </IconButton>
     </header>
@@ -295,12 +306,12 @@ export function AgentsPill() {
   return (
     <button
       onClick={() => openAgents()}
-      aria-label="Enable agents"
+      aria-label={AGENT_UI.enable}
       data-tip="agents"
       className="group pointer-events-auto flex h-11 items-center gap-2.5 rounded-full border border-line bg-surface pl-3.5 pr-4 shadow-float transition hover:-translate-y-px hover:border-ink-3"
     >
       <Link2 size={16} className="text-ink-2" />
-      <span className="text-[13px] text-ink-2 group-hover:text-ink">Enable agents</span>
+      <span className="text-[13px] text-ink-2 group-hover:text-ink">{AGENT_UI.enable}</span>
     </button>
   )
 }

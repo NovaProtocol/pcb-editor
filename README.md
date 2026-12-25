@@ -4,62 +4,61 @@
   </a>
 </p>
 
-<h1 align="center">Cherry Blossom for desktop</h1>
+<h1 align="center">Cherry Blossom: self-hosted web fork</h1>
 
 <p align="center">
   <b>English</b> · <a href="README.zh-CN.md">简体中文</a> · <a href="README.ja.md">日本語</a> · <a href="README.ko.md">한국어</a>
 </p>
 
 <p align="center">
-  <b>Open-source PCB design on your own computer, built for AI.</b><br>
-  A schematic and PCB editor for macOS, Windows and Linux that works offline and keeps your projects as files.<br>
-  Run Claude Code, Codex, Gemini CLI, OpenCode, Qwen Code or Goose right in the app, and it picks parts,<br>
-  draws the schematic, lays out and routes the board, and checks its own work, live.<br>
+  <b>Open-source PCB design on your own server.</b><br>
+  A browser schematic and PCB editor served by Node 24, with projects stored on the server,<br>
+  a temporary agent link for the agent you run yourself, and an optional legacy MCP endpoint (off by default).<br>
   Import KiCad, Altium and EAGLE; export Gerbers, KiCad, Altium and STEP.
 </p>
 
-<p align="center">
-  <img alt="Your own AI agent, in the app" src="https://img.shields.io/badge/AI-your%20own%20agent-8b5cf6?style=flat-square">
-  <img alt="License: AGPL-3.0" src="https://img.shields.io/badge/license-AGPL--3.0-e0335e?style=flat-square">
-  <img alt="TypeScript, strict" src="https://img.shields.io/badge/TypeScript-strict-3178c6?style=flat-square&logo=typescript&logoColor=white">
-  <img alt="Electron" src="https://img.shields.io/badge/Electron-45-47848f?style=flat-square&logo=electron&logoColor=white">
-  <img alt="5,000+ tests" src="https://img.shields.io/badge/tests-5%2C000%2B-2f8a57?style=flat-square">
-  <img alt="Status: beta" src="https://img.shields.io/badge/status-beta-d69e2e?style=flat-square">
-</p>
+> [!NOTE]
+> **This repository is a self-hosted web fork of Cherry Blossom.**
+> Start with [Self-hosting (web)](#self-hosting-web), then give your own agent temporary access to the open project with the [Temporary agent link](#temporary-agent-link).
+> **Not in this self-hosted fork:** hosted Sakura, managed AI sign-in, accounts, cloud projects or sharing, supplier LCSC lookups, or an always-on server-side tool runner. The desktop Electron app in `desktop/` and the hosted app at trycherryblossom.com are upstream Cherry Blossom; their sections below are kept for reference and are not part of this self-hosted stack.
 
-<h3 align="center">
-  Download:
+<p align="center">
+  <sub>Upstream desktop downloads:
   <a href="https://github.com/cherryblossomhq/pcb-editor/releases/latest/download/Cherry-Blossom-mac-arm64.dmg">macOS (Apple silicon)</a> ·
   <a href="https://github.com/cherryblossomhq/pcb-editor/releases/latest/download/Cherry-Blossom-mac-x64.dmg">macOS (Intel)</a> ·
   <a href="https://github.com/cherryblossomhq/pcb-editor/releases/latest/download/Cherry-Blossom-win-x64.exe">Windows</a> ·
   <a href="https://github.com/cherryblossomhq/pcb-editor/releases/latest/download/Cherry-Blossom-linux-x86_64.AppImage">Linux</a>
-</h3>
+  </sub>
+</p>
 
 <p align="center">
-  Rather not install anything? Open <a href="https://www.trycherryblossom.com"><b>Cherry Blossom in your browser</b></a>, with <b>Sakura</b>, our built-in agent.
+  Rather not install anything? Upstream also runs <a href="https://www.trycherryblossom.com/app"><b>Cherry Blossom in your browser</b></a> with its hosted <b>Sakura</b> agent; this self-hosted fork uses the temporary agent link instead.
 </p>
 
 <br>
 
 <p align="center">
-  <img src="documentation/images/desktop-claude-code.png" alt="Cherry Blossom for desktop on macOS with Claude Code at work in the AI panel: asked to fix a decoupling warning on the ESP32 robot controller, it has placed C4 beside the motor driver, been refused a move that would short two nets, routed 2 connections and run the checks, which pass" width="100%">
+  <img src="documentation/images/desktop-claude-code.png" alt="Upstream Cherry Blossom for desktop on macOS with Claude Code at work in the AI panel: asked to fix a decoupling warning on the ESP32 robot controller, it has placed C4 beside the motor driver, been refused a move that would short two nets, routed 2 connections and run the checks, which pass" width="100%">
   <br>
-  <sub>Claude Code in the AI panel, fixing the ESP32 robot controller's decoupling: it moves C4, is refused a move that would short two nets, reroutes and runs the checks.</sub>
+  <sub>Upstream desktop app screenshot: Claude Code in the AI panel, fixing the ESP32 robot controller's decoupling. The self-hosted fork serves the same editor in a browser and uses the temporary agent link below.</sub>
 </p>
 
 > [!NOTE]
-> **One editor, two places to run it.** This repository is Cherry Blossom for
-> desktop: the whole editor, offline, with projects as files on your computer
-> and the AI agent you already use built in. **Sakura**, the AI agent inside
-> the editor, runs in both once you sign in with your Cherry Blossom account.
-> The same editor runs [trycherryblossom.com](https://www.trycherryblossom.com)
-> in the browser, where it adds projects in the cloud that you share and edit
-> together and version history. A project file opens in both.
-> [Compare them](#desktop-or-browser).
+> **One editor, upstream desktop and hosted browser.** Upstream Cherry Blossom runs as a desktop Electron app with projects as files on your computer, and at trycherryblossom.com where Sakura runs once you sign in with a Cherry Blossom account. This self-hosted fork keeps the editor in `src/` but replaces hosted Sakura, accounts and cloud projects with the Node server in `server/` and the projects it stores under `DATA_DIR`; its agent access is the [temporary agent link](#temporary-agent-link).
 
 ## Self-hosting (web)
 
-This fork adds a small self-hosted web host to the editor: a browser SPA served by a Node 24 server that owns projects, user model files and KiCad's 3D library models on disk, with the REST API the editor uses, a temporary agent link for bringing your own agent to the open project, and an optional legacy MCP endpoint (disabled by default). It is intentionally minimal: no Electron, no built-in agent or managed sign-in, no external part lookups, no cloud projects, accounts or sharing. Projects are plain Cherry Blossom project files stored under `DATA_DIR`, and projects, model files and fetched KiCad models survive a server restart. The server fetches KiCad 3D models from GitLab on first use and keeps them for offline drawing.
+This fork adds a small self-hosted web host to the editor: a browser SPA served by a Node 24 server that owns projects, user model files and KiCad's 3D library models on disk, with the REST API the editor uses, a temporary agent link for bringing your own agent to the open project, and an optional legacy MCP endpoint (disabled by default). It is intentionally minimal: no Electron, no built-in agent or managed sign-in, no hosted Sakura or managed AI, no external part lookups or supplier LCSC data, no cloud projects, accounts or sharing. The temporary agent link works with an agent you run yourself (curl, CLI or browser-based). Projects are plain Cherry Blossom project files stored under `DATA_DIR`, and projects, model files and fetched KiCad models survive a server restart. The server fetches KiCad 3D models from GitLab on first use and keeps them for offline drawing.
+
+### Request security and allowed hosts/origins
+
+The server validates every request before routing it:
+
+- **Host allowlist (DNS-rebinding protection).** `Host` must name this machine: `localhost`, a loopback or private IPv4/IPv6 address (including `127.0.0.1`, `10/8`, `172.16/12`, `192.168/16`, `100.64/10`, `::1`, ULA and link-local IPv6), or a `.local` name. Public or unknown host names are rejected with 403 unless listed in `ALLOWED_HOSTS` (comma-separated hostnames). Caddy preserves the browser's `Host` header by default, so `http://main-server.local:7095`, `192.168.x.x:7095` and `100.x.x.x:7095` work; set `ALLOWED_HOSTS` when serving through a public domain or an unusual reverse-proxy hostname.
+- **Same-origin writes on `/api/*` and `/mcp`.** State-changing requests (`POST`, `PUT`, `PATCH`, `DELETE`) are refused when `Origin` does not match the request `Host` (or an entry in `ALLOWED_ORIGINS`) or when `Sec-Fetch-Site: cross-site`. Same-origin browser requests and no-`Origin` curl/CLI requests are accepted. `ALLOWED_ORIGINS` is a comma-separated list such as `https://editor.lan`.
+- **JSON Content-Type.** Routes that parse a JSON body require `Content-Type: application/json` (or a `+json` media type): `/api/projects` writes, `/api/agent/sessions` and results, and `/agent/<token>` `POST`/`PUT` calls. Bodyless agent calls (heartbeat, revoke) and the binary model upload `PUT /api/models/:id` are excluded.
+- **No CORS on admin API.** `/api/*` intentionally has no CORS headers. The capability-token agent endpoints under `/agent/<token>/*` do support browser agents: `OPTIONS` preflight returns 204 without token validation, and responses carry `Access-Control-Allow-Origin: *`, `Access-Control-Allow-Methods: GET, POST, PUT, OPTIONS`, and `Access-Control-Allow-Headers: content-type, accept, authorization` with no credentials. The token itself is the bearer capability.
+- **Containers.** Only Caddy publishes a host port (`7095`). Port `7096` is internal to the Docker network and is not published; do not expose it directly.
 
 ### Docker
 
@@ -76,6 +75,8 @@ Open `http://127.0.0.1:7095/`. The stack has two services: `app` (`pcb_editor_ap
 | `MCP_ENABLED` | `false` | Set to `true` or `1` to enable the legacy `/mcp` endpoint (off by default); the web editor's temporary agent link is unaffected |
 | `AGENT_SESSION_TTL_MS` | `40000` | Lifetime of a temporary agent link after the last editor check-in (ms, 250-300000) |
 | `AGENT_TOOL_TIMEOUT_MS` | `60000` | How long an agent tool call waits for the open editor to answer (ms, 50-300000) |
+| `ALLOWED_HOSTS` | empty | Comma-separated extra Host names allowed (public or reverse-proxy hostnames) |
+| `ALLOWED_ORIGINS` | empty | Comma-separated extra browser Origins trusted for state-changing `/api/*` and `/mcp` requests |
 
 `.env.example` documents the compose-time variables; compose reads them from the shell, not a `.env` file.
 
@@ -90,6 +91,8 @@ Open `http://127.0.0.1:7095/`. The stack has two services: `app` (`pcb_editor_ap
 | `MCP_ENABLED` | `false` | Enable the legacy `/mcp` endpoint only when set to `true` or `1`; otherwise it returns 404 and startup logs that it is off. Temporary agent links are unaffected |
 | `AGENT_SESSION_TTL_MS` | `40000` | How long a temporary agent link lives after the last editor check-in (heartbeat/poll); clamped to 250-300000 ms |
 | `AGENT_TOOL_TIMEOUT_MS` | `60000` | How long an agent's tool call waits for the open editor to answer; clamped to 50-300000 ms |
+| `ALLOWED_HOSTS` | empty | Comma-separated extra Host names allowed beyond localhost, loopback/private IPs and `.local` |
+| `ALLOWED_ORIGINS` | empty | Comma-separated extra Origins allowed for state-changing `/api/*` and `/mcp` requests |
 | `KICAD_MODELS_SYNC_INTERVAL_MS` | `86400000` | How often cached KiCad releases are checked against KiCad's GitLab tags (daily by default; useful for tests) |
 
 Building and running without Docker:
@@ -102,7 +105,7 @@ DATA_DIR=/tmp/cherry-data PORT=7096 node server/dist/server.mjs
 npm run test:server
 ```
 
-`npm run test:server` starts the bundled server on a temporary data directory and port, checks the REST and MCP endpoints, the temporary agent bridge (session lifecycle, read-only scope, relayed tool results including images, expiry and timeout), the MCP default-off and explicit enable/disable switch, and persistence across a restart, and exits when done.
+`npm run test:server` starts the bundled server on a temporary data directory and port, checks the REST and MCP endpoints, the request guard (Host allowlist, cross-origin/cross-site rejection, JSON Content-Type and configurable `ALLOWED_HOSTS`/`ALLOWED_ORIGINS`), the temporary agent bridge (independent sessions, CORS/OPTIONS preflight, end reasons, read-only scope, relayed tool results including images, expiry and timeout), the MCP default-off and explicit enable/disable switch, and persistence across a restart, and exits when done.
 
 ### KiCad 3D model cache and daily sync
 
@@ -116,9 +119,9 @@ The web host ships built-in 3D models for parts KiCad's 3D library has no model 
 
 A manifest entry may add an optional `mount` (`pins_over`, `female_socket` or `ic_socket`) to register a mounted variant for the same part and footprint; its model file is drawn in the mounted pose as authored, and a project's own model or the unmounted entry still resolves as before. The part editor and Inspector also offer the mounting modes directly: pins under (the default), pins over (flipped and seated on the board top), on a 2.54 mm female socket, and on a DIP IC socket (DIP footprints only). Socket strips and IC socket rails are procedural 3D-view geometry, while the mount's placement applies to the 3D view, PNG renders, STEP and KiCad/Altium exports alike. The built-in models include mounted variants for the six module boards, authored on pin headers and on a female socket.
 
-### Connector and socket library
+### Parts library and connectors
 
-The parts library includes female dual-row 2.54 mm headers, DIP IC sockets in narrow 7.62 mm and wide 15.24 mm rows, and JST PH, XH, SH, GH and EH wire-to-board connectors in vertical and right-angle versions. Each part has its matching footprint and 3D model from KiCad's library where one exists; search covers the series names, pin counts and terms such as `female header`, `ic socket` and `holder`.
+The built-in library has 260 parts, 236 of them connectors: single-row and dual-row male pin headers, female headers/sockets, ISP and GPIO headers, DIP IC sockets in narrow 7.62 mm and wide 15.24 mm rows, JST PH, XH, SH, GH and EH wire-to-board connectors in vertical and right-angle versions, Qwiic / STEMMA QT, USB-C and Micro-USB B receptacles, a DC barrel jack, a microSD socket, screw terminals, and Phoenix MKDS, PT, MC and MSTBA terminal blocks. Models and footprints exist where the packaged built-ins or KiCad's library supply them; import KiCad parts or use the Generic IC builder below for anything else. Search covers series names, pin counts, values/packages and terms such as `female header`, `ic socket` and `holder`.
 
 ### Generic IC builder
 
@@ -205,7 +208,8 @@ The legacy `/mcp` endpoint is off by default: `/mcp` returns 404 and the server 
 
 The web editor can hand an agent a temporary link to the project that is open in the browser. Open a project, click **Enable agents** (or the Agents panel entry), copy the link or prompt, and give it to the agent. There is no account, API key, MCP client setup or server-side credential for this path; the link itself is the short-lived capability.
 
-- **Live only while the editor is open.** Opening the panel creates an in-memory session on the server and shows the link. The browser checks in with a heartbeat and polls for tool calls while the Agents panel is open on that project. Closing the panel, clicking **Stop sharing**, switching to another project, leaving the page, or a missed heartbeat revokes or expires the link; pending tool calls fail. Sessions are kept in server memory only and are gone after a restart.
+- **Live only while the editor is open.** Opening the panel creates an in-memory session on the server and shows the link. The browser checks in with a heartbeat and polls for tool calls while the Agents panel is open on that project. Closing the panel, clicking **Stop sharing**, switching to another project, leaving the page, or a missed heartbeat revokes or expires the link; pending tool calls fail. Each open tab/project has its own independent live session (up to 64; the oldest is replaced beyond that), so starting another link does not end an existing one. Sessions are kept in server memory only and are gone after a restart. The panel reports the real end reason (expired, revoked, replaced, or server restarted) rather than calling every end expired.
+- **Works with browser-based agents too.** `/agent/<token>/*` sends CORS headers and answers `OPTIONS` preflight with 204 (no token validation, no credentials; the link token is the bearer capability), so a browser-based or extension agent can call it with `fetch`. Admin `/api/*` routes have no CORS headers.
 - **Bound to one project.** The link reaches only the project that was open when sharing started; there are no list, create, delete, export or admin tools on it, and another project id is refused. It can read the project, its changes and the design and topic guides (`read_guide`), search parts and run the project tools; it cannot change which project it is bound to.
 - **Limited to your access.** When the open project is view-only for you, the session is created read-only: `GET /tools` lists only `read_guide`, `get_design`, `get_wiring`, `search_parts`, `run_checks`, `simulate` and `look`, and edit, rename and project replacement calls return 403.
 - **Runs the editor's own project tools in the browser.** While the session is live, the browser executes the agent's tool calls with the same tools the editor uses, so `look` draws real schematic, PCB and 3D pictures and edits land in the project. Results (text plus any base64 images) go back to the waiting HTTP request. Unknown, admin and out-of-scope tools are refused; a tool call that isn't answered in time returns 504.
@@ -215,7 +219,7 @@ Session API used by the page (same origin, no auth beyond possession of the sess
 
 | Method and path | Purpose |
 |---|---|
-| `POST /api/agent/sessions` | Start a session for `{"projectId": "<id>", "readOnly"?: boolean}`; returns `{"id","token","path","project","readOnly","expiresAt","ttlMs"}` and replaces any earlier live session |
+| `POST /api/agent/sessions` | Start an independent live session for `{"projectId": "<id>", "readOnly"?: boolean}`; returns `{"id","token","path","project","readOnly","expiresAt","ttlMs"}`. Open tabs keep independent sessions (one per tab/project; capped at 64, oldest replaced) |
 | `POST /api/agent/sessions/:id/heartbeat` | Refresh expiry and read status/activity |
 | `GET /api/agent/sessions/:id/requests?after=N` | Refresh expiry and list pending tool calls after sequence `N` |
 | `POST /api/agent/sessions/:id/results/:requestId` | Answer a pending tool call with `{"result", "isError"?, "images"?}` |
@@ -277,7 +281,7 @@ curl -s -X PUT http://127.0.0.1:7095/agent/<token>/project \
   -H 'content-type: application/json' --data-binary @replace-body.json
 ```
 
-`POST /api/agent/sessions` is same-origin page API, not an agent endpoint; an agent only needs the `/agent/<token>` link. The older `/mcp` endpoint is separate and off by default; set `MCP_ENABLED=true` to enable it without affecting temporary agent links.
+`POST /api/agent/sessions` is same-origin page API, not an agent endpoint; an agent only needs the `/agent/<token>` link. The `/agent/<token>/*` endpoints support cross-origin browser agents through CORS and `OPTIONS` preflight; `/api/*` stays same-origin with no CORS. The older `/mcp` endpoint is separate and off by default; set `MCP_ENABLED=true` to enable it without affecting temporary agent links.
 
 ### What is intentionally omitted
 
@@ -337,7 +341,8 @@ download. File > Change Projects Folder… moves it anywhere, File > Open
 Project File… opens one from elsewhere, and the app follows changes other
 programs make to the folder, so it can live in Dropbox or iCloud Drive, or in git.
 
-> **Self-hosted web host in this fork:** the self-hosted stack described in [Self-hosting (web)](#self-hosting-web) does not wire hosted Sakura, managed AI, accounts, credits or supplier services. The sections below document the upstream desktop and hosted app; on the self-hosted web stack use the temporary agent link instead.
+> [!NOTE]
+> **Not in this self-hosted fork.** The sections below describe upstream desktop and hosted Cherry Blossom: desktop Electron packaging, the in-app coding-agent panel, hosted Sakura, managed AI sign-in, accounts/credits, cloud sharing and supplier LCSC data are not wired in the self-hosted stack from [Self-hosting (web)](#self-hosting-web). On the self-hosted web host, use the [Temporary agent link](#temporary-agent-link) with an agent you run yourself.
 
 ## Design with your own AI
 
@@ -446,7 +451,8 @@ the part is marked unverified; before a big rework, it copies the project.
   your own. Your agent's edits land live, like a collaborator's, and
   nothing it makes is a black box you have to accept or throw away.
 
-> **Self-hosted web host in this fork:** the browser app below is the hosted service. The self-hosted stack in [Self-hosting (web)](#self-hosting-web) does not include hosted Sakura or managed AI; its temporary agent link works with an agent you run yourself.
+> [!NOTE]
+> **Not in this self-hosted fork.** The browser app described below is the hosted upstream service. The self-hosted stack in [Self-hosting (web)](#self-hosting-web) has no hosted Sakura, managed AI, accounts, cloud sharing, version history or supplier LCSC lookups; its temporary agent link works with an agent you run yourself.
 
 ## Cherry Blossom in your browser, with Sakura
 
@@ -482,7 +488,10 @@ on its own:
 
 ### Desktop or browser?
 
-| | Desktop app (this repository) | In your browser |
+> [!NOTE]
+> **Not in this self-hosted fork.** The comparison below is upstream desktop vs hosted browser. This fork self-hosts the editor in a browser without hosted Sakura, accounts, cloud sharing, version history or supplier data; projects live on the server under `DATA_DIR` and agents use the temporary link.
+
+| | Upstream desktop app | Upstream hosted browser |
 |---|---|---|
 | **Install** | macOS, Windows, Linux | Nothing: any current browser |
 | **Price** | Free and open source; Sakura from Pro | The editor free; Sakura from Pro |
@@ -499,6 +508,9 @@ A project moves between them as a file: download it from one and import it in
 the other.
 
 ## Features
+
+> [!NOTE]
+> **Not in this self-hosted fork.** The editor features below are shared, but the desktop Electron packaging, hosted services and upstream agent panel are not part of the self-hosted stack; see [Self-hosting (web)](#self-hosting-web).
 
 Every screenshot here is the editor in this repository, on its shipped examples.
 
@@ -579,7 +591,7 @@ Every screenshot here is the editor in this repository, on its shipped examples.
   <tr>
     <td width="33%" valign="top">
       <h4>🧰 Parts</h4>
-      Basic parts built in: resistors, capacitors (ceramic, electrolytic, tantalum), inductors, potentiometers, crystals, diodes, LEDs, BJTs and MOSFETs, power and ground ports, a battery and coin-cell holder, switches, a relay and a buzzer. The connector and socket library covers female dual-row headers, DIP IC sockets in narrow and wide rows, and JST PH/XH/SH/GH/EH vertical and right-angle headers.
+      Basic parts built in: resistors, capacitors (ceramic, electrolytic, tantalum), inductors, potentiometers, crystals, diodes, LEDs, BJTs and MOSFETs, power and ground ports, a battery and coin-cell holder, switches, a relay and a buzzer. The built-in library has 260 parts, 236 of them connectors: single-row and dual-row male pin headers, female headers/sockets, ISP and GPIO headers, DIP IC sockets in narrow and wide rows, JST PH/XH/SH/GH/EH vertical and right-angle headers, Qwiic / STEMMA QT, USB-C and Micro-USB B, a DC barrel jack, a microSD socket, screw terminals and Phoenix MKDS/PT/MC/MSTBA blocks.
       <br><br>
       Everything else is a part of the project: imported from a KiCad symbol, footprint and 3D model, built with the Generic IC builder for any chip package with optional pin names, or drawn in the part editor. Search understands values and packages: <code>10k 0603</code> places a 10k 0603 resistor.
     </td>

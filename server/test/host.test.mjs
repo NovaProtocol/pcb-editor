@@ -1,6 +1,7 @@
 import assert from "node:assert/strict"
 import { spawn } from "node:child_process"
 import { createHash } from "node:crypto"
+import http from "node:http"
 import { mkdir, mkdtemp, rm, stat, writeFile } from "node:fs/promises"
 import net from "node:net"
 import os from "node:os"
@@ -90,6 +91,38 @@ async function jsonRequest(url, init) {
   return { status: response.status, body, headers: response.headers }
 }
 
+function rawRequest(url, { method = "GET", headers = {}, body } = {}) {
+  return new Promise((resolve, reject) => {
+    const target = new URL(url)
+    const req = http.request(
+      {
+        hostname: target.hostname,
+        port: target.port,
+        path: `${target.pathname}${target.search}`,
+        method,
+        headers,
+      },
+      (res) => {
+        const chunks = []
+        res.on("data", (chunk) => chunks.push(chunk))
+        res.on("end", () => {
+          const text = Buffer.concat(chunks).toString("utf8")
+          let parsed = null
+          try {
+            parsed = text ? JSON.parse(text) : null
+          } catch {
+            parsed = text
+          }
+          resolve({ status: res.statusCode, body: parsed, headers: res.headers })
+        })
+      },
+    )
+    req.on("error", reject)
+    if (body !== undefined) req.write(body)
+    req.end()
+  })
+}
+
 async function mcp(base, method, params, id = 1) {
   const response = await fetch(`${base}/mcp`, {
     method: "POST",
@@ -172,6 +205,77 @@ async function main() {
 
     assert.deepEqual((await jsonRequest(`${base}/api/projects`)).body, [])
     check("empty project list")
+
+    // ---------- request guard: Host, Origin, Sec-Fetch-Site and JSON Content-Type ----------
+    const securityRecord = {
+      name: "Security probe",
+      description: "",
+      componentCount: 0,
+      formatVersion: 9,
+      content: JSON.stringify({ format: "cherryblossom.project", version: 9, project: { name: "Security probe" } }),
+    }
+    const securityBody = JSON.stringify({ record: securityRecord })
+    const hostPort = new URL(base).port
+    const crossOrigin = await rawRequest(`${base}/api/projects`, {
+      method: "POST",
+      headers: { host: `127.0.0.1:${hostPort}`, origin: "http://evil.example", "content-type": "application/json" },
+      body: securityBody,
+    })
+    assert.equal(crossOrigin.status, 403)
+    assert.equal(crossOrigin.headers["access-control-allow-origin"], undefined)
+    assert.equal(typeof crossOrigin.body.error, "string")
+    const crossSite = await rawRequest(`${base}/api/agent/sessions`, {
+      method: "POST",
+      headers: { host: `127.0.0.1:${hostPort}`, "sec-fetch-site": "cross-site", "content-type": "application/json" },
+      body: JSON.stringify({ projectId: "p-none" }),
+    })
+    assert.equal(crossSite.status, 403)
+    const plainPost = await rawRequest(`${base}/api/projects`, {
+      method: "POST",
+      headers: { host: `127.0.0.1:${hostPort}`, "content-type": "text/plain" },
+      body: securityBody,
+    })
+    assert.equal(plainPost.status, 415)
+    assert.equal(plainPost.headers["access-control-allow-origin"], undefined)
+    const badHost = await rawRequest(`${base}/api/projects`, { headers: { host: "evil.example" } })
+    assert.equal(badHost.status, 403)
+    const badPublicIp = await rawRequest(`${base}/api/health`, { headers: { host: "8.8.8.8" } })
+    assert.equal(badPublicIp.status, 403)
+    for (const allowedHost of ["localhost", "main-server.local", "192.168.1.40", "100.64.0.9", "[::1]", "10.0.0.5"]) {
+      const ok = await rawRequest(`${base}/api/health`, { headers: { host: `${allowedHost}:${hostPort}` } })
+      assert.equal(ok.status, 200, `host ${allowedHost} should be allowed`)
+    }
+    assert.deepEqual((await jsonRequest(`${base}/api/projects`)).body, [])
+    // Same-origin browser writes and no-Origin curl/CLI writes are both accepted.
+    const sameOriginCreate = await rawRequest(`${base}/api/projects`, {
+      method: "POST",
+      headers: { host: `127.0.0.1:${hostPort}`, origin: base, "content-type": "application/json" },
+      body: JSON.stringify({ record: { ...securityRecord, name: "Same origin probe" } }),
+    })
+    assert.equal(sameOriginCreate.status, 201)
+    assert.ok(sameOriginCreate.body.id)
+    const curlCreate = await rawRequest(`${base}/api/projects`, {
+      method: "POST",
+      headers: { host: `127.0.0.1:${hostPort}`, "content-type": "application/json" },
+      body: JSON.stringify({ record: { ...securityRecord, name: "Curl probe" } }),
+    })
+    assert.equal(curlCreate.status, 201)
+    assert.ok(curlCreate.body.id)
+    await jsonRequest(`${base}/api/projects/${sameOriginCreate.body.id}`, { method: "DELETE" })
+    await jsonRequest(`${base}/api/projects/${curlCreate.body.id}`, { method: "DELETE" })
+    assert.deepEqual((await jsonRequest(`${base}/api/projects`)).body, [])
+    const crossSiteMcp = await rawRequest(`${base}/mcp`, {
+      method: "POST",
+      headers: {
+        host: `127.0.0.1:${hostPort}`,
+        origin: "http://evil.example",
+        "content-type": "application/json",
+        accept: "application/json, text/event-stream",
+      },
+      body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list", params: {} }),
+    })
+    assert.equal(crossSiteMcp.status, 403)
+    check("request guard rejects cross-origin, cross-site, text/plain and bad Host, allows same-origin and curl")
 
     const init = await mcp(base, "initialize", {
       protocolVersion: "2024-11-05",
@@ -403,6 +507,42 @@ async function main() {
     assert.equal(rootBadToken.status, 401)
     check("agent root self-describing instructions and markdown")
 
+    // Browser agents can call the capability link cross-origin; preflight does not need the token.
+    const preflight = await rawRequest(`${base}/agent/${agentSession.token}/tools/get_design`, {
+      method: "OPTIONS",
+      headers: { host: `127.0.0.1:${hostPort}`, origin: "https://browser-agent.example", "access-control-request-method": "POST", "access-control-request-headers": "content-type" },
+    })
+    assert.equal(preflight.status, 204)
+    assert.equal(preflight.headers["access-control-allow-origin"], "*")
+    assert.match(preflight.headers["access-control-allow-methods"], /GET/)
+    assert.match(preflight.headers["access-control-allow-methods"], /POST/)
+    assert.match(preflight.headers["access-control-allow-methods"], /PUT/)
+    assert.match(preflight.headers["access-control-allow-methods"], /OPTIONS/)
+    assert.equal(preflight.headers["access-control-allow-headers"], "content-type, accept, authorization")
+    assert.equal(preflight.headers["access-control-allow-credentials"], undefined)
+    const preflightUnknown = await rawRequest(`${base}/agent/not-a-real-token/tools/look`, {
+      method: "OPTIONS",
+      headers: { host: `127.0.0.1:${hostPort}`, origin: "https://browser-agent.example" },
+    })
+    assert.equal(preflightUnknown.status, 204)
+    assert.equal(preflightUnknown.headers["access-control-allow-origin"], "*")
+    assert.equal(root.headers.get("access-control-allow-origin"), "*")
+    assert.equal(rootBadToken.headers.get("access-control-allow-origin"), "*")
+    assert.equal(health.headers.get("access-control-allow-origin"), null)
+    const plainAgentTool = await rawRequest(`${base}${agentSession.path}/tools/get_design`, {
+      method: "POST",
+      headers: { host: `127.0.0.1:${hostPort}`, "content-type": "text/plain" },
+      body: "{}",
+    })
+    assert.equal(plainAgentTool.status, 415)
+    const plainAgentPut = await rawRequest(`${base}${agentSession.path}/project`, {
+      method: "PUT",
+      headers: { host: `127.0.0.1:${hostPort}`, "content-type": "text/plain" },
+      body: JSON.stringify({ content: "{}" }),
+    })
+    assert.equal(plainAgentPut.status, 415)
+    check("agent link CORS and OPTIONS preflight, errors and JSON Content-Type enforcement")
+
     const projectRead = await agentGet(`${agentSession.path}/project`)
     assert.equal(projectRead.status, 200)
     assert.equal(projectRead.body.id, id)
@@ -534,10 +674,18 @@ async function main() {
     const revokedCall = await pendingBeforeRevoke
     assert.equal(revokedCall.status, 410)
     await revokedCall.text()
-    assert.equal((await agentGet(agentSession.path)).status, 410)
-    assert.equal((await agentGet(`${agentSession.path}/project`)).status, 410)
-    assert.equal((await agentGet(`/api/agent/sessions/${agentSession.id}/requests?after=0`)).status, 410)
-    assert.equal((await agentPost(`/api/agent/sessions/${agentSession.id}/heartbeat`)).status, 410)
+    const revokedRoot = await agentGet(agentSession.path)
+    assert.equal(revokedRoot.status, 410)
+    assert.equal(revokedRoot.body.reason, "revoked")
+    const revokedProject = await agentGet(`${agentSession.path}/project`)
+    assert.equal(revokedProject.status, 410)
+    assert.equal(revokedProject.body.reason, "revoked")
+    const revokedPoll = await agentGet(`/api/agent/sessions/${agentSession.id}/requests?after=0`)
+    assert.equal(revokedPoll.status, 410)
+    assert.equal(revokedPoll.body.reason, "revoked")
+    const revokedHeartbeat = await agentPost(`/api/agent/sessions/${agentSession.id}/heartbeat`)
+    assert.equal(revokedHeartbeat.status, 410)
+    assert.equal(revokedHeartbeat.body.reason, "revoked")
     check("agent revoke ends token and fails pending calls")
 
     const badReadOnly = await agentPost("/api/agent/sessions", { projectId: id, readOnly: "yes" })
@@ -624,18 +772,26 @@ async function main() {
 
     const sessionOne = (await agentPost("/api/agent/sessions", { projectId: id })).body
     const sessionTwo = (await agentPost("/api/agent/sessions", { projectId: otherId })).body
-    assert.equal((await agentGet(sessionOne.path)).status, 410)
+    // Independent tabs keep independent live links, each bound to its own project.
+    const oneRoot = await agentGet(sessionOne.path)
+    assert.equal(oneRoot.status, 200)
+    assert.equal(oneRoot.body.project.id, id)
     const otherRoot = await agentGet(sessionTwo.path)
     assert.equal(otherRoot.status, 200)
     assert.equal(otherRoot.body.project.id, otherId)
+    const oneProject = await agentGet(`${sessionOne.path}/project`)
+    assert.equal(oneProject.status, 200)
+    assert.equal(oneProject.body.id, id)
     const otherProject = await agentGet(`${sessionTwo.path}/project`)
     assert.equal(otherProject.status, 200)
     assert.equal(otherProject.body.id, otherId)
-    assert.equal((await agentGet(sessionOne.path)).status, 410)
-    assert.equal((await agentGet(`${sessionOne.path}/project`)).status, 410)
+    const oneHeartbeat = await agentPost(`/api/agent/sessions/${sessionOne.id}/heartbeat`)
+    assert.equal(oneHeartbeat.status, 200)
+    const twoHeartbeat = await agentPost(`/api/agent/sessions/${sessionTwo.id}/heartbeat`)
+    assert.equal(twoHeartbeat.status, 200)
     assert.equal((await agentGet("/agent")).status, 401)
     assert.equal((await agentGet("/agent/")).status, 401)
-    check("new session revokes old and only bound project is reachable")
+    check("independent live sessions keep their own project scope")
 
     await jsonRequest(`${base}/api/projects/${otherId}`, { method: "DELETE" })
     assert.equal((await jsonRequest(`${base}/api/projects`)).body.length, 1)
@@ -665,7 +821,8 @@ async function main() {
     const staleToken = await jsonRequest(`${base2}${persistedSession.path}`)
     assert.ok([401, 410].includes(staleToken.status), `agent session should not survive restart, got ${staleToken.status}`)
     const staleHeartbeat = await jsonRequest(`${base2}/api/agent/sessions/${persistedSession.id}/heartbeat`, { method: "POST" })
-    assert.ok([404, 410].includes(staleHeartbeat.status))
+    assert.equal(staleHeartbeat.status, 404)
+    assert.equal(staleHeartbeat.body.reason, "restarted")
     check("agent session memory is not persisted across restart")
 
     const deleted = await callTool(base2, "delete_project", { id })
@@ -690,6 +847,44 @@ async function main() {
       server = null
       check(`MCP_ENABLED=${value} returns 404 and keeps REST running`)
     }
+
+    // Configurable Host and Origin allowlists, on a dedicated server.
+    const configuredPort = await freePort()
+    server = await startServer({
+      dataDir,
+      port: configuredPort,
+      mcpEnabled: "false",
+      extraEnv: { ALLOWED_HOSTS: "public.example.test,main-server.local", ALLOWED_ORIGINS: "https://agent.example.test" },
+    })
+    const configuredBase = server.base
+    const configuredHostPort = new URL(configuredBase).port
+    const allowedConfiguredHost = await rawRequest(`${configuredBase}/api/projects`, { headers: { host: `public.example.test:${configuredHostPort}` } })
+    assert.equal(allowedConfiguredHost.status, 200)
+    const rejectedUnknownHost = await rawRequest(`${configuredBase}/api/projects`, { headers: { host: "other.example.test" } })
+    assert.equal(rejectedUnknownHost.status, 403)
+    const allowedConfiguredOrigin = await rawRequest(`${configuredBase}/api/projects`, {
+      method: "POST",
+      headers: {
+        host: `127.0.0.1:${configuredHostPort}`,
+        origin: "https://agent.example.test",
+        "content-type": "application/json",
+      },
+      body: JSON.stringify({ record: { ...securityRecord, name: "Allowed origin probe" } }),
+    })
+    assert.equal(allowedConfiguredOrigin.status, 201)
+    const rejectedOrigin = await rawRequest(`${configuredBase}/api/projects`, {
+      method: "POST",
+      headers: {
+        host: `127.0.0.1:${configuredHostPort}`,
+        origin: "https://evil.example.test",
+        "content-type": "application/json",
+      },
+      body: JSON.stringify({ record: { ...securityRecord, name: "Rejected origin probe" } }),
+    })
+    assert.equal(rejectedOrigin.status, 403)
+    await server.stop()
+    server = null
+    check("ALLOWED_HOSTS and ALLOWED_ORIGINS allowlists work")
 
     // Short TTL and tool timeout behaviour, on a dedicated server.
     const shortData = await mkdtemp(path.join(os.tmpdir(), "pcb-editor-agent-test-"))
@@ -745,9 +940,13 @@ async function main() {
       })
       const expiryResponse = await expiringCall
       assert.equal(expiryResponse.status, 410)
-      await expiryResponse.text()
-      assert.ok([401, 410].includes((await jsonRequest(`${expiryBase}${expirySession.path}`)).status))
-      assert.ok([401, 410].includes((await jsonRequest(`${expiryBase}/agent/${expirySession.token}/project`)).status))
+      assert.equal((await expiryResponse.json()).reason, "expired")
+      const expiredRoot = await jsonRequest(`${expiryBase}${expirySession.path}`)
+      assert.equal(expiredRoot.status, 410)
+      assert.equal(expiredRoot.body.reason, "expired")
+      const expiredProject = await jsonRequest(`${expiryBase}/agent/${expirySession.token}/project`)
+      assert.equal(expiredProject.status, 410)
+      assert.equal(expiredProject.body.reason, "expired")
       await server.stop()
       server = null
       check("agent session TTL expiry ends access and pending calls")

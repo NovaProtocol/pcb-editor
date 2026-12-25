@@ -4,6 +4,7 @@ import { fileVersion, summaryOf, type ProjectFolder } from "../../desktop/main/p
 import { MCP_TOOLS, READ_ONLY_TOOLS, type McpTool } from "../../desktop/mcp/tools"
 import { parseProjectFile, summarizeProject } from "../../src/model/projectFile"
 import type { ProjectRecord, SaveOutcome } from "../../src/store/storage"
+import { isJsonContentType } from "./requestGuard"
 
 // The ephemeral agent bridge: a temporary capability link to the one project open in the web
 // editor. Everything here lives in memory beside the running server. A browser panel creates a
@@ -18,6 +19,7 @@ const DEFAULT_TOOL_TIMEOUT_MS = 60_000
 const MAX_TOOL_TIMEOUT_MS = 300_000
 const MAX_JSON = 64 * 1024 * 1024
 const MAX_ENDED = 2_000
+const MAX_LIVE_SESSIONS = 64
 const ENDED_KEEP_MS = 60 * 60 * 1_000
 const TOKEN_RE = /^[A-Za-z0-9_-]{20,128}$/
 const SESSION_ID_RE = /^[A-Za-z0-9_-]{8,128}$/
@@ -43,8 +45,31 @@ class AgentError extends Error {
   constructor(
     readonly status: number,
     message: string,
+    readonly reason?: string,
   ) {
     super(message)
+  }
+}
+
+type EndReason = "expired" | "revoked" | "replaced" | "restarted"
+
+function endReasonOf(reason: string): EndReason | string {
+  if (reason === "Server stopped") return "restarted"
+  return reason
+}
+
+function endedMessage(reason: string): string {
+  switch (endReasonOf(reason)) {
+    case "expired":
+      return "This agent link has expired."
+    case "revoked":
+      return "This agent link was revoked."
+    case "replaced":
+      return "This agent link was replaced by a newer link."
+    case "restarted":
+      return "The server restarted, so this agent link ended."
+    default:
+      return "This agent link has ended."
   }
 }
 
@@ -74,6 +99,13 @@ function sendText(res: http.ServerResponse, status: number, body: string, type =
   if (res.headersSent) return
   res.writeHead(status, { "content-type": type, "content-length": Buffer.byteLength(body), "cache-control": "no-store" })
   res.end(body)
+}
+
+function applyAgentCors(res: http.ServerResponse) {
+  res.setHeader("access-control-allow-origin", "*")
+  res.setHeader("access-control-allow-methods", "GET, POST, PUT, OPTIONS")
+  res.setHeader("access-control-allow-headers", "content-type, accept, authorization")
+  res.setHeader("access-control-max-age", "600")
 }
 
 async function readBody(req: http.IncomingMessage, limit = MAX_JSON): Promise<Buffer> {
@@ -106,6 +138,7 @@ async function readBody(req: http.IncomingMessage, limit = MAX_JSON): Promise<Bu
 }
 
 async function readJson(req: http.IncomingMessage, allowEmpty = false): Promise<unknown> {
+  if (!isJsonContentType(req)) throw new AgentError(415, "Content-Type must be application/json.")
   const body = await readBody(req)
   if (!body.length) {
     if (allowEmpty) return {}
@@ -342,7 +375,8 @@ export class AgentBridge {
     if (!this.sessions.has(session.id)) return
     this.sessions.delete(session.id)
     this.tokens.delete(session.tokenHash.toString("hex"))
-    const ended = { reason, at: Date.now() }
+    const code = endReasonOf(reason)
+    const ended = { reason: code, at: Date.now() }
     this.endedTokens.set(session.tokenHash.toString("hex"), ended)
     this.endedSessions.set(session.id, ended)
     this.cap(this.endedTokens)
@@ -351,7 +385,7 @@ export class AgentBridge {
       if (request.settled) continue
       request.settled = true
       clearTimeout(request.timer)
-      request.reject(new AgentError(status, reason === "expired" ? "This agent link has expired." : reason === "revoked" ? "This agent link was revoked." : "This agent link has ended."))
+      request.reject(new AgentError(status, endedMessage(code), code))
     }
     session.requests.clear()
   }
@@ -360,11 +394,12 @@ export class AgentBridge {
     const session = this.sessions.get(id)
     if (!session) {
       const ended = this.endedSessions.get(id)
-      throw new AgentError(ended ? 410 : 404, ended ? "This session has ended." : "Session not found.")
+      if (ended) throw new AgentError(410, endedMessage(ended.reason), ended.reason)
+      throw new AgentError(404, "Session not found.", "restarted")
     }
     if (Date.now() > session.expiresAt) {
       this.endSession(session, "expired")
-      throw new AgentError(410, "This session has expired.")
+      throw new AgentError(410, "This session has expired.", "expired")
     }
     return session
   }
@@ -376,12 +411,13 @@ export class AgentBridge {
     const session = this.tokens.get(hex)
     if (!session) {
       const ended = this.endedTokens.get(hex)
-      throw new AgentError(ended ? 410 : 401, ended ? "This agent link has ended." : "This agent link is not valid.")
+      if (ended) throw new AgentError(410, endedMessage(ended.reason), ended.reason)
+      throw new AgentError(401, "This agent link is not valid.")
     }
     if (!timingSafeEqual(hash, session.tokenHash)) throw new AgentError(401, "This agent link is not valid.")
     if (Date.now() > session.expiresAt) {
       this.endSession(session, "expired")
-      throw new AgentError(410, "This agent link has expired.")
+      throw new AgentError(410, "This agent link has expired.", "expired")
     }
     session.activity.agentCalls++
     session.activity.lastAgentCallAt = Date.now()
@@ -407,8 +443,11 @@ export class AgentBridge {
         const readOnly = body.readOnly === true
         const project = await this.projectSummary(projectId)
         if (!project) throw new AgentError(404, "Project not found.")
-        // One temporary link is live at a time: a new session replaces any earlier one.
-        for (const existing of [...this.sessions.values()]) this.endSession(existing, "replaced")
+        // Each open tab keeps its own live session; only the total count is capped.
+        if (this.sessions.size >= MAX_LIVE_SESSIONS) {
+          const oldest = [...this.sessions.values()].sort((a, b) => a.createdAt - b.createdAt)[0]
+          if (oldest) this.endSession(oldest, "replaced")
+        }
         const now = Date.now()
         const id = randomBytes(16).toString("base64url")
         const token = randomBytes(24).toString("base64url")
@@ -523,6 +562,12 @@ export class AgentBridge {
   }
 
   private async handleAgent(req: http.IncomingMessage, res: http.ServerResponse, url: URL, pathname: string) {
+    applyAgentCors(res)
+    if (req.method === "OPTIONS") {
+      res.writeHead(204, { "cache-control": "no-store", "content-length": "0" })
+      res.end()
+      return
+    }
     try {
       const match = pathname.match(/^\/agent\/([^/]+)(?:\/(.*))?$/)
       if (!match) throw new AgentError(401, "Invalid or missing agent link.")
@@ -607,7 +652,7 @@ export class AgentBridge {
 
   private sendError(res: http.ServerResponse, error: unknown) {
     if (error instanceof AgentError) {
-      if (!res.headersSent && !res.writableEnded) sendJson(res, error.status, { error: error.message })
+      if (!res.headersSent && !res.writableEnded) sendJson(res, error.status, { error: error.message, ...(error.reason && { reason: error.reason }) })
       return
     }
     console.error("Agent bridge request failed", error)

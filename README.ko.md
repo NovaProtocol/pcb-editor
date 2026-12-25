@@ -12,6 +12,9 @@
 
 <p align="center"><sub>이 README는 영어 원문을 번역한 것입니다. 내용이 서로 다르면 영어판을 따릅니다.</sub></p>
 
+> [!NOTE]
+> **이 포크 안내:** 이 저장소는 Cherry Blossom의 셀프 호스팅 웹 포크입니다. 셀프 호스팅 서버, 임시 에이전트 링크, REST API, MCP, 보안 설정은 영어 README의 [Self-hosting (web)](README.md#self-hosting-web)과 [Temporary agent link](README.md#temporary-agent-link)에만 문서화되어 있습니다. 이 포크에는 호스트형 Sakura, 관리형 AI 로그인, 계정, 클라우드 프로젝트/공유, 공급사 LCSC 조회가 없습니다. 아래 데스크톱 및 브라우저 앱 설명은 업스트림 프로젝트의 내용으로 참고용입니다.
+
 <p align="center">
   <b>AI를 위해 만든, 내 컴퓨터에서 하는 오픈소스 PCB 설계.</b><br>
   오프라인에서 동작하고 프로젝트를 파일로 보관하는 macOS, Windows, Linux용 회로도·PCB 에디터입니다.<br>

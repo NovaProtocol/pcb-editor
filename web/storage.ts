@@ -37,7 +37,7 @@ const projectUrl = (id: string) => `/api/projects/${encodeURIComponent(id)}`
  */
 export function serverProjectStorage(): ProjectStorage {
   return {
-    location: "folder",
+    location: "server",
     installedApp: false,
     watchList(listener, onError) {
       let closed = false

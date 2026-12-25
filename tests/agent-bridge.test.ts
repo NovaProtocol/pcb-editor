@@ -11,6 +11,7 @@ import {
   bridgeStatusLabel,
   executeAgentTool,
   initialAgentBridgeState,
+  networkFailure,
   normalizeCallToolResult,
   openAgents,
   resetAgentBridgeForTests,
@@ -264,6 +265,118 @@ describe("temporary agent session state", () => {
       expect(useAgentBridge.getState().session?.readOnly).toBe(true)
       await vi.waitFor(() => expect(useAgentBridge.getState().activity.lastClientPollAt).not.toBeNull())
       expect(useAgentBridge.getState().session?.readOnly).toBe(true)
+    } finally {
+      resetAgentBridgeForTests()
+      vi.unstubAllGlobals()
+      projectApi().close()
+    }
+  })
+
+  it("maps browser network failures to an actionable message with raw detail secondary", () => {
+    expect(networkFailure(new TypeError("Failed to fetch"))).toEqual({
+      message: "Couldn't reach the server. Check that it is running and try again.",
+      detail: "Failed to fetch",
+    })
+    expect(networkFailure(new TypeError("NetworkError when attempting to fetch resource."))).toMatchObject({
+      message: "Couldn't reach the server. Check that it is running and try again.",
+      detail: "NetworkError when attempting to fetch resource.",
+    })
+    expect(networkFailure(new Error("Something else"))).toEqual({ message: "Something else", detail: null })
+  })
+
+  it("shows a human message when starting sharing cannot reach the server", async () => {
+    resetAgentBridgeForTests()
+    const project = createProject("Offline board")
+    projectApi().open(project, { revision: 1, role: "owner" })
+    vi.stubGlobal("fetch", async () => {
+      throw new TypeError("Failed to fetch")
+    })
+    try {
+      openAgents()
+      await vi.waitFor(() => expect(useAgentBridge.getState().phase).toBe("error"))
+      expect(useAgentBridge.getState().error).toBe("Couldn't reach the server. Check that it is running and try again.")
+      expect(useAgentBridge.getState().errorDetail).toBe("Failed to fetch")
+    } finally {
+      resetAgentBridgeForTests()
+      vi.unstubAllGlobals()
+      projectApi().close()
+    }
+  })
+
+  it("surfaces the real ended reason from a poll response", async () => {
+    const cases: Array<{ status: number; reason: string; error: string }> = [
+      { status: 410, reason: "expired", error: "The temporary link expired." },
+      { status: 410, reason: "revoked", error: "The temporary link was revoked." },
+      { status: 410, reason: "replaced", error: "Sharing was replaced by a newer link." },
+      { status: 404, reason: "restarted", error: "The server restarted, so the temporary link ended." },
+    ]
+    for (const item of cases) {
+      resetAgentBridgeForTests()
+      const project = createProject(`Reason ${item.reason}`)
+      projectApi().open(project, { revision: 1, role: "owner" })
+      vi.stubGlobal("fetch", async (url: string, init?: RequestInit) => {
+        if (String(url) === "/api/agent/sessions" && init?.method === "POST") {
+          return Response.json({
+            id: "s-reason",
+            token: "tok-reason",
+            path: "/agent/tok-reason",
+            project: { id: project.id, name: project.name, description: "" },
+            expiresAt: Date.now() + 40_000,
+            ttlMs: 40_000,
+          })
+        }
+        if (String(url).includes("/requests")) return Response.json({ error: "This session has ended.", reason: item.reason }, { status: item.status })
+        if (String(url).includes("/heartbeat")) return Response.json({ ok: true })
+        if (String(url).includes("/revoke")) return Response.json({ ok: true })
+        return Response.json({})
+      })
+      try {
+        openAgents()
+        await vi.waitFor(() => expect(useAgentBridge.getState().phase).toBe("ended"))
+        expect(useAgentBridge.getState().endReason).toBe(item.reason)
+        expect(useAgentBridge.getState().error).toBe(item.error)
+      } finally {
+        resetAgentBridgeForTests()
+        vi.unstubAllGlobals()
+        projectApi().close()
+      }
+    }
+  })
+
+  it("surfaces the real ended reason from a heartbeat response", async () => {
+    resetAgentBridgeForTests()
+    const project = createProject("Heartbeat reason board")
+    projectApi().open(project, { revision: 1, role: "owner" })
+    vi.stubGlobal("fetch", async (url: string, init?: RequestInit) => {
+      if (String(url) === "/api/agent/sessions" && init?.method === "POST") {
+        return Response.json({
+          id: "s-heart",
+          token: "tok-heart",
+          path: "/agent/tok-heart",
+          project: { id: project.id, name: project.name, description: "" },
+          expiresAt: Date.now() + 40_000,
+          ttlMs: 250,
+        })
+      }
+      if (String(url).includes("/requests")) {
+        return Response.json({
+          status: "active",
+          requests: [],
+          readOnly: false,
+          expiresAt: Date.now() + 40_000,
+          ttlMs: 250,
+          activity: { agentCalls: 0, lastAgentCallAt: null, lastClientPollAt: Date.now(), lastHeartbeatAt: null, lastToolAt: null, pendingRequests: 0 },
+        })
+      }
+      if (String(url).includes("/heartbeat")) return Response.json({ error: "This session was replaced.", reason: "replaced" }, { status: 410 })
+      if (String(url).includes("/revoke")) return Response.json({ ok: true })
+      return Response.json({})
+    })
+    try {
+      openAgents()
+      await vi.waitFor(() => expect(useAgentBridge.getState().phase).toBe("ended"), { timeout: 4000 })
+      expect(useAgentBridge.getState().endReason).toBe("replaced")
+      expect(useAgentBridge.getState().error).toBe("Sharing was replaced by a newer link.")
     } finally {
       resetAgentBridgeForTests()
       vi.unstubAllGlobals()

@@ -11,8 +11,8 @@ import type { ChangesEvent, OutgoingBatch, ProjectRecord, PushOutcome, SaveOutco
 import { createMcpServer } from "./mcp"
 import { AgentBridge } from "./agentBridge"
 import { KicadModelCache } from "./kicadModels"
+import { PartsRepository, RepositoryError, MODEL_ID } from "./repository"
 import { checkRequest, isJsonContentType, requestGuardFromEnv } from "./requestGuard"
-import { registerCustomModels } from "../../src/model/customModels"
 import { isKicadModelId, KICAD_MODEL_INVALID_ID_ERROR } from "../../src/model/supplier/kicadModelFetch"
 
 const HERE = path.dirname(fileURLToPath(import.meta.url))
@@ -21,23 +21,12 @@ const DATA_DIR = path.resolve(process.env.DATA_DIR ?? "/data")
 const PROJECTS_DIR = path.join(DATA_DIR, "projects")
 const INDEX_FILE = path.join(DATA_DIR, "projects-index.json")
 const MODELS_DIR = path.join(DATA_DIR, "models")
-const BUILTIN_MODELS_DIR = path.join(WEB_DIR, "builtin-models")
 const PORT = Number(process.env.PORT ?? 7096)
 const BIND = process.env.BIND ?? "0.0.0.0"
 const MCP_ENABLED = ["true", "1"].includes((process.env.MCP_ENABLED ?? "").trim().toLowerCase())
 const MAX_JSON = 64 * 1024 * 1024
 const MAX_MODEL = 45 * 1024 * 1024
-const MODEL_ID = /^[a-f0-9]{64}$/
 const PROJECT_ID = /^[A-Za-z0-9_-]+$/
-const BUILTIN_MODEL_EXTENSIONS = ["glb", "step", "stl", "obj", "wrl"] as const
-const BUILTIN_MODEL_MIME: Record<string, string> = {
-  glb: "model/gltf-binary",
-  step: "application/step",
-  stl: "model/stl",
-  obj: "model/obj",
-  wrl: "model/vrml",
-}
-
 const MIME: Record<string, string> = {
   ".html": "text/html; charset=utf-8",
   ".js": "text/javascript; charset=utf-8",
@@ -357,36 +346,71 @@ async function handleModels(req: http.IncomingMessage, res: http.ServerResponse,
   }
   if (req.method === "GET") {
     let body: Buffer | null = null
-    let type = "application/octet-stream"
     try {
       body = await readFile(path.join(MODELS_DIR, id))
     } catch {
-      // Not in the user's model store: try the packaged built-in models below.
-    }
-    if (!body) {
-      for (const ext of BUILTIN_MODEL_EXTENSIONS) {
-        const relative = `${id}.${ext}`
-        const file = safeJoin(BUILTIN_MODELS_DIR, relative)
-        if (!file) continue
-        try {
-          body = await readFile(file)
-          type = BUILTIN_MODEL_MIME[ext] ?? type
-          break
-        } catch {
-          // try the next allowed extension
-        }
-      }
+      body = null
     }
     if (!body) {
       sendJson(res, 404, { error: "Model file not found." })
       return true
     }
     res.writeHead(200, {
-      "content-type": type,
+      "content-type": "application/octet-stream",
       "content-length": body.length,
       "cache-control": "public, max-age=31536000, immutable",
     })
     res.end(body)
+    return true
+  }
+  sendJson(res, 405, { error: "Method not allowed." })
+  return true
+}
+
+async function handleRepositoryParts(req: http.IncomingMessage, res: http.ServerResponse, url: URL, repository: PartsRepository): Promise<boolean> {
+  if (url.pathname === "/api/parts") {
+    if (req.method === "GET") {
+      sendJson(res, 200, repository.list())
+      return true
+    }
+    if (req.method === "POST") {
+      const body = await readJson(req)
+      const entry = await repository.save(body)
+      sendJson(res, 201, entry)
+      return true
+    }
+    sendJson(res, 405, { error: "Method not allowed." })
+    return true
+  }
+  const match = url.pathname.match(/^\/api\/parts\/([^/]+)$/)
+  if (!match) return false
+  const id = validId(match[1], /^[A-Za-z0-9@_.-]+$/)
+  if (!id) {
+    sendJson(res, 400, { error: "Invalid repository part id." })
+    return true
+  }
+  if (req.method === "GET") {
+    const entry = repository.get(id)
+    if (!entry) {
+      sendJson(res, 404, { error: "Repository part not found." })
+      return true
+    }
+    sendJson(res, 200, entry)
+    return true
+  }
+  if (req.method === "PUT") {
+    const body = await readJson(req)
+    const entry = await repository.save(body, id)
+    sendJson(res, 200, entry)
+    return true
+  }
+  if (req.method === "DELETE") {
+    const removed = await repository.remove(id)
+    if (!removed) {
+      sendJson(res, 404, { error: "Repository part not found." })
+      return true
+    }
+    sendJson(res, 200, { ok: true })
     return true
   }
   sendJson(res, 405, { error: "Method not allowed." })
@@ -477,11 +501,12 @@ async function handleMcp(req: http.IncomingMessage, res: http.ServerResponse, fo
 }
 
 async function main() {
-  registerCustomModels()
   await mkdir(PROJECTS_DIR, { recursive: true })
   await mkdir(MODELS_DIR, { recursive: true })
+  const repository = new PartsRepository(DATA_DIR, MODELS_DIR, path.resolve(process.env.PARTS_SEED_DIR ?? path.join(HERE, "../seed")))
+  await repository.open()
   const folder = await ProjectFolder.open(PROJECTS_DIR, { indexFile: INDEX_FILE })
-  const agents = new AgentBridge(folder)
+  const agents = new AgentBridge(folder, repository)
   const syncInterval = Number(process.env.KICAD_MODELS_SYNC_INTERVAL_MS)
   const kicadModels = new KicadModelCache({
     dataDir: DATA_DIR,
@@ -502,6 +527,7 @@ async function main() {
     }
     if (await agents.handle(req, res, url)) return
     if (await handleProjects(req, res, folder, url)) return
+    if (await handleRepositoryParts(req, res, url, repository)) return
     if (await handleKicadModels(req, res, url, kicadModels)) return
     if (await handleModels(req, res, url)) return
     if (url.pathname.startsWith("/api/")) {
@@ -514,6 +540,10 @@ async function main() {
     void handler(req, res).catch((error: unknown) => {
       if (error instanceof HttpError) {
         sendJson(res, error.status, { error: error.message })
+        return
+      }
+      if (error instanceof RepositoryError) {
+        sendJson(res, 400, { error: error.message })
         return
       }
       console.error("Request failed", error)

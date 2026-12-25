@@ -390,6 +390,20 @@ export const PARTS: PartDef[] = [
 ]
 
 const byId = new Map(PARTS.map((p) => [p.id, p]))
+// Parts installed in the shared repository: process-wide, like the built-in library, and read
+// after the current scope's own parts, so a project that has its own copy of an id keeps it.
+const repositoryPartDefsById = new Map<string, PartDef>()
+
+/** Replace the shared repository's parts with these built PartDefs. */
+export function setRepositoryPartDefs(parts: readonly PartDef[]) {
+  repositoryPartDefsById.clear()
+  for (const part of parts) repositoryPartDefsById.set(part.id, part)
+}
+
+/** Every part currently installed from the shared repository, in installation order. */
+export const repositoryPartDefs = (): PartDef[] => [...repositoryPartDefsById.values()]
+
+export const isRepositoryPartDef = (id: string) => repositoryPartDefsById.has(id)
 
 /**
  * Parts made for a project (`Project.parts`), registered as projects are opened or edited.
@@ -422,7 +436,7 @@ export function unregisterPart(id: string) {
 /** The ids of the project parts in memory, so that an import can tell which parts it registered. */
 export const projectPartIds = (): string[] => [...projectParts().keys()].filter((id) => !id.endsWith("@sub"))
 
-export const isRegistered = (id: string) => byId.has(id) || projectPart(id) !== undefined
+export const isRegistered = (id: string) => byId.has(id) || projectPart(id) !== undefined || repositoryPartDefsById.has(id)
 
 export function getPart(id: string): PartDef {
   const part = findPart(id)
@@ -430,7 +444,7 @@ export function getPart(id: string): PartDef {
   return part
 }
 
-export const findPart = (id: string) => byId.get(id) ?? projectPart(id)
+export const findPart = (id: string) => byId.get(id) ?? projectPart(id) ?? repositoryPartDefsById.get(id)
 
 export const CATEGORIES: PartCategory[] = [
   "Symbols",

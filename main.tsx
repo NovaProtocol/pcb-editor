@@ -1,20 +1,18 @@
 import { StrictMode } from "react"
 import { createRoot } from "react-dom/client"
 import { App } from "./src"
-import { registerCustomModels } from "./src/model/customModels"
 import "./src/index.css"
 import { serverModelFiles } from "./web/modelFiles"
 import { serverPartModels } from "./web/partModels"
 import { createWebAgentBridge } from "./web/agentBridge"
 import { AgentsPanel, AgentsPill } from "./web/AgentsPanel"
 import { serverProjectStorage } from "./web/storage"
-
-registerCustomModels()
+import { serverPartsRepository } from "./web/partsRepository"
 
 const agentBridge = createWebAgentBridge({ Panel: AgentsPanel, Pill: AgentsPill })
 
 createRoot(document.getElementById("root")!).render(
   <StrictMode>
-    <App storage={serverProjectStorage()} modelFiles={serverModelFiles()} partModels={serverPartModels()} agentBridge={agentBridge} />
+    <App storage={serverProjectStorage()} modelFiles={serverModelFiles()} partModels={serverPartModels()} partsRepository={serverPartsRepository()} agentBridge={agentBridge} />
   </StrictMode>,
 )

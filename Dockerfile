@@ -17,6 +17,7 @@ RUN useradd --create-home --uid 10001 appuser && \
     chown -R appuser:appuser /app /data
 COPY --from=build --chown=appuser:appuser /app/server/dist/server.mjs /app/server/dist/server.mjs
 COPY --from=build --chown=appuser:appuser /app/web/dist /app/web/dist
+COPY --from=build --chown=appuser:appuser /app/server/seed /app/server/seed
 VOLUME ["/data"]
 EXPOSE 7096
 USER appuser

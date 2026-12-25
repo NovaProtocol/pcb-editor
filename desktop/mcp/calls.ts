@@ -4,11 +4,13 @@ import { executeTool } from "../../src/ai/tools"
 import { newLookBudget } from "../../src/ai/vision/limits"
 import { uid } from "../../src/lib/id"
 import { registerProjectParts } from "../../src/model/customParts"
+import { attachRepositoryParts, parseRepositoryEntry, repositoryEntryFromSpec, type RepositoryPartEntry } from "../../src/model/partsRepository"
 import { autoPlacePcb, createProject } from "../../src/model/ops"
 import { onBoard } from "../../src/model/partFlags"
 import { PROJECT_FILE_VERSION, serializeProject, summarizeProject } from "../../src/model/projectFile"
 import { resolvedComponents } from "../../src/model/ruleAreas"
 import { inScope } from "../../src/model/scope"
+import { fileModel } from "../../src/model/models3d"
 import { settleEdit } from "../../src/model/settleEdit"
 import type { Project } from "../../src/model/types"
 import type { PdfFace } from "../../src/export/pdfFaces"
@@ -50,12 +52,18 @@ export interface CallProjects {
   replace(id: string, baseRevision: number, record: ProjectRecord): Promise<SaveOutcome>
 }
 
+export interface CallRepository {
+  save(entry: RepositoryPartEntry): Promise<RepositoryPartEntry>
+}
+
 export interface CallHost {
   projects: CallProjects
   /** The link that opens a project in the app. */
   projectUrl(id: string): string
   /** Write an export where the user finds it, and answer its path. Absent, `export_files` is refused. */
   saveExport?(name: string, bytes: Uint8Array): Promise<string>
+  /** The shared parts repository. Absent, `save_part_to_repository` is refused. */
+  repository?: CallRepository
 }
 
 const text = (t: string, isError = false): McpToolResult => ({ content: [{ type: "text", text: t }], ...(isError && { isError: true }) })
@@ -95,8 +103,96 @@ async function dispatch(host: CallHost, name: string, input: Record<string, unkn
       return updateProject(host, input)
     case "export_files":
       return exportFiles(host, input, signal)
+    case "save_part_to_repository":
+      return saveRepositoryPart(host, input)
     default:
       return projectTool(host, name, input, signal)
+  }
+}
+
+function numTriple(raw: unknown): { x: number; y: number; z: number } | null {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null
+  const o = raw as Record<string, unknown>
+  const x = typeof o.x === "number" && Number.isFinite(o.x) ? o.x : 0
+  const y = typeof o.y === "number" && Number.isFinite(o.y) ? o.y : 0
+  const z = typeof o.z === "number" && Number.isFinite(o.z) ? o.z : 0
+  return { x, y, z }
+}
+
+async function saveRepositoryPart(host: CallHost, input: Record<string, unknown>): Promise<McpToolResult> {
+  if (!host.repository) return failure("The shared parts repository isn't available in this editor.")
+  const projectId = stringArg(input, "project_id", 200)
+  const partId = stringArg(input, "part_id", 200)
+  if (!projectId) return failure("project_id is required.")
+  if (!partId) return failure("part_id is required: the project part to save.")
+  const read = await open(host, projectId)
+  if (!("project" in read)) return read
+  const { project } = read
+  const id = partId.endsWith("@sub") ? partId.slice(0, -4) : partId
+  const existing = project.parts?.find((s) => s.id === id)
+  if (!existing) return failure(`No project part ${id}. Only this project's own parts can be saved to the repository; make one with create_part or import one first.`)
+  let spec = { ...existing }
+  const name = stringArg(input, "name", 200)
+  const description = stringArg(input, "description", 500)
+  const category = stringArg(input, "category", 60)
+  const refPrefix = stringArg(input, "ref_prefix", 20)
+  const footprint = stringArg(input, "footprint", 200)
+  if (name !== undefined) spec.name = name
+  if (description !== undefined) spec.description = description
+  if (category !== undefined) spec.category = category as typeof spec.category
+  if (refPrefix !== undefined) spec.refPrefix = refPrefix.toUpperCase()
+  if (footprint !== undefined) spec.footprint = footprint.trim()
+  if (input.props !== undefined) {
+    if (!input.props || typeof input.props !== "object" || Array.isArray(input.props)) return failure("props must be an object of strings.")
+    const props: Record<string, string> = { ...spec.props }
+    for (const [k, v] of Object.entries(input.props as Record<string, unknown>)) {
+      if (typeof v !== "string" && typeof v !== "number" && typeof v !== "boolean") return failure("props values must be strings.")
+      props[k] = String(v)
+    }
+    spec.props = props
+  }
+  if (Array.isArray(input.keywords)) {
+    if (input.keywords.some((k) => typeof k !== "string")) return failure("keywords must be a list of strings.")
+    spec.keywords = input.keywords.map((k) => (k as string).trim()).filter(Boolean)
+  }
+  let model = project.models?.find((m) => m.part === id && m.footprint === existing.footprint)?.model ?? project.models?.find((m) => m.part === id)?.model ?? null
+  if (footprint !== undefined && footprint.trim() !== existing.footprint && input.model_id === undefined) model = null
+  const modelId = stringArg(input, "model_id", 200)
+  if (modelId !== undefined) {
+    if (!/^[a-f0-9]{64}$/.test(modelId)) return failure("model_id must be the lowercase hex SHA-256 of the model file bytes.")
+    const format = (stringArg(input, "model_format", 20) ?? "glb") as "step" | "obj" | "wrl" | "stl" | "glb"
+    if (!["step", "obj", "wrl", "stl", "glb"].includes(format)) return failure("model_format must be one of step, obj, wrl, stl, glb.")
+    const base = fileModel(modelId, stringArg(input, "model_name", 200) ?? `model.${format}`, format)
+    const offset = input.model_offset !== undefined ? numTriple(input.model_offset) : null
+    const rotation = input.model_rotation !== undefined ? numTriple(input.model_rotation) : null
+    if (input.model_offset !== undefined && !offset) return failure("model_offset must be {x, y, z} numbers.")
+    if (input.model_rotation !== undefined && !rotation) return failure("model_rotation must be {x, y, z} numbers.")
+    if (input.model_scale !== undefined && (typeof input.model_scale !== "number" || !Number.isFinite(input.model_scale) || input.model_scale <= 0)) return failure("model_scale must be a positive number.")
+    model = {
+      ...base,
+      ...(offset && { offset }),
+      ...(rotation && { rotation }),
+      ...(typeof input.model_scale === "number" ? { scale: input.model_scale } : {}),
+    }
+  }
+  // A changed definition gets the id that follows from it, as a project part edit does.
+  if (name !== undefined || description !== undefined || category !== undefined || refPrefix !== undefined || footprint !== undefined || input.props !== undefined || input.keywords !== undefined) {
+    const { id: _oldId, source: _source, ...baseSpec } = spec
+    // customPartId is exported by customParts; imported lazily to keep this dispatch small.
+    const { customPartId } = await import("../../src/model/customParts")
+    spec = { ...baseSpec, id: customPartId(baseSpec), ...(spec.source && { source: spec.source }) }
+  }
+  let entry: RepositoryPartEntry
+  try {
+    entry = parseRepositoryEntry(repositoryEntryFromSpec(project, spec, model))
+  } catch (e) {
+    return failure(e instanceof Error ? e.message : String(e))
+  }
+  try {
+    const saved = await host.repository.save(entry)
+    return text(`Saved ${saved.spec.name} in the shared parts repository as part_id "${saved.id}" (footprint ${saved.spec.footprint}${saved.model ? `, model ${saved.model.name}` : ", no 3D model"}). Every project on this server can find it with search_parts and place it with add_component.`)
+  } catch (e) {
+    return failure(`Couldn't save ${spec.name} to the parts repository: ${e instanceof Error ? e.message : String(e)}`)
   }
 }
 
@@ -186,6 +282,7 @@ async function projectTool(host: CallHost, name: string, input: Record<string, u
   const { stored, project } = read
   const ctx: ToolContext = { parts: null, web: null, signal, looks: newLookBudget(), selection: () => [], start: project, standalone: true }
   const outcome = await executeTool(project, () => project, name, toolInput, ctx)
+  if (!outcome.isError && outcome.project !== project) outcome.project = attachRepositoryParts(outcome.project)
   const result = name === "get_design" && !outcome.isError ? withNotes(outcome.result, project) : outcome.result
   const content: McpContent[] = [{ type: "text", text: result }, ...(outcome.images ?? []).map((i) => ({ type: "image" as const, data: i.base64, mimeType: i.mediaType }))]
   if (outcome.isError || outcome.project === project || READ_ONLY_TOOLS.has(name)) return { content, ...(outcome.isError && { isError: true }) }

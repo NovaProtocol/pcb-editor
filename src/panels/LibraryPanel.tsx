@@ -1,17 +1,19 @@
-import { ChevronRight, Cpu, Pencil, Search, Sparkles, Trash2, Upload, X } from "lucide-react"
+import { ChevronRight, Cpu, Package, Pencil, Search, Sparkles, Trash2, Upload, X } from "lucide-react"
 import { useEffect, useMemo, useRef, useState, type DragEvent } from "react"
 import { supplierParts } from "../ai/supplierParts"
 import { SymbolPreview } from "../editor/schematic/SymbolView"
 import { projectPartDefs } from "../model/customParts"
 import { isGenericIcQuery } from "../model/genericIc"
-import { CATEGORIES, PARTS } from "../model/library"
+import { CATEGORIES, isRepositoryPartDef, PARTS, repositoryPartDefs } from "../model/library"
+import { addRepositoryEntryToProject } from "../model/partsRepository"
 import { groupConnectorParts } from "../model/partsConnectors"
 import { unusedParts } from "../model/projectParts"
 import { searchLibrary, type PartHit } from "../model/search"
 import type { PartDef } from "../model/types"
 import { agentBridgeCapability } from "../store/agentBridge"
 import { askCopilot, useCopilot } from "../store/copilotStore"
-import { useProjectStore } from "../store/projectStore"
+import { projectApi, useProjectStore } from "../store/projectStore"
+import { usePartsRepository } from "../store/partsRepository"
 import { PART_MIME, PRESET_MIME, useUi, useWorkstation } from "../store/uiStore"
 import { Tooltip } from "../ui/Tooltip"
 import { ImportNotice, useKicadImport } from "./ImportKicad"
@@ -19,6 +21,7 @@ import { GenericIcDialog } from "./GenericIcDialog"
 import { IndexNotice, IndexResults, indexPicker, useIndexSearch } from "./IndexResults"
 import { KICAD_IMPORT_ACCEPT } from "./kicadImport"
 import { removeProjectParts } from "./partActions"
+import { PartsRepositoryDialog } from "./PartsRepositoryDialog"
 import { usePartPlace, wantsSupplier } from "./partSearch"
 import { SupplierResults, supplierPicker, useSupplierSearch } from "./SupplierResults"
 
@@ -31,6 +34,7 @@ interface LibraryGroup {
   title: string
   parts: PartDef[]
   own: boolean
+  repository?: boolean
   subfamilies?: LibrarySubgroup[]
 }
 
@@ -43,8 +47,14 @@ export function LibraryPanel() {
   const startPlacing = useUi((s) => s.startPlacing)
   const projectParts = useProjectStore((s) => s.project?.parts)
   const viewer = useProjectStore((s) => s.role === "viewer")
+  const repositoryEntries = usePartsRepository((s) => s.entries)
+  const repoDefs = useMemo(() => repositoryPartDefs(), [repositoryEntries])
+  const [repoOpen, setRepoOpen] = useState(false)
+  const [repoError, setRepoError] = useState<string | null>(null)
   const projectSymbols = useProjectStore((s) => s.project?.symbols)
   const own = useMemo(() => projectPartDefs({ parts: projectParts, symbols: projectSymbols }), [projectParts, projectSymbols])
+  const ownIds = useMemo(() => new Set(own.map((p) => p.id)), [own])
+  const repoParts = useMemo(() => repoDefs.filter((p) => !ownIds.has(p.id)), [repoDefs, ownIds])
   // The parts placed in the project, as one string: a drag changes the components, not which parts they are, and must not redraw the panel.
   const placed = useProjectStore((s) => [...new Set(s.project?.components.map((c) => c.partId))].sort().join("\n"))
   // The project's parts nothing is placed from: marked in the list, and removed at once from their row.
@@ -87,6 +97,7 @@ export function LibraryPanel() {
     if (searching) return []
     return [
       { title: "This project", parts: own, own: true },
+      ...(repoParts.length ? [{ title: "Parts repository", parts: repoParts, own: false, repository: true }] : []),
       ...CATEGORIES.map((category) => {
         const parts = PARTS.filter((p) => p.category === category)
         return {
@@ -97,7 +108,7 @@ export function LibraryPanel() {
         }
       }),
     ].filter((g) => g.parts.length)
-  }, [own, searching])
+  }, [own, repoParts, searching])
   const listRef = useRef<HTMLDivElement>(null)
   // Categories folded away, so a long one (Connectors) doesn't push the rest out of reach.
   const [folded, setFolded] = useState<ReadonlySet<string>>(() => new Set())
@@ -143,8 +154,26 @@ export function LibraryPanel() {
   }, [active])
 
   // A viewer browses the library but places nothing, and reads no part it could only fail to place.
+  // A repository part is copied into the project with its model when it comes from the shared library.
+  const placePart = (partId: string, preset?: { props?: Record<string, string>; footprint?: string }) => {
+    if (viewer) return
+    if (isRepositoryPartDef(partId)) {
+      const live = projectApi().project
+      const entry = usePartsRepository.getState().entries.find((e) => e.id === partId)
+      if (live && entry) {
+        const added = addRepositoryEntryToProject(live, entry)
+        if ("error" in added) {
+          setRepoError(added.error)
+          return
+        }
+        if (added.project !== live) projectApi().commit(() => added.project)
+      }
+    }
+    setRepoError(null)
+    startPlacing(partId, preset)
+  }
   const place = (hit: PartHit) => {
-    if (!viewer) startPlacing(hit.part.id, { props: hit.props, footprint: hit.footprint })
+    placePart(hit.part.id, { ...(hit.props && { props: hit.props }), ...(hit.footprint && { footprint: hit.footprint }) })
   }
   /** The result at a keyboard position: the library's first, then the database's, then LCSC's. */
   const pick = (i: number) => {
@@ -243,6 +272,17 @@ export function LibraryPanel() {
             <span className="truncate">Generic IC</span>
           </button>
         </Tooltip>
+        <Tooltip label="Parts repository" hint="Shared parts with their 3D models, available to every project">
+          <button
+            type="button"
+            onClick={() => setRepoOpen(true)}
+            className="mt-1.5 flex h-7 w-full items-center gap-1.5 rounded-[var(--radius-ctl)] px-2 text-left text-[12px] text-ink-2 transition-colors hover:bg-chrome-2 hover:text-ink"
+          >
+            <Package size={13} className="shrink-0 text-ink-3" />
+            <span className="truncate">Parts repository</span>
+            {repoParts.length > 0 && <span className="ml-auto text-[11px] text-ink-3">{repoParts.length}</span>}
+          </button>
+        </Tooltip>
         {/* Built-in actions: the Generic IC builder above, and KiCad import below. */}
         <Tooltip label="Import KiCad part" hint="Symbol, footprint and 3D model files, or a zip of them">
           <button
@@ -258,6 +298,11 @@ export function LibraryPanel() {
       </div>
       {viewer && (
         <p className="mx-3 mb-2 rounded-[8px] bg-chrome px-2.5 py-2 text-[12px] text-ink-2">You can view this project, not add to it. Ask its owner for edit access.</p>
+      )}
+      {repoError && (
+        <p role="alert" className="mx-3 mb-2 rounded-[8px] bg-danger-soft px-2.5 py-2 text-[12px] text-danger">
+          {repoError}
+        </p>
       )}
       {kicad.state && <ImportNotice state={kicad.state} onDismiss={kicad.dismiss} />}
       <div ref={listRef} aria-disabled={viewer} className={`scroll-thin min-h-0 flex-1 overflow-y-auto px-2 pb-4 ${viewer ? "opacity-60" : ""}`}>
@@ -378,9 +423,7 @@ export function LibraryPanel() {
                                     key={p.id}
                                     part={p}
                                     active={placing?.partId === p.id}
-                                    onPlace={() => {
-                                      if (!viewer) startPlacing(p.id)
-                                    }}
+                                    onPlace={() => placePart(p.id)}
                                   />
                                 ))}
                               </ul>
@@ -396,10 +439,8 @@ export function LibraryPanel() {
                           key={p.id}
                           part={p}
                           active={placing?.partId === p.id}
-                          onPlace={() => {
-                            if (!viewer) startPlacing(p.id)
-                          }}
-                          actions={g.own ? ownActions(p) : undefined}
+                          onPlace={() => placePart(p.id)}
+                          actions={g.own && !g.repository ? ownActions(p) : undefined}
                         />
                       ))}
                     </ul>
@@ -426,6 +467,7 @@ export function LibraryPanel() {
       </p>
     </aside>
     {genericOpen && <GenericIcDialog onClose={() => setGenericOpen(false)} />}
+    {repoOpen && <PartsRepositoryDialog onClose={() => setRepoOpen(false)} />}
     </>
   )
 }

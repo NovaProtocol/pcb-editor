@@ -9,6 +9,7 @@ import type { ProjectRecord, ProjectStorage, PushOutcome, SaveOutcome, StoredPro
 import { useProjectStore } from "../src/store/projectStore"
 import { useUi } from "../src/store/uiStore"
 import { serverProjectStorage } from "./storage"
+import { usePartsRepository } from "../src/store/partsRepository"
 
 // The web host's temporary agent bridge, client side. While the Agents panel is open on a project,
 // this creates a short-lived server session, polls for the agent's tool calls, runs each through
@@ -275,7 +276,7 @@ export function scopeAgentToolArgs(name: string, rawArgs: unknown, boundProjectI
  * A CallHost limited to one project. The editor's own tools still run unmodified, but every read
  * and write is checked against the bound id; there is no project creation and no export sink.
  */
-export function scopedCallHost(boundProjectId: string, storage: ProjectStorage, origin = currentOrigin(), readOnly = false): CallHost {
+export function scopedCallHost(boundProjectId: string, storage: ProjectStorage, origin = currentOrigin(), readOnly = false, repository = true): CallHost {
   const wrong = (): never => {
     throw new Error("This temporary link is limited to the open project.")
   }
@@ -306,6 +307,13 @@ export function scopedCallHost(boundProjectId: string, storage: ProjectStorage, 
   return {
     projects,
     projectUrl: (id: string) => `${origin.replace(/\/+$/, "")}/p/${encodeURIComponent(id)}`,
+    ...(repository && !readOnly
+      ? {
+          repository: {
+            save: (entry) => usePartsRepository.getState().save(entry),
+          },
+        }
+      : {}),
   }
 }
 

@@ -168,6 +168,32 @@ const OWN_TOOLS: McpTool[] = [
     },
     { readOnly: true },
   ),
+  tool(
+    "save_part_to_repository",
+    "Save one of this project's own parts (a part made with create_part, imported from KiCad files, a Generic IC, or a repository part copied into the project) into the shared parts repository, with its pins, footprint, properties and 3D model. Every project on this server can then find and place it. Pass part_id and optional overrides; to attach a new model file, upload its bytes first with PUT /agent/<token>/models/<sha256> and pass model_id here. Returns the repository part's id.",
+    {
+      type: "object",
+      properties: {
+        project_id: PROJECT_ID,
+        part_id: { type: "string", description: "The project part's id, from search_parts or create_part" },
+        name: { type: "string", description: "New name, when changing it" },
+        description: { type: "string", description: "New one-line description" },
+        category: { type: "string", description: "New category (Passives, Diodes, Transistors, Power, ICs, Modules, Connectors, Electromechanical)" },
+        ref_prefix: { type: "string", description: "New designator prefix, e.g. U, J, Q" },
+        footprint: { type: "string", description: "New footprint name, when changing it" },
+        props: { type: "object", description: "Properties to merge (mpn, manufacturer, datasheet, value...)", additionalProperties: { type: "string" } },
+        keywords: { type: "array", items: { type: "string" }, description: "Search keywords, replacing the existing ones" },
+        model_id: { type: "string", description: "SHA-256 of a model file already uploaded to /agent/<token>/models/<sha256>, to use as the part's model" },
+        model_name: { type: "string", description: "Display name for the model file, e.g. \"ESP32 DevKit V1.glb\"" },
+        model_format: { type: "string", enum: ["step", "obj", "wrl", "stl", "glb"], description: "Model file format, default glb" },
+        model_offset: { type: "object", description: "Millimetres to move the model: {x, y, z}", properties: { x: { type: "number" }, y: { type: "number" }, z: { type: "number" } } },
+        model_rotation: { type: "object", description: "Degrees to turn the model: {x, y, z}", properties: { x: { type: "number" }, y: { type: "number" }, z: { type: "number" } } },
+        model_scale: { type: "number", description: "Millimetres per file unit (optional)" },
+      },
+      required: ["project_id", "part_id"],
+    },
+    { readOnly: false },
+  ),
 ]
 
 /** Sakura's tool with `project_id` added to its input. */

@@ -1,4 +1,4 @@
-import { PARTS } from "./library"
+import { PARTS, repositoryPartDefs } from "./library"
 import type { PartDef } from "./types"
 
 // Parts search for the library panel and the copilot. Small enough to score every part on
@@ -249,7 +249,13 @@ function matchToken(token: Token, e: Indexed): TokenMatch {
  * matching at least half the words come back marked `partial`. An empty query lists every part.
  */
 export function searchLibrary(query: string, extraParts: PartDef[] = []): PartHit[] {
-  const parts = [...extraParts, ...PARTS]
+  const seen = new Set<string>()
+  const parts: PartDef[] = []
+  for (const part of [...extraParts, ...repositoryPartDefs(), ...PARTS]) {
+    if (seen.has(part.id)) continue
+    seen.add(part.id)
+    parts.push(part)
+  }
   const tokens = tokenize(query)
   if (!tokens.length) return parts.map((part) => ({ part, score: 0 }))
 

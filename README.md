@@ -94,6 +94,7 @@ Open `http://127.0.0.1:7095/`. The stack has two services: `app` (`pcb_editor_ap
 | `ALLOWED_HOSTS` | empty | Comma-separated extra Host names allowed beyond localhost, loopback/private IPs and `.local` |
 | `ALLOWED_ORIGINS` | empty | Comma-separated extra Origins allowed for state-changing `/api/*` and `/mcp` requests |
 | `KICAD_MODELS_SYNC_INTERVAL_MS` | `86400000` | How often cached KiCad releases are checked against KiCad's GitLab tags (daily by default; useful for tests) |
+| `PARTS_SEED_DIR` | `server/seed` beside the bundle | Directory whose `parts-repository.json` and `models/` seed a fresh parts repository (first start only; an existing repository is read as stored) |
 
 Building and running without Docker:
 
@@ -113,15 +114,29 @@ The server keeps each KiCad library STEP file it fetches at `DATA_DIR/kicad-mode
 
 A daily check (once on startup if due, then every 24 hours) looks up the GitLab tag commit for each release present in the cache. The first check for a release only records its baseline commit, downloading nothing. Later checks do nothing for a release whose commit is unchanged; if the commit changed, only that release's cached files are revalidated with conditional requests using their stored ETags (`If-None-Match`): a 304 leaves the file as it is, and a 200 replaces just that file. Any error keeps the old file and leaves the release commit unadvanced so the next day's check retries it. Cached files are never pruned or deleted.
 
-### Packaged built-in 3D models
+### Shared parts repository
 
-The web host ships built-in 3D models for parts KiCad's 3D library has no model of, such as the radial 2.5 mm capacitor, trimmer potentiometer, CR2032 holder, micro-USB B receptacle, EG1218 slide switch, 0.96 inch I2C OLED, and the Arduino Nano, ESP32 DevKit V1, ESP32-DevKitC, WeMos D1 Mini and XIAO ESP32C3 boards. The manifest (`src/model/customModels.json`) registers them globally for every project, and the host serves each GLB read-only by the SHA-256 of its bytes, shipped in `public/builtin-models` and copied to `WEB_DIR/builtin-models` by the web build. Models already mapped from KiCad's library are unchanged, and a project's own model assignment still takes priority.
+The web host keeps a shared parts repository: parts and their 3D models that every project on the server can search and place. It lives under `DATA_DIR` as `parts-repository.json` (part definitions, footprints, symbols, model assignments and mount variants) with model files under `models/<sha256>`. On first start with an empty data directory the server copies the bundled seed (`server/seed`, also in the image) into `DATA_DIR`: 20 parts missing from KiCad's 3D library and the built-in library, such as the radial 2.5 mm capacitor, trimmer potentiometer, CR2032 holder, micro-USB B receptacle, EG1218 slide switch, DC barrel jack, electrolytic capacitor, 5 mm and 5.08 mm screw terminals, SSOP-24 package, and the Arduino Nano, ESP32 DevKit V1, ESP32-DevKitC, WeMos D1 Mini and XIAO ESP32C3 boards with their models and mount variants (26 GLBs in all). The seed is a starting point only: later restarts read the stored repository, so added, edited or removed parts persist and are never overwritten or pruned by the seed.
 
-A manifest entry may add an optional `mount` (`pins_over`, `female_socket` or `ic_socket`) to register a mounted variant for the same part and footprint; its model file is drawn in the mounted pose as authored, and a project's own model or the unmounted entry still resolves as before. The part editor and Inspector also offer the mounting modes directly: pins under (the default), pins over (flipped and seated on the board top), on a 2.54 mm female socket, and on a DIP IC socket (DIP footprints only). Socket strips and IC socket rails are procedural 3D-view geometry, while the mount's placement applies to the 3D view, PNG renders, STEP and KiCad/Altium exports alike. The built-in models include mounted variants for the six module boards, authored on pin headers and on a female socket.
+In the editor, the Parts panel has a **Parts repository** button showing its count and opening a dialog to place or remove repository parts and add or update them from the project's own parts. Repository parts also appear in the library list under **Parts repository** and in `search_parts`. Placing one copies the part, footprint, model and mount variants into the project, so the project keeps working from its own copy if the repository entry later changes; a project's own model assignment still takes priority. The Part editor saves the current part (with its edits and model) into the repository with **Save to repository**.
+
+A part can carry an optional mount (`pins_over`, `female_socket` or `ic_socket`) for a mounted variant of its model; its model file is drawn in the mounted pose as authored, and the unmounted model still resolves as before. The six module boards include mounted variants on pin headers and on a female socket. The part editor and Inspector also offer the mounting modes directly: pins under (the default), pins over (flipped and seated on the board top), on a 2.54 mm female socket, and on a DIP IC socket (DIP footprints only). Socket strips and IC socket rails are procedural 3D-view geometry, while the mount's placement applies to the 3D view, PNG renders, STEP and KiCad/Altium exports alike.
+
+#### Parts repository REST API
+
+| Method and path | Purpose |
+|---|---|
+| `GET /api/parts` | List repository entries (`id`, `spec`, `footprints`, `symbols`, `model`, `mountModels`, timestamps) |
+| `POST /api/parts` | Save a new entry from its JSON definition; 201 with the stored entry; 400 on invalid data |
+| `GET /api/parts/:id` | Read one entry; 404 when absent |
+| `PUT /api/parts/:id` | Save or replace one entry (`:id` must match the entry id); the referenced model file must already be uploaded |
+| `DELETE /api/parts/:id` | Remove one entry from the repository (projects keep their own copies); 404 when absent |
+| `PUT /api/models/:id` | Upload raw model bytes under their lowercase hex SHA-256 id; the server verifies the hash |
+| `GET /api/models/:id` | Download model bytes stored under `DATA_DIR/models/<id>`; 404 when absent |
 
 ### Parts library and connectors
 
-The built-in library has 260 parts, 236 of them connectors: single-row and dual-row male pin headers, female headers/sockets, ISP and GPIO headers, DIP IC sockets in narrow 7.62 mm and wide 15.24 mm rows, JST PH, XH, SH, GH and EH wire-to-board connectors in vertical and right-angle versions, Qwiic / STEMMA QT, USB-C and Micro-USB B receptacles, a DC barrel jack, a microSD socket, screw terminals, and Phoenix MKDS, PT, MC and MSTBA terminal blocks. Models and footprints exist where the packaged built-ins or KiCad's library supply them; import KiCad parts or use the Generic IC builder below for anything else. Search covers series names, pin counts, values/packages and terms such as `female header`, `ic socket` and `holder`.
+The built-in library has 260 parts, 236 of them connectors: single-row and dual-row male pin headers, female headers/sockets, ISP and GPIO headers, DIP IC sockets in narrow 7.62 mm and wide 15.24 mm rows, JST PH, XH, SH, GH and EH wire-to-board connectors in vertical and right-angle versions, Qwiic / STEMMA QT, USB-C and Micro-USB B receptacles, a DC barrel jack, a microSD socket, screw terminals, and Phoenix MKDS, PT, MC and MSTBA terminal blocks. Models and footprints exist where the shared parts repository or KiCad's library supply them; import KiCad parts or use the Generic IC builder below for anything else. Search covers series names, pin counts, values/packages and terms such as `female header`, `ic socket` and `holder`.
 
 ### Generic IC builder
 
@@ -141,8 +156,13 @@ All paths are relative to the site root (for example `http://127.0.0.1:7095`). J
 | `PUT /api/projects/:id` | Replace a project from `{"baseRevision", "record"}`; returns a `SaveOutcome` (409 on revision conflict) |
 | `GET /api/projects/:id/changes?after=N` | Batches after revision `N`, or `{"type":"reset"}`, `{"type":"gone"}` or null |
 | `DELETE /api/projects/:id` | Delete a project |
+| `GET /api/parts` | List the shared parts repository (also see **Shared parts repository** above) |
+| `POST /api/parts` | Save a new repository part from its JSON entry; 201 with the stored entry |
+| `GET /api/parts/:id` | Read one repository part; 404 when absent |
+| `PUT /api/parts/:id` | Save or replace one repository part (`:id` must match) |
+| `DELETE /api/parts/:id` | Remove one repository part; 404 when absent |
 | `PUT /api/models/:id` | Store raw model bytes under their lowercase hex SHA-256 id; the server verifies the hash |
-| `GET /api/models/:id` | Download model bytes from the user's model store, or the packaged built-in model under `WEB_DIR/builtin-models/<id>.<format>`; 404 when neither has it |
+| `GET /api/models/:id` | Download stored model bytes from `DATA_DIR/models/<id>`; 404 when absent |
 | `GET /api/kicad-models/status` | Read-only JSON: `lastCheckAt`, `lastSuccessAt`, `lastError`, total `cachedCount`/`cachedBytes`, and per-release `refCommit`, `checkedAt`, `cachedCount`, `cachedBytes` |
 | `GET /api/kicad-models/:release/:Library.3dshapes/:file.step` | Serve a KiCad 3D library STEP model from the cache, fetching and caching it once on a miss; 400 invalid id, 404 not in KiCad's library, 502/504 upstream failure |
 
@@ -174,6 +194,10 @@ curl -s -X DELETE http://127.0.0.1:7095/api/projects/<id>
 sha256sum model.step
 curl -s -X PUT --data-binary @model.step http://127.0.0.1:7095/api/models/<sha256>
 curl -s http://127.0.0.1:7095/api/models/<sha256> -o model.step
+
+# shared parts repository (seeded on first boot; add a part after uploading its model)
+curl -s http://127.0.0.1:7095/api/parts
+curl -s http://127.0.0.1:7095/api/parts/radial_capacitor_2_5_mm-s1ifu3
 
 # KiCad 3D library models, cached by the server on first fetch
 curl -s http://127.0.0.1:7095/api/kicad-models/status
@@ -210,8 +234,8 @@ The web editor can hand an agent a temporary link to the project that is open in
 
 - **Live only while the editor is open.** Opening the panel creates an in-memory session on the server and shows the link. The browser checks in with a heartbeat and polls for tool calls while the Agents panel is open on that project. Closing the panel, clicking **Stop sharing**, switching to another project, leaving the page, or a missed heartbeat revokes or expires the link; pending tool calls fail. Each open tab/project has its own independent live session (up to 64; the oldest is replaced beyond that), so starting another link does not end an existing one. Sessions are kept in server memory only and are gone after a restart. The panel reports the real end reason (expired, revoked, replaced, or server restarted) rather than calling every end expired.
 - **Works with browser-based agents too.** `/agent/<token>/*` sends CORS headers and answers `OPTIONS` preflight with 204 (no token validation, no credentials; the link token is the bearer capability), so a browser-based or extension agent can call it with `fetch`. Admin `/api/*` routes have no CORS headers.
-- **Bound to one project.** The link reaches only the project that was open when sharing started; there are no list, create, delete, export or admin tools on it, and another project id is refused. It can read the project, its changes and the design and topic guides (`read_guide`), search parts and run the project tools; it cannot change which project it is bound to.
-- **Limited to your access.** When the open project is view-only for you, the session is created read-only: `GET /tools` lists only `read_guide`, `get_design`, `get_wiring`, `search_parts`, `run_checks`, `simulate` and `look`, and edit, rename and project replacement calls return 403.
+- **Bound to one project.** The link reaches only the project that was open when sharing started; there are no list, create, delete, export or admin tools on it, and another project id is refused. It can read the project, its changes and the design and topic guides (`read_guide`), search parts and run the project tools; it cannot change which project it is bound to. It can also read the shared parts repository and, on a writable link, upload model files and add, update or remove repository parts (or call `save_part_to_repository` with a project part id).
+- **Limited to your access.** When the open project is view-only for you, the session is created read-only: `GET /tools` lists only `read_guide`, `get_design`, `get_wiring`, `search_parts`, `run_checks`, `simulate` and `look`, and edit, rename, project replacement and repository writes return 403.
 - **Runs the editor's own project tools in the browser.** While the session is live, the browser executes the agent's tool calls with the same tools the editor uses, so `look` draws real schematic, PCB and 3D pictures and edits land in the project. Results (text plus any base64 images) go back to the waiting HTTP request. Unknown, admin and out-of-scope tools are refused; a tool call that isn't answered in time returns 504.
 - **Self-describing link.** `GET /agent/<token>` returns JSON (or Markdown with `Accept: text/markdown`) listing the bound project, scope, expiry, endpoints and `curl` examples. `GET /agent/<token>/tools` lists the available tools and their arguments; `project_id` is filled in automatically.
 
@@ -235,6 +259,13 @@ Agent API (the link token; unknown token 401, ended/revoked/expired link 410):
 | `GET /agent/:token/changes?after=N` | Poll changes to the bound project after revision `N` |
 | `GET /agent/:token/tools` | List the allowed project tools with schemas |
 | `POST /agent/:token/tools/:name` | Run a project tool; waits for the open editor's answer and returns `{"result", "isError"?, "images"?}` |
+| `GET /agent/:token/parts` | List the shared parts repository |
+| `POST /agent/:token/parts` | Add a repository part; 201 with the stored entry; 403 on a read-only link |
+| `GET /agent/:token/parts/:id` | Read one repository part; 404 when absent |
+| `PUT /agent/:token/parts/:id` | Save or replace a repository part; 403 on a read-only link |
+| `DELETE /agent/:token/parts/:id` | Remove a repository part; 403 on a read-only link |
+| `GET /agent/:token/models/:sha256` | Download stored model bytes by their SHA-256 |
+| `PUT /agent/:token/models/:sha256` | Upload raw model bytes (verified against the SHA-256 id, 45 MB limit); 403 on a read-only link |
 
 Start sharing in the UI and copy the link, then:
 
@@ -270,6 +301,12 @@ curl -s -X POST http://127.0.0.1:7095/agent/<token>/tools/search_parts \
   -H 'content-type: application/json' --data-binary '{"query":"10k 0603"}'
 curl -s -X POST http://127.0.0.1:7095/agent/<token>/tools/run_checks \
   -H 'content-type: application/json' --data-binary '{}'
+
+# read the shared parts repository, upload a model and add a part (writable link only)
+curl -s http://127.0.0.1:7095/agent/<token>/parts
+curl -s -X PUT --data-binary @model.glb http://127.0.0.1:7095/agent/<token>/models/<sha256>
+curl -s -X POST http://127.0.0.1:7095/agent/<token>/parts \
+  -H 'content-type: application/json' --data-binary @part-entry.json
 
 # rename the bound project (project_id is filled in automatically)
 curl -s -X POST http://127.0.0.1:7095/agent/<token>/tools/update_project \

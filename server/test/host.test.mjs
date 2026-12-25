@@ -2,7 +2,7 @@ import assert from "node:assert/strict"
 import { spawn } from "node:child_process"
 import { createHash } from "node:crypto"
 import http from "node:http"
-import { mkdir, mkdtemp, rm, stat, writeFile } from "node:fs/promises"
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises"
 import net from "node:net"
 import os from "node:os"
 import path from "node:path"
@@ -378,23 +378,66 @@ async function main() {
     assert.equal(badModel.status, 400)
     check("model file put/get and SHA-256 check")
 
-    const builtinBytes = Buffer.from("glTF packaged builtin model bytes\n")
-    const builtinId = createHash("sha256").update(builtinBytes).digest("hex")
-    const builtinDir = path.join(WEB_DIR, "builtin-models")
-    const builtinFile = path.join(builtinDir, `${builtinId}.glb`)
-    const builtinDirExisted = await stat(builtinDir).then(() => true, () => false)
-    await mkdir(builtinDir, { recursive: true })
-    await writeFile(builtinFile, builtinBytes)
-    try {
-      const gotBuiltin = await fetch(`${base}/api/models/${builtinId}`)
-      assert.equal(gotBuiltin.status, 200)
-      assert.match(gotBuiltin.headers.get("content-type") ?? "", /gltf-binary|octet-stream/)
-      assert.deepEqual(Buffer.from(await gotBuiltin.arrayBuffer()), builtinBytes)
-    } finally {
-      await rm(builtinFile, { force: true })
-      if (!builtinDirExisted) await rm(builtinDir, { recursive: true, force: true })
+    // The shared parts repository is seeded once into a fresh DATA_DIR, and its model files are served from /api/models.
+    const seededParts = await jsonRequest(`${base}/api/parts`)
+    assert.equal(seededParts.status, 200)
+    assert.equal(seededParts.body.length, 20)
+    const seededEsp = seededParts.body.find((p) => p.id === "esp32_devkit_v1-1sqvof")
+    assert.ok(seededEsp)
+    assert.equal(seededEsp.spec.name, "ESP32 DevKit V1")
+    assert.ok(seededEsp.mountModels?.female_socket)
+    const seededModel = await fetch(`${base}/api/models/${seededEsp.model.id}`)
+    assert.equal(seededModel.status, 200)
+    assert.equal(Buffer.from(await seededModel.arrayBuffer()).subarray(0, 4).toString("latin1"), "glTF")
+    const seededMissing = await fetch(`${base}/api/models/${"0".repeat(64)}`)
+    assert.equal(seededMissing.status, 404)
+    check("parts repository seeded with parts and models, served from DATA_DIR")
+
+    // Upload a model file and save a repository part that uses it, update, read and delete it.
+    const customModelBytes = Buffer.from("glTF custom repository model bytes\n")
+    const customModelId = createHash("sha256").update(customModelBytes).digest("hex")
+    const customModelPut = await fetch(`${base}/api/models/${customModelId}`, { method: "PUT", body: customModelBytes })
+    assert.equal(customModelPut.status, 200)
+    const repoSpec = {
+      id: "test_repo_part-abc123",
+      name: "Test Repo Part",
+      description: "A repository test part",
+      category: "ICs",
+      refPrefix: "U",
+      footprint: "soic8",
+      pins: Array.from({ length: 8 }, (_, i) => ({ number: String(i + 1), name: `P${i + 1}`, kind: "passive" })),
+      props: { mpn: "TEST-REPO" },
     }
-    check("packaged builtin model GET fallback")
+    const repoEntry = {
+      id: repoSpec.id,
+      spec: repoSpec,
+      model: { source: "file", id: customModelId, name: "test.glb", format: "glb", origin: "model", offset: { x: 0, y: 0, z: 0 }, rotation: { x: 0, y: 0, z: 0 }, scale: 1000 },
+    }
+    const savedPart = await jsonRequest(`${base}/api/parts/${repoSpec.id}`, {
+      method: "PUT",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify(repoEntry),
+    })
+    assert.equal(savedPart.status, 200)
+    assert.equal(savedPart.body.id, repoSpec.id)
+    assert.equal(savedPart.body.model.id, customModelId)
+    const partsAfter = await jsonRequest(`${base}/api/parts`)
+    assert.equal(partsAfter.body.length, 21)
+    const onePart = await jsonRequest(`${base}/api/parts/${repoSpec.id}`)
+    assert.equal(onePart.status, 200)
+    assert.equal(onePart.body.spec.name, "Test Repo Part")
+    const missingModelEntry = { ...repoEntry, id: "missing_model-abc123", spec: { ...repoSpec, id: "missing_model-abc123" }, model: { ...repoEntry.model, id: "f".repeat(64) } }
+    const refusedPart = await jsonRequest(`${base}/api/parts`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify(missingModelEntry),
+    })
+    assert.equal(refusedPart.status, 400)
+    assert.match(refusedPart.body.error, /uploaded|not uploaded/i)
+    const deletedPart = await jsonRequest(`${base}/api/parts/${repoSpec.id}`, { method: "DELETE" })
+    assert.equal(deletedPart.status, 200)
+    assert.equal((await jsonRequest(`${base}/api/parts`)).body.length, 20)
+    check("parts repository REST save, validation, list, get and delete")
 
     const kicadId = "10.0.7/Resistor_SMD.3dshapes/R_0603_1608Metric.step"
     const kicadBytes = Buffer.from("ISO-10303-21;\nHEADER;\nENDSEC;\nEND-ISO-10303-21;\n")
@@ -495,6 +538,8 @@ async function main() {
     assert.equal(typeof root.body.expiresAt, "string")
     assert.ok(root.body.endpoints.some((e) => e.path.endsWith("/project")))
     assert.ok(root.body.endpoints.some((e) => e.path.endsWith("/tools")))
+    assert.ok(root.body.endpoints.some((e) => e.path.endsWith("/parts")))
+    assert.ok(root.body.endpoints.some((e) => e.path.endsWith("/models/<sha256>")))
     const examplesText = root.body.examples.join("\n")
     assert.match(examplesText, /curl/)
     for (const name of ["look", "get_wiring", "search_parts", "run_checks", "get_design", "read_guide"]) assert.match(examplesText, new RegExp(name))
@@ -517,6 +562,7 @@ async function main() {
     assert.match(preflight.headers["access-control-allow-methods"], /GET/)
     assert.match(preflight.headers["access-control-allow-methods"], /POST/)
     assert.match(preflight.headers["access-control-allow-methods"], /PUT/)
+    assert.match(preflight.headers["access-control-allow-methods"], /DELETE/)
     assert.match(preflight.headers["access-control-allow-methods"], /OPTIONS/)
     assert.equal(preflight.headers["access-control-allow-headers"], "content-type, accept, authorization")
     assert.equal(preflight.headers["access-control-allow-credentials"], undefined)
@@ -554,12 +600,44 @@ async function main() {
     const toolsRead = await agentGet(`${agentSession.path}/tools`)
     assert.equal(toolsRead.status, 200)
     const toolNames = toolsRead.body.tools.map((t) => t.name)
-    for (const name of ["look", "get_design", "get_wiring", "search_parts", "run_checks", "simulate", "update_project", "read_guide"]) assert.ok(toolNames.includes(name), `tool ${name} should be listed`)
+    for (const name of ["look", "get_design", "get_wiring", "search_parts", "run_checks", "simulate", "update_project", "read_guide", "save_part_to_repository"]) assert.ok(toolNames.includes(name), `tool ${name} should be listed`)
     for (const name of ["list_projects", "create_project", "delete_project", "export_files"]) assert.ok(!toolNames.includes(name), `tool ${name} should not be listed`)
     const listedGuide = toolsRead.body.tools.find((t) => t.name === "read_guide")
     assert.equal(listedGuide.annotations.readOnlyHint, true)
     for (const t of toolsRead.body.tools) assert.ok(!("project_id" in (t.inputSchema.properties ?? {})), `${t.name} should strip project_id`)
     check("agent project read, changes and tool catalogue")
+
+    // Agents can read and add repository parts and upload their model files; a read-only link cannot write.
+    const agentParts = await agentGet(`${toolsRead.body ? agentSession.path : ""}/parts`)
+    assert.equal(agentParts.status, 200)
+    assert.equal(agentParts.body.length, 20)
+    const agentModelId = createHash("sha256").update(Buffer.from("glTF agent model\n")).digest("hex")
+    const agentModelPut = await fetch(`${base}${agentSession.path}/models/${agentModelId}`, { method: "PUT", body: Buffer.from("glTF agent model\n") })
+    assert.equal(agentModelPut.status, 200)
+    assert.deepEqual(await agentModelPut.json(), { id: agentModelId })
+    const agentModelGet = await fetch(`${base}${agentSession.path}/models/${agentModelId}`)
+    assert.equal(agentModelGet.status, 200)
+    assert.deepEqual(Buffer.from(await agentModelGet.arrayBuffer()), Buffer.from("glTF agent model\n"))
+    const agentEntry = {
+      id: "agent_repo_part-def456",
+      spec: { ...repoSpec, id: "agent_repo_part-def456", name: "Agent Repo Part" },
+      model: { source: "file", id: agentModelId, name: "agent.glb", format: "glb", origin: "model", offset: { x: 0, y: 0, z: 0 }, rotation: { x: 0, y: 0, z: 0 }, scale: 1000 },
+    }
+    const agentPartPost = await jsonRequest(`${base}${agentSession.path}/parts`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify(agentEntry),
+    })
+    assert.equal(agentPartPost.status, 201)
+    assert.equal(agentPartPost.body.id, agentEntry.id)
+    assert.equal(agentPartPost.body.model.id, agentModelId)
+    const agentPartGet = await agentGet(`${agentSession.path}/parts/${agentEntry.id}`)
+    assert.equal(agentPartGet.status, 200)
+    assert.equal(agentPartGet.body.spec.name, "Agent Repo Part")
+    const agentPartDelete = await fetch(`${base}${agentSession.path}/parts/${agentEntry.id}`, { method: "DELETE" })
+    assert.equal(agentPartDelete.status, 200)
+    assert.equal((await jsonRequest(`${base}/api/parts`)).body.length, 20)
+    check("agent repository list, model upload, add, read and delete")
 
     const other = await callTool(base, "create_project", { name: "Other Board", description: "Not shared" })
     const otherId = other.id
@@ -737,6 +815,20 @@ async function main() {
     assert.equal(roPost.status, 403)
     assert.equal((await jsonRequest(`${base}/api/projects/${id}`)).body.revision, 5)
 
+    const roParts = await agentGet(`${readOnlySession.path}/parts`)
+    assert.equal(roParts.status, 200)
+    assert.equal(roParts.body.length, 20)
+    const roPartPost = await jsonRequest(`${base}${readOnlySession.path}/parts`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify(repoEntry),
+    })
+    assert.equal(roPartPost.status, 403)
+    const roModelPut = await fetch(`${base}${readOnlySession.path}/models/${agentModelId}`, { method: "PUT", body: Buffer.from("nope") })
+    assert.equal(roModelPut.status, 403)
+    const roSaveTool = await startAgentTool(readOnlySession.token, "save_part_to_repository", { part_id: "x" })
+    assert.equal(roSaveTool.status, 403)
+
     const roDesign = startAgentTool(readOnlySession.token, "get_design", {})
     const roPoll = await waitForRequests(readOnlySession.id, 0)
     assert.equal(roPoll.body.requests.length, 1)
@@ -799,10 +891,36 @@ async function main() {
     assert.ok(persistedSession.token)
     check("other project cleanup and session for restart test")
 
+    // A user/agent-added repository part and seed removal survive a restart (the seed is first-boot only).
+    const persistedModelBytes = Buffer.from("glTF persisted repository model\n")
+    const persistedModelId = createHash("sha256").update(persistedModelBytes).digest("hex")
+    assert.equal((await fetch(`${base}/api/models/${persistedModelId}`, { method: "PUT", body: persistedModelBytes })).status, 200)
+    const persistedPartId = "persisted_repo_part-persist1"
+    const persistedEntry = {
+      id: persistedPartId,
+      spec: { ...repoSpec, id: persistedPartId, name: "Persisted Repo Part" },
+      model: { source: "file", id: persistedModelId, name: "persisted.glb", format: "glb", origin: "model", offset: { x: 0, y: 0, z: 0 }, rotation: { x: 0, y: 0, z: 0 }, scale: 1000 },
+    }
+    assert.equal((await jsonRequest(`${base}/api/parts/${persistedPartId}`, {
+      method: "PUT",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify(persistedEntry),
+    })).status, 200)
+    assert.equal((await jsonRequest(`${base}/api/parts/trimmer_potentiometer-kwtr6p`, { method: "DELETE" })).status, 200)
+    assert.equal((await jsonRequest(`${base}/api/parts`)).body.length, 20)
+
     await server.stop()
     const port2 = await freePort()
     server = await startServer({ dataDir, port: port2, mcpEnabled: "true" })
     const base2 = server.base
+    const persistedRepo = await jsonRequest(`${base2}/api/parts`)
+    assert.equal(persistedRepo.status, 200)
+    assert.equal(persistedRepo.body.length, 20)
+    assert.ok(persistedRepo.body.some((p) => p.id === persistedPartId && p.model?.id === persistedModelId))
+    assert.equal((await jsonRequest(`${base2}/api/parts/trimmer_potentiometer-kwtr6p`)).status, 404)
+    const persistedRepoModel = await fetch(`${base2}/api/models/${persistedModelId}`)
+    assert.equal(persistedRepoModel.status, 200)
+    assert.deepEqual(Buffer.from(await persistedRepoModel.arrayBuffer()), persistedModelBytes)
     const persisted = await jsonRequest(`${base2}/api/projects/${id}`)
     assert.equal(persisted.status, 200)
     assert.equal(persisted.body.revision, 5)
@@ -816,7 +934,7 @@ async function main() {
     assert.deepEqual(Buffer.from(await persistedKicad.arrayBuffer()), kicadBytes)
     const persistedList = await callTool(base2, "list_projects", {})
     assert.equal(persistedList.length, 1)
-    check("persistence across server restart (projects and model files)")
+    check("persistence across server restart (projects, model files and edited parts repository without reseeding)")
 
     const staleToken = await jsonRequest(`${base2}${persistedSession.path}`)
     assert.ok([401, 410].includes(staleToken.status), `agent session should not survive restart, got ${staleToken.status}`)

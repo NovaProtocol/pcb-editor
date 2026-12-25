@@ -5,6 +5,7 @@ import { MCP_TOOLS, READ_ONLY_TOOLS, type McpTool } from "../../desktop/mcp/tool
 import { parseProjectFile, summarizeProject } from "../../src/model/projectFile"
 import type { ProjectRecord, SaveOutcome } from "../../src/store/storage"
 import { isJsonContentType } from "./requestGuard"
+import type { PartsRepository } from "./repository"
 
 // The ephemeral agent bridge: a temporary capability link to the one project open in the web
 // editor. Everything here lives in memory beside the running server. A browser panel creates a
@@ -103,7 +104,7 @@ function sendText(res: http.ServerResponse, status: number, body: string, type =
 
 function applyAgentCors(res: http.ServerResponse) {
   res.setHeader("access-control-allow-origin", "*")
-  res.setHeader("access-control-allow-methods", "GET, POST, PUT, OPTIONS")
+  res.setHeader("access-control-allow-methods", "GET, POST, PUT, DELETE, OPTIONS")
   res.setHeader("access-control-allow-headers", "content-type, accept, authorization")
   res.setHeader("access-control-max-age", "600")
 }
@@ -319,7 +320,10 @@ export class AgentBridge {
   private readonly sweepTimer: ReturnType<typeof setInterval>
   private closed = false
 
-  constructor(private readonly folder: ProjectFolder) {
+  constructor(
+    private readonly folder: ProjectFolder,
+    private readonly repository?: PartsRepository,
+  ) {
     const sweepMs = Math.max(25, Math.min(Math.floor(this.ttlMs / 4), 1000))
     this.sweepTimer = setInterval(() => this.sweep(), sweepMs)
     this.sweepTimer.unref?.()
@@ -585,6 +589,96 @@ export class AgentBridge {
         return
       }
 
+      if (rest === "parts") {
+        if (req.method === "GET") {
+          sendJson(res, 200, this.repository?.list() ?? [])
+          return
+        }
+        if (req.method === "POST") {
+          if (session.readOnly) throw new AgentError(403, "This link is read-only and cannot change the parts repository.")
+          if (!this.repository) throw new AgentError(503, "The parts repository is not available on this server.")
+          const body = await readJson(req)
+          try {
+            sendJson(res, 201, await this.repository.save(body))
+          } catch (error) {
+            throw new AgentError(400, error instanceof Error ? error.message : String(error))
+          }
+          return
+        }
+        return sendJson(res, 405, { error: "Method not allowed." })
+      }
+
+      if (rest.startsWith("parts/")) {
+        let id: string
+        try {
+          id = decodeURIComponent(rest.slice("parts/".length))
+        } catch {
+          throw new AgentError(400, "Invalid repository part id.")
+        }
+        if (!/^[A-Za-z0-9@_.-]+$/.test(id)) throw new AgentError(400, "Invalid repository part id.")
+        if (req.method === "GET") {
+          if (!this.repository) throw new AgentError(503, "The parts repository is not available on this server.")
+          const entry = this.repository.get(id)
+          if (!entry) throw new AgentError(404, "Repository part not found.")
+          sendJson(res, 200, entry)
+          return
+        }
+        if (req.method === "PUT") {
+          if (session.readOnly) throw new AgentError(403, "This link is read-only and cannot change the parts repository.")
+          if (!this.repository) throw new AgentError(503, "The parts repository is not available on this server.")
+          const body = await readJson(req)
+          try {
+            sendJson(res, 200, await this.repository.save(body, id))
+          } catch (error) {
+            throw new AgentError(400, error instanceof Error ? error.message : String(error))
+          }
+          return
+        }
+        if (req.method === "DELETE") {
+          if (session.readOnly) throw new AgentError(403, "This link is read-only and cannot change the parts repository.")
+          if (!this.repository) throw new AgentError(503, "The parts repository is not available on this server.")
+          const removed = await this.repository.remove(id)
+          if (!removed) throw new AgentError(404, "Repository part not found.")
+          sendJson(res, 200, { ok: true })
+          return
+        }
+        return sendJson(res, 405, { error: "Method not allowed." })
+      }
+
+      if (rest.startsWith("models/")) {
+        let id: string
+        try {
+          id = decodeURIComponent(rest.slice("models/".length))
+        } catch {
+          throw new AgentError(400, "A model file id is the lowercase hex SHA-256 of its bytes.")
+        }
+        if (!/^[a-f0-9]{64}$/.test(id)) throw new AgentError(400, "A model file id is the lowercase hex SHA-256 of its bytes.")
+        if (!this.repository) throw new AgentError(503, "The model repository is not available on this server.")
+        if (req.method === "GET") {
+          const bytes = await this.repository.getModel(id)
+          if (!bytes) throw new AgentError(404, "Model file not found.")
+          res.writeHead(200, {
+            "content-type": "application/octet-stream",
+            "content-length": bytes.length,
+            "cache-control": "public, max-age=31536000, immutable",
+          })
+          res.end(bytes)
+          return
+        }
+        if (req.method === "PUT") {
+          if (session.readOnly) throw new AgentError(403, "This link is read-only and cannot upload models.")
+          const bytes = await readBody(req, 45 * 1024 * 1024)
+          try {
+            await this.repository.putModel(id, bytes)
+          } catch (error) {
+            throw new AgentError(400, error instanceof Error ? error.message : String(error))
+          }
+          sendJson(res, 200, { id })
+          return
+        }
+        return sendJson(res, 405, { error: "Method not allowed." })
+      }
+
       if (rest === "project") {
         if (req.method === "GET") {
           const stored = await this.folder.load(session.projectId)
@@ -824,6 +918,15 @@ export class AgentBridge {
       { method: "GET", path: `/agent/${linkToken}/project`, description: "The bound project's full stored file and metadata." },
       ...(readOnly ? [] : [{ method: "PUT", path: `/agent/${linkToken}/project`, description: "Replace the bound project's file (record or content plus optional baseRevision)." }]),
       { method: "GET", path: `/agent/${linkToken}/changes?after=N`, description: "Changes applied to the bound project after revision N." },
+      { method: "GET", path: `/agent/${linkToken}/parts`, description: "List the shared parts repository (parts available to every project on this server)." },
+      ...(readOnly ? [{ method: "GET", path: `/agent/${linkToken}/parts/<id>`, description: "Read one repository part and its 3D model reference." }] : [
+        { method: "POST", path: `/agent/${linkToken}/parts`, description: "Add or replace a repository part entry with JSON (spec, footprints, symbols, model, mountModels). The part becomes available to every project." },
+        { method: "GET", path: `/agent/${linkToken}/parts/<id>`, description: "Read one repository part and its 3D model reference." },
+        { method: "PUT", path: `/agent/${linkToken}/parts/<id>`, description: "Replace a repository part entry by id with JSON." },
+        { method: "DELETE", path: `/agent/${linkToken}/parts/<id>`, description: "Remove a repository part by id. Existing projects keep their own copy." },
+      ]),
+      { method: "GET", path: `/agent/${linkToken}/models/<sha256>`, description: "Download a model file from the server's model store by the SHA-256 of its bytes." },
+      ...(readOnly ? [] : [{ method: "PUT", path: `/agent/${linkToken}/models/<sha256>`, description: "Upload raw model file bytes (GLB/STEP/STL/OBJ/WRL) named by their lowercase hex SHA-256, before saving a repository part that references the file." }]),
       { method: "GET", path: `/agent/${linkToken}/tools`, description: "The project tools available through this link, with input schemas." },
       { method: "POST", path: `/agent/${linkToken}/tools/<name>`, description: `Run one project tool with JSON arguments. ${field} is filled in and bound to this project.` },
     ]
@@ -869,8 +972,8 @@ export class AgentBridge {
     const guideExample = 'POST /tools/read_guide with {"topic":"design"} (or a topic name) for the design guide and topic guides: the same rules the editor tools follow.'
     const access = readOnly ? "temporary read-only access" : "temporary access"
     const instructions = readOnly
-      ? `You have ${access} to one Cherry Blossom project: "${session.project.name}" (${session.projectId}). Work only on this project. Use GET /tools to learn the available read-only tools and their arguments, then POST arguments as JSON to /tools/<name>. Call get_design before reviewing a design; use look for pictures of the schematic, PCB or 3D board, get_wiring for coordinates, search_parts for available parts, run_checks for checks, simulate for simulation. Read the design guide or a topic guide with POST /tools/read_guide {"topic":"design"} (or another topic name). This link is read-only: it can read the project and its changes, but edits, renames and project replacement are refused. Do not try to read, create, list or delete other projects; this link cannot reach them. The link is temporary: it works only while the user's editor panel stays open on this project. It ends on panel close, project switch, page unload, revoke, or when the editor stops checking in.`
-      : `You have ${access} to one Cherry Blossom project: "${session.project.name}" (${session.projectId}). Work only on this project. Use GET /tools to learn the available project-scoped tools and their arguments, then POST arguments as JSON to /tools/<name>. Call get_design before editing an existing design; use look for pictures of the schematic, PCB or 3D board, get_wiring for coordinates, search_parts for available parts, run_checks for checks, simulate for simulation. Read the design guide or a topic guide with POST /tools/read_guide {"topic":"design"} (or another topic name). Use the edit tools to change the project. The open editor applies edits live. Do not try to read, create, list or delete other projects; this link cannot reach them. The link is temporary: it works only while the user's editor panel stays open on this project. It ends on panel close, project switch, page unload, revoke, or when the editor stops checking in.`
+      ? `You have ${access} to one Cherry Blossom project: "${session.project.name}" (${session.projectId}). Work only on this project. Use GET /tools to learn the available read-only tools and their arguments, then POST arguments as JSON to /tools/<name>. Call get_design before reviewing a design; use look for pictures of the schematic, PCB or 3D board, get_wiring for coordinates, search_parts for available parts, run_checks for checks, simulate for simulation. Read the design guide or a topic guide with POST /tools/read_guide {"topic":"design"} (or another topic name). GET /parts reads the shared parts repository. This link is read-only: it can read the project, its changes and the repository, but edits, renames, project replacement and repository changes are refused. Do not try to read, create, list or delete other projects; this link cannot reach them. The link is temporary: it works only while the user's editor panel stays open on this project. It ends on panel close, project switch, page unload, revoke, or when the editor stops checking in.`
+      : `You have ${access} to one Cherry Blossom project: "${session.project.name}" (${session.projectId}). Work only on this project. Use GET /tools to learn the available project-scoped tools and their arguments, then POST arguments as JSON to /tools/<name>. Call get_design before editing an existing design; use look for pictures of the schematic, PCB or 3D board, get_wiring for coordinates, search_parts for available parts, run_checks for checks, simulate for simulation. Read the design guide or a topic guide with POST /tools/read_guide {"topic":"design"} (or another topic name). Use the edit tools to change the project. The open editor applies edits live. A shared parts repository is available at /parts (GET list, POST/PUT add or update, DELETE remove); upload a part's model file bytes to PUT /models/<sha256> first when it is not on the server yet. Repository parts are visible to every project on this server. Do not try to read, create, list or delete other projects; this link cannot reach them. The link is temporary: it works only while the user's editor panel stays open on this project. It ends on panel close, project switch, page unload, revoke, or when the editor stops checking in.`
     return {
       name: "Cherry Blossom temporary agent access",
       instructions,

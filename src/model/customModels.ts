@@ -1,13 +1,11 @@
-import MANIFEST from "./customModels.json"
 import { registerLibraryModels } from "./libraryModels"
 import { MODEL_FORMATS } from "./models3d"
 import { MODEL_MOUNTS } from "./mounts"
 import type { Model3D, Model3DFormat, ModelAssignment, ModelMount } from "./types"
 
-// The packaged built-in 3D models of the web host: custom GLB/STEP/STL/OBJ/WRL files shipped with
-// the app for parts KiCad's library has no model of. The manifest says which part on which
-// footprint is drawn with which file; `server.ts` serves the files by their SHA-256 id from
-// `WEB_DIR/builtin-models` when they are not in the user's model store.
+// Parsing for a list of model assignments (a manifest of `{ models: [{ part, footprint, model }] }`):
+// used by tests and any host that registers model placements at runtime. Nothing is shipped
+// pre-filled in the app; parts and their models live in the shared parts repository.
 
 const SHA256 = /^[a-f0-9]{64}$/
 
@@ -88,7 +86,7 @@ export function parseCustomModelManifest(raw: unknown): ModelAssignment[] {
   })
 }
 
-/** Registers the manifest's packaged built-in models on the library lookup. */
-export function registerCustomModels(raw: unknown = MANIFEST): void {
+/** Registers a parsed manifest's model assignments on the library lookup. */
+export function registerCustomModels(raw: unknown): void {
   registerLibraryModels(parseCustomModelManifest(raw))
 }

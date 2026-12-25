@@ -2,18 +2,20 @@ import { ExternalLink, Plus, Trash2, X } from "lucide-react"
 import { lazy, Suspense, useEffect, useMemo, useRef, useState, type ReactNode } from "react"
 import { SymbolBody } from "../editor/schematic/SymbolView"
 import { PCB } from "../editor/theme"
-import { buildCustomPart, CUSTOM_CATEGORIES, CUSTOM_SYMBOLS, customPartProblems } from "../model/customParts"
+import { buildCustomPart, CUSTOM_CATEGORIES, CUSTOM_SYMBOLS, customPartId, customPartProblems } from "../model/customParts"
 import { getFootprint, isValidFootprint, registerProjectFootprints } from "../model/footprints"
 import { CATEGORIES } from "../model/library"
 import { libraryModel } from "../model/libraryModels"
 import { modelAssignment } from "../model/models3d"
 import { partSourceLine } from "../model/partSource"
 import { hasFieldPlaces, symbolOf } from "../model/symbolDrawing"
-import { draftChanged, draftOf, editPart, normalizeDraft, partUsers, physicalChanges, sameModel, type PartDraft } from "../model/projectParts"
+import { repositoryEntryFromSpec } from "../model/partsRepository"
+import { draftChanged, draftOf, editPart, editedSource, normalizeDraft, partUsers, physicalChanges, sameModel, type PartDraft } from "../model/projectParts"
 import { useOf } from "../model/sheets"
 import type { CustomPartSpec, FootprintDef, Model3D, PadDef, PartCategory, PartDef, PinDef, PinSide } from "../model/types"
 import { getConnectivity } from "../store/analysis"
 import { projectApi, useProjectStore } from "../store/projectStore"
+import { usePartsRepository } from "../store/partsRepository"
 import { uiApi, useUi } from "../store/uiStore"
 import { Button, Field, IconButton, Segmented } from "../ui/controls"
 import { dropdownOpen } from "../ui/keys"
@@ -206,6 +208,8 @@ function PartEditorBody({ spec, askRemove, startTab }: { spec: CustomPartSpec; a
   const [removing, setRemoving] = useState(askRemove && !readOnly)
   /** The 3D model chosen in the draft; undefined while the user hasn't chosen, and the part keeps what it has. */
   const [chosenModel, setChosenModel] = useState<Model3D | null | undefined>(undefined)
+  const repositoryEntries = usePartsRepository((s) => s.entries)
+  const [savingRepository, setSavingRepository] = useState(false)
   const set = (patch: Partial<Form>) => {
     setForm((f) => ({ ...f, ...patch }))
     setRefused(null)
@@ -270,6 +274,25 @@ function PartEditorBody({ spec, askRemove, startTab }: { spec: CustomPartSpec; a
     if (res.moved.length) uiApi().showNotice(`${normalized.name} saved. The pins of ${listed(res.moved)} moved with its symbol: check their wires.${pads}`)
     else if (pads) uiApi().showNotice(`${normalized.name} saved.${pads}`, "info")
   }
+  const saveToRepository = async () => {
+    if (savingRepository || problems.length) return
+    setSavingRepository(true)
+    setRefused(null)
+    try {
+      const source = changed ? editedSource(spec.source, physicalChanges(draftOf(spec), normalized)) : spec.source
+      const repoSpec: CustomPartSpec = { ...normalized, id: customPartId(normalized), ...(source && { source }) }
+      const entry = repositoryEntryFromSpec(project, repoSpec, model)
+      const saved = await usePartsRepository.getState().save(entry)
+      uiApi().showNotice(`${saved.spec.name} saved to the parts repository. Every project on this server can find it.`)
+    } catch (error) {
+      setRefused([`Couldn't save to the parts repository: ${error instanceof Error ? error.message : String(error)}`])
+    } finally {
+      setSavingRepository(false)
+    }
+  }
+  const repoSpec = { ...normalized, id: customPartId(normalized) }
+  const inRepository = repositoryEntries.some((e) => e.id === repoSpec.id)
+
   const remove = () => {
     close()
     removeProjectParts([spec.id])
@@ -440,6 +463,9 @@ function PartEditorBody({ spec, askRemove, startTab }: { spec: CustomPartSpec; a
           ) : (
             <>
               <Button onClick={close}>Cancel</Button>
+              <Button onClick={() => void saveToRepository()} disabled={savingRepository || problems.length > 0 || removing}>
+                {savingRepository ? "Saving…" : inRepository ? "Update in repository" : "Save to repository"}
+              </Button>
               <Button variant="primary" onClick={save} disabled={!changed || problems.length > 0}>
                 Save
               </Button>

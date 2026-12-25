@@ -1,0 +1,2104 @@
+{
+  "version": 1,
+  "entries": [
+    {
+      "id": "radial_capacitor_2_5_mm-s1ifu3",
+      "spec": {
+        "id": "radial_capacitor_2_5_mm-s1ifu3",
+        "name": "Radial Capacitor 2.5 mm",
+        "description": "Radial ceramic/film capacitor, 2.5 mm lead pitch",
+        "category": "Passives",
+        "refPrefix": "C",
+        "footprint": "radial_p2.5mm",
+        "pins": [
+          {
+            "number": "1",
+            "name": "1",
+            "kind": "passive"
+          },
+          {
+            "number": "2",
+            "name": "2",
+            "kind": "passive"
+          }
+        ],
+        "props": {
+          "capacitance": "100nF"
+        },
+        "valueProp": "capacitance",
+        "keywords": [
+          "cap",
+          "decoupling",
+          "mlcc",
+          "farad"
+        ],
+        "symbol": "capacitor"
+      },
+      "model": {
+        "source": "file",
+        "id": "2b7eec0a8ca13d2f76c5c34977bfae6bd519568ac768f6e5d8b49dfd31778d75",
+        "name": "Radial 2.5 mm Capacitor",
+        "format": "glb",
+        "origin": "model",
+        "offset": {
+          "x": 0,
+          "y": 0,
+          "z": 0
+        },
+        "rotation": {
+          "x": 0,
+          "y": 0,
+          "z": 0
+        },
+        "scale": 1000
+      }
+    },
+    {
+      "id": "trimmer_potentiometer-kwtr6p",
+      "spec": {
+        "id": "trimmer_potentiometer-kwtr6p",
+        "name": "Trimmer Potentiometer",
+        "description": "Trimmer potentiometer with wiper, 3 pins",
+        "category": "Passives",
+        "refPrefix": "RV",
+        "footprint": "potentiometer",
+        "pins": [
+          {
+            "number": "1",
+            "name": "1",
+            "kind": "passive"
+          },
+          {
+            "number": "2",
+            "name": "W",
+            "kind": "passive"
+          },
+          {
+            "number": "3",
+            "name": "3",
+            "kind": "passive"
+          }
+        ],
+        "props": {
+          "resistance": "10k"
+        },
+        "valueProp": "resistance",
+        "keywords": [
+          "pot",
+          "trimmer",
+          "variable resistor"
+        ]
+      },
+      "model": {
+        "source": "file",
+        "id": "e7a6ab2fadbafec2aa9ad7e45ab568d453019e29721be0c6e4fd40ef6887bc07",
+        "name": "Trimmer Potentiometer",
+        "format": "glb",
+        "origin": "model",
+        "offset": {
+          "x": 0,
+          "y": 0,
+          "z": 0
+        },
+        "rotation": {
+          "x": 0,
+          "y": 0,
+          "z": 0
+        },
+        "scale": 1000
+      }
+    },
+    {
+      "id": "cr2032_battery_holder-e22qdq",
+      "spec": {
+        "id": "cr2032_battery_holder-e22qdq",
+        "name": "CR2032 Battery Holder",
+        "description": "Retainer for a 20 mm CR2032 coin cell, SMD; the negative pad is under the cell",
+        "category": "Power",
+        "refPrefix": "BT",
+        "footprint": "cr2032_holder",
+        "pins": [
+          {
+            "number": "1",
+            "name": "+",
+            "kind": "power"
+          },
+          {
+            "number": "2",
+            "name": "-",
+            "kind": "ground"
+          }
+        ],
+        "props": {
+          "voltage": "3V"
+        },
+        "valueProp": "voltage",
+        "padAlias": {
+          "3": "1"
+        },
+        "keywords": [
+          "coin cell",
+          "button cell",
+          "cr2032",
+          "battery holder",
+          "rtc backup",
+          "lithium"
+        ],
+        "symbol": "battery"
+      },
+      "model": {
+        "source": "file",
+        "id": "b000cbd68780fc9728c928cf4973c19bd1dab3c7c536859d0749f5adde39c7ec",
+        "name": "CR2032 Battery Holder",
+        "format": "glb",
+        "origin": "model",
+        "offset": {
+          "x": 0,
+          "y": 0,
+          "z": 0
+        },
+        "rotation": {
+          "x": 0,
+          "y": 0,
+          "z": 0
+        },
+        "scale": 1000
+      }
+    },
+    {
+      "id": "micro_usb_b_receptacle-1te9h5",
+      "spec": {
+        "id": "micro_usb_b_receptacle-1te9h5",
+        "name": "Micro-USB B Receptacle",
+        "description": "Micro-USB B receptacle, SMD, shell overhangs the board edge",
+        "category": "Connectors",
+        "refPrefix": "J",
+        "footprint": "micro_usb_b",
+        "pins": [
+          {
+            "number": "1",
+            "name": "VBUS",
+            "kind": "power"
+          },
+          {
+            "number": "2",
+            "name": "D-",
+            "kind": "passive"
+          },
+          {
+            "number": "3",
+            "name": "D+",
+            "kind": "passive"
+          },
+          {
+            "number": "4",
+            "name": "ID",
+            "kind": "passive"
+          },
+          {
+            "number": "5",
+            "name": "GND",
+            "kind": "ground"
+          },
+          {
+            "number": "S1",
+            "name": "SHIELD",
+            "kind": "ground"
+          }
+        ],
+        "props": {
+          "mpn": "10118192-0001LF"
+        },
+        "valueProp": "mpn",
+        "padAlias": {
+          "S2": "S1",
+          "S3": "S1",
+          "S4": "S1",
+          "S5": "S1",
+          "S6": "S1"
+        },
+        "keywords": [
+          "usb",
+          "micro usb",
+          "micro-b",
+          "microusb",
+          "receptacle",
+          "power input",
+          "connector"
+        ]
+      },
+      "model": {
+        "source": "file",
+        "id": "388af9f69deaefa28f312d2e782488a6bb09a85ded74adc09c4a9b2ffa569718",
+        "name": "Micro-USB B Receptacle",
+        "format": "glb",
+        "origin": "model",
+        "offset": {
+          "x": 0,
+          "y": 0,
+          "z": 0
+        },
+        "rotation": {
+          "x": 0,
+          "y": 0,
+          "z": 0
+        },
+        "scale": 1000
+      }
+    },
+    {
+      "id": "slide_switch_spdt-1tvu18",
+      "spec": {
+        "id": "slide_switch_spdt-1tvu18",
+        "name": "Slide Switch SPDT",
+        "description": "Through-hole SPDT slide switch (EG1218), pin 2 is the common",
+        "category": "Electromechanical",
+        "refPrefix": "SW",
+        "footprint": "eg1218",
+        "pins": [
+          {
+            "number": "1",
+            "name": "1",
+            "kind": "passive"
+          },
+          {
+            "number": "2",
+            "name": "C",
+            "kind": "passive"
+          },
+          {
+            "number": "3",
+            "name": "3",
+            "kind": "passive"
+          }
+        ],
+        "props": {},
+        "keywords": [
+          "switch",
+          "power switch",
+          "on off",
+          "slide",
+          "spdt",
+          "eg1218"
+        ]
+      },
+      "model": {
+        "source": "file",
+        "id": "99e08ddc21c7ac6aabe7b8028c9840eaceb9ffe6ef6ba1eea61fb40e4906abda",
+        "name": "Slide Switch EG1218",
+        "format": "glb",
+        "origin": "model",
+        "offset": {
+          "x": 0,
+          "y": 0,
+          "z": 0
+        },
+        "rotation": {
+          "x": 0,
+          "y": 0,
+          "z": 0
+        },
+        "scale": 1000
+      }
+    },
+    {
+      "id": "dc_barrel_jack-16kebq",
+      "spec": {
+        "id": "dc_barrel_jack-16kebq",
+        "name": "DC Barrel Jack",
+        "description": "5.5 x 2.1 mm DC power jack, through-hole, centre pin is pin 1",
+        "category": "Connectors",
+        "refPrefix": "J",
+        "footprint": "barrel_jack_pj002a",
+        "pins": [
+          {
+            "number": "1",
+            "name": "+",
+            "kind": "power"
+          },
+          {
+            "number": "2",
+            "name": "-",
+            "kind": "ground"
+          },
+          {
+            "number": "3",
+            "name": "SW",
+            "kind": "passive"
+          }
+        ],
+        "props": {
+          "mpn": "PJ-002AH"
+        },
+        "valueProp": "mpn",
+        "keywords": [
+          "dc jack",
+          "barrel jack",
+          "power jack",
+          "power input",
+          "5.5mm",
+          "2.1mm",
+          "wall adapter",
+          "connector"
+        ]
+      },
+      "model": {
+        "source": "file",
+        "id": "c8bbd4a81cb983fbed6a6007df4937865414cdc6a96e77ecced741b7340abf91",
+        "name": "DC Barrel Jack PJ-002A",
+        "format": "glb",
+        "origin": "model",
+        "offset": {
+          "x": 0,
+          "y": 0,
+          "z": 0
+        },
+        "rotation": {
+          "x": 0,
+          "y": 0,
+          "z": 0
+        },
+        "scale": 1000
+      }
+    },
+    {
+      "id": "electrolytic_capacitor_1-1lqsmz",
+      "spec": {
+        "id": "electrolytic_capacitor_1-1lqsmz",
+        "name": "Electrolytic Capacitor 10 mm",
+        "description": "Polarized aluminium electrolytic capacitor",
+        "category": "Passives",
+        "refPrefix": "C",
+        "footprint": "electrolytic",
+        "pins": [
+          {
+            "number": "1",
+            "name": "+",
+            "kind": "passive"
+          },
+          {
+            "number": "2",
+            "name": "-",
+            "kind": "passive"
+          }
+        ],
+        "props": {
+          "capacitance": "10uF",
+          "voltage": "25V"
+        },
+        "valueProp": "capacitance",
+        "keywords": [
+          "cap",
+          "bulk",
+          "polarized",
+          "electrolytic"
+        ],
+        "symbol": "capacitor_polarized"
+      },
+      "model": {
+        "source": "file",
+        "id": "c5e214f98d4b775cdb61b84953feaf6b79ac0e35918afa0b7d32b71dae8f8b88",
+        "name": "Electrolytic Capacitor 10 mm",
+        "format": "glb",
+        "origin": "model",
+        "offset": {
+          "x": 0,
+          "y": 0,
+          "z": 0
+        },
+        "rotation": {
+          "x": 0,
+          "y": 0,
+          "z": 0
+        },
+        "scale": 1000
+      }
+    },
+    {
+      "id": "screw_terminal_2p_5_08_m-1jwlc3",
+      "spec": {
+        "id": "screw_terminal_2p_5_08_m-1jwlc3",
+        "name": "Screw Terminal 2P 5.08 mm",
+        "description": "5.08 mm pitch 2-position screw terminal",
+        "category": "Connectors",
+        "refPrefix": "J",
+        "footprint": "pinrow2_p5.08mm",
+        "pins": [
+          {
+            "number": "1",
+            "name": "1",
+            "kind": "passive"
+          },
+          {
+            "number": "2",
+            "name": "2",
+            "kind": "passive"
+          }
+        ],
+        "props": {},
+        "keywords": [
+          "terminal block",
+          "power input",
+          "wire"
+        ]
+      },
+      "model": {
+        "source": "file",
+        "id": "55ee7a24a3ac11608bc94257b713b68a4a4eb384f3a1d085020c3bcf667154dc",
+        "name": "Screw Terminal 2P 5.08 mm",
+        "format": "glb",
+        "origin": "model",
+        "offset": {
+          "x": 0,
+          "y": 0,
+          "z": 0
+        },
+        "rotation": {
+          "x": 0,
+          "y": 0,
+          "z": 0
+        },
+        "scale": 1000
+      }
+    },
+    {
+      "id": "screw_terminal_2p_5_0_mm-2i92ok",
+      "spec": {
+        "id": "screw_terminal_2p_5_0_mm-2i92ok",
+        "name": "Screw Terminal 2P 5.0 mm",
+        "description": "5.0 mm pitch 2-position screw terminal",
+        "category": "Connectors",
+        "refPrefix": "J",
+        "footprint": "pinrow2_p5mm_id1.3mm_od2.6mm",
+        "pins": [
+          {
+            "number": "1",
+            "name": "1",
+            "kind": "passive"
+          },
+          {
+            "number": "2",
+            "name": "2",
+            "kind": "passive"
+          }
+        ],
+        "props": {},
+        "keywords": [
+          "terminal block",
+          "power input",
+          "wire"
+        ]
+      },
+      "model": {
+        "source": "file",
+        "id": "835a4c5f57b5f6f7887509379e2e58fa324f859ff081dceccce8502a3f34f279",
+        "name": "Screw Terminal 2P 5.0 mm",
+        "format": "glb",
+        "origin": "model",
+        "offset": {
+          "x": 0,
+          "y": 0,
+          "z": 0
+        },
+        "rotation": {
+          "x": 0,
+          "y": 0,
+          "z": 0
+        },
+        "scale": 1000
+      }
+    },
+    {
+      "id": "terminal_block_2p_5_0_mm-1x3p5b",
+      "spec": {
+        "id": "terminal_block_2p_5_0_mm-1x3p5b",
+        "name": "Terminal Block 2P 5.0 mm",
+        "description": "5.0 mm pitch 2-position terminal block",
+        "category": "Connectors",
+        "refPrefix": "J",
+        "footprint": "terminal_block_5mm_2",
+        "pins": [
+          {
+            "number": "1",
+            "name": "1",
+            "kind": "passive"
+          },
+          {
+            "number": "2",
+            "name": "2",
+            "kind": "passive"
+          }
+        ],
+        "props": {},
+        "keywords": [
+          "terminal block",
+          "power input",
+          "wire"
+        ]
+      },
+      "model": {
+        "source": "file",
+        "id": "82dfe2ae07ec16537045940c97ce5c03d6ce3c7c0d3f890ca2bafdb10538be00",
+        "name": "Terminal Block 2P 5.0 mm",
+        "format": "glb",
+        "origin": "model",
+        "offset": {
+          "x": 0,
+          "y": 0,
+          "z": 0
+        },
+        "rotation": {
+          "x": 0,
+          "y": 0,
+          "z": 0
+        },
+        "scale": 1000
+      }
+    },
+    {
+      "id": "screw_terminal_3p_5_08_m-1ddhwe",
+      "spec": {
+        "id": "screw_terminal_3p_5_08_m-1ddhwe",
+        "name": "Screw Terminal 3P 5.08 mm",
+        "description": "5.08 mm pitch 3-position screw terminal",
+        "category": "Connectors",
+        "refPrefix": "J",
+        "footprint": "pinrow3_p5.08mm",
+        "pins": [
+          {
+            "number": "1",
+            "name": "1",
+            "kind": "passive"
+          },
+          {
+            "number": "2",
+            "name": "2",
+            "kind": "passive"
+          },
+          {
+            "number": "3",
+            "name": "3",
+            "kind": "passive"
+          }
+        ],
+        "props": {},
+        "keywords": [
+          "terminal block",
+          "sensor",
+          "servo",
+          "wire",
+          "xy301v"
+        ]
+      },
+      "model": {
+        "source": "file",
+        "id": "893e932a11a3bd29b7822e866697e2cefa756a3c22516e4be6193ada57120a3c",
+        "name": "Screw Terminal 3P 5.08 mm",
+        "format": "glb",
+        "origin": "model",
+        "offset": {
+          "x": 0,
+          "y": 0,
+          "z": 0
+        },
+        "rotation": {
+          "x": 0,
+          "y": 0,
+          "z": 0
+        },
+        "scale": 1000
+      }
+    },
+    {
+      "id": "screw_terminal_3p_5_0_mm-rm1n9t",
+      "spec": {
+        "id": "screw_terminal_3p_5_0_mm-rm1n9t",
+        "name": "Screw Terminal 3P 5.0 mm",
+        "description": "5.0 mm pitch 3-position screw terminal",
+        "category": "Connectors",
+        "refPrefix": "J",
+        "footprint": "pinrow3_p5mm_id1.3mm_od2.6mm",
+        "pins": [
+          {
+            "number": "1",
+            "name": "1",
+            "kind": "passive"
+          },
+          {
+            "number": "2",
+            "name": "2",
+            "kind": "passive"
+          },
+          {
+            "number": "3",
+            "name": "3",
+            "kind": "passive"
+          }
+        ],
+        "props": {},
+        "keywords": [
+          "terminal block",
+          "sensor",
+          "servo",
+          "wire",
+          "xy301v"
+        ]
+      },
+      "model": {
+        "source": "file",
+        "id": "12b86a7cbddec748909656bd127f86fe7c4287122aab0fb430df20847e1fa63c",
+        "name": "Screw Terminal 3P 5.0 mm",
+        "format": "glb",
+        "origin": "model",
+        "offset": {
+          "x": 0,
+          "y": 0,
+          "z": 0
+        },
+        "rotation": {
+          "x": 0,
+          "y": 0,
+          "z": 0
+        },
+        "scale": 1000
+      }
+    },
+    {
+      "id": "terminal_block_3p_5_0_mm-1ikqft",
+      "spec": {
+        "id": "terminal_block_3p_5_0_mm-1ikqft",
+        "name": "Terminal Block 3P 5.0 mm",
+        "description": "5.0 mm pitch 3-position terminal block",
+        "category": "Connectors",
+        "refPrefix": "J",
+        "footprint": "terminal_block_5mm_3",
+        "pins": [
+          {
+            "number": "1",
+            "name": "1",
+            "kind": "passive"
+          },
+          {
+            "number": "2",
+            "name": "2",
+            "kind": "passive"
+          },
+          {
+            "number": "3",
+            "name": "3",
+            "kind": "passive"
+          }
+        ],
+        "props": {},
+        "keywords": [
+          "terminal block",
+          "sensor",
+          "servo",
+          "wire",
+          "xy301v"
+        ]
+      },
+      "model": {
+        "source": "file",
+        "id": "7765c2c8bea00eac66b3b55199930f9c7c17109d2f8b8f3d6d272990767bdf20",
+        "name": "Terminal Block 3P 5.0 mm",
+        "format": "glb",
+        "origin": "model",
+        "offset": {
+          "x": 0,
+          "y": 0,
+          "z": 0
+        },
+        "rotation": {
+          "x": 0,
+          "y": 0,
+          "z": 0
+        },
+        "scale": 1000
+      }
+    },
+    {
+      "id": "ssop_24_generic_ic-ig9zxz",
+      "spec": {
+        "id": "ssop_24_generic_ic-ig9zxz",
+        "name": "SSOP-24 Generic IC",
+        "description": "Generic 24-pin SSOP IC on a 0.65 mm pitch land",
+        "category": "ICs",
+        "refPrefix": "U",
+        "footprint": "ssop24_p0.65mm_pw0.4mm_pl1.5mm_w7.05mm",
+        "pins": [
+          {
+            "number": "1",
+            "name": "1",
+            "kind": "passive"
+          },
+          {
+            "number": "2",
+            "name": "2",
+            "kind": "passive"
+          },
+          {
+            "number": "3",
+            "name": "3",
+            "kind": "passive"
+          },
+          {
+            "number": "4",
+            "name": "4",
+            "kind": "passive"
+          },
+          {
+            "number": "5",
+            "name": "5",
+            "kind": "passive"
+          },
+          {
+            "number": "6",
+            "name": "6",
+            "kind": "passive"
+          },
+          {
+            "number": "7",
+            "name": "7",
+            "kind": "passive"
+          },
+          {
+            "number": "8",
+            "name": "8",
+            "kind": "passive"
+          },
+          {
+            "number": "9",
+            "name": "9",
+            "kind": "passive"
+          },
+          {
+            "number": "10",
+            "name": "10",
+            "kind": "passive"
+          },
+          {
+            "number": "11",
+            "name": "11",
+            "kind": "passive"
+          },
+          {
+            "number": "12",
+            "name": "12",
+            "kind": "passive"
+          },
+          {
+            "number": "13",
+            "name": "13",
+            "kind": "passive"
+          },
+          {
+            "number": "14",
+            "name": "14",
+            "kind": "passive"
+          },
+          {
+            "number": "15",
+            "name": "15",
+            "kind": "passive"
+          },
+          {
+            "number": "16",
+            "name": "16",
+            "kind": "passive"
+          },
+          {
+            "number": "17",
+            "name": "17",
+            "kind": "passive"
+          },
+          {
+            "number": "18",
+            "name": "18",
+            "kind": "passive"
+          },
+          {
+            "number": "19",
+            "name": "19",
+            "kind": "passive"
+          },
+          {
+            "number": "20",
+            "name": "20",
+            "kind": "passive"
+          },
+          {
+            "number": "21",
+            "name": "21",
+            "kind": "passive"
+          },
+          {
+            "number": "22",
+            "name": "22",
+            "kind": "passive"
+          },
+          {
+            "number": "23",
+            "name": "23",
+            "kind": "passive"
+          },
+          {
+            "number": "24",
+            "name": "24",
+            "kind": "passive"
+          }
+        ],
+        "props": {},
+        "keywords": [
+          "ssop",
+          "ssop24",
+          "24 pin",
+          "ic",
+          "generic"
+        ]
+      },
+      "model": {
+        "source": "file",
+        "id": "a996abb8944e9609ba5680f7d073f92ef6ca0162cee067586decc5b00cb243dd",
+        "name": "SSOP-24 Package",
+        "format": "glb",
+        "origin": "model",
+        "offset": {
+          "x": 0,
+          "y": 0,
+          "z": 0
+        },
+        "rotation": {
+          "x": 0,
+          "y": 0,
+          "z": 0
+        },
+        "scale": 1000
+      }
+    },
+    {
+      "id": "esp32_devkit_v1-1sqvof",
+      "spec": {
+        "id": "esp32_devkit_v1-1sqvof",
+        "name": "ESP32 DevKit V1",
+        "description": "ESP32-WROOM-32 dev board, Wi-Fi and Bluetooth, 30 pins",
+        "category": "Modules",
+        "refPrefix": "U",
+        "footprint": "esp32_devkit_v1",
+        "pins": [
+          {
+            "number": "16",
+            "name": "EN",
+            "kind": "input",
+            "side": "left"
+          },
+          {
+            "number": "17",
+            "name": "VP",
+            "kind": "input",
+            "side": "left"
+          },
+          {
+            "number": "18",
+            "name": "VN",
+            "kind": "input",
+            "side": "left"
+          },
+          {
+            "number": "19",
+            "name": "D34",
+            "kind": "input",
+            "side": "left"
+          },
+          {
+            "number": "20",
+            "name": "D35",
+            "kind": "input",
+            "side": "left"
+          },
+          {
+            "number": "21",
+            "name": "D32",
+            "kind": "input",
+            "side": "left"
+          },
+          {
+            "number": "22",
+            "name": "D33",
+            "kind": "input",
+            "side": "left"
+          },
+          {
+            "number": "23",
+            "name": "D25",
+            "kind": "input",
+            "side": "left"
+          },
+          {
+            "number": "24",
+            "name": "D26",
+            "kind": "input",
+            "side": "left"
+          },
+          {
+            "number": "25",
+            "name": "D27",
+            "kind": "input",
+            "side": "left"
+          },
+          {
+            "number": "26",
+            "name": "D14",
+            "kind": "input",
+            "side": "left"
+          },
+          {
+            "number": "27",
+            "name": "D12",
+            "kind": "input",
+            "side": "left"
+          },
+          {
+            "number": "28",
+            "name": "D13",
+            "kind": "input",
+            "side": "left"
+          },
+          {
+            "number": "15",
+            "name": "D23",
+            "kind": "output",
+            "side": "right"
+          },
+          {
+            "number": "14",
+            "name": "D22",
+            "kind": "output",
+            "side": "right"
+          },
+          {
+            "number": "13",
+            "name": "TX0",
+            "kind": "output",
+            "side": "right"
+          },
+          {
+            "number": "12",
+            "name": "RX0",
+            "kind": "output",
+            "side": "right"
+          },
+          {
+            "number": "11",
+            "name": "D21",
+            "kind": "output",
+            "side": "right"
+          },
+          {
+            "number": "10",
+            "name": "D19",
+            "kind": "output",
+            "side": "right"
+          },
+          {
+            "number": "9",
+            "name": "D18",
+            "kind": "output",
+            "side": "right"
+          },
+          {
+            "number": "8",
+            "name": "D5",
+            "kind": "output",
+            "side": "right"
+          },
+          {
+            "number": "7",
+            "name": "TX2",
+            "kind": "output",
+            "side": "right"
+          },
+          {
+            "number": "6",
+            "name": "RX2",
+            "kind": "output",
+            "side": "right"
+          },
+          {
+            "number": "5",
+            "name": "D4",
+            "kind": "output",
+            "side": "right"
+          },
+          {
+            "number": "4",
+            "name": "D2",
+            "kind": "output",
+            "side": "right"
+          },
+          {
+            "number": "3",
+            "name": "D15",
+            "kind": "output",
+            "side": "right"
+          },
+          {
+            "number": "1",
+            "name": "3V3",
+            "kind": "power",
+            "side": "top"
+          },
+          {
+            "number": "30",
+            "name": "VIN",
+            "kind": "power",
+            "side": "top"
+          },
+          {
+            "number": "2",
+            "name": "GND",
+            "kind": "ground",
+            "side": "bottom"
+          },
+          {
+            "number": "29",
+            "name": "GND",
+            "kind": "ground",
+            "side": "bottom"
+          }
+        ],
+        "props": {
+          "mpn": "ESP32-DEVKIT-V1"
+        },
+        "valueProp": "mpn",
+        "keywords": [
+          "esp32",
+          "wifi",
+          "bluetooth",
+          "mcu",
+          "microcontroller",
+          "devkit",
+          "wroom",
+          "module"
+        ],
+        "source": {
+          "pins": "library",
+          "land": "library"
+        }
+      },
+      "model": {
+        "source": "file",
+        "id": "53c9fad7d2f83dfff281ba42b5dad4fc6355f4911859d91d0d947f304ce6d4f3",
+        "name": "ESP32 DevKit V1",
+        "format": "glb",
+        "origin": "model",
+        "offset": {
+          "x": 0,
+          "y": 0,
+          "z": 0
+        },
+        "rotation": {
+          "x": 0,
+          "y": 0,
+          "z": 0
+        },
+        "scale": 1000
+      },
+      "mountModels": {
+        "female_socket": {
+          "source": "file",
+          "id": "af47d27c6459c148dafb7e107faa37c9ba5402e91c87c13f87962caa7616830c",
+          "name": "ESP32 DevKit V1 on Female Socket",
+          "format": "glb",
+          "origin": "model",
+          "offset": {
+            "x": 0,
+            "y": 0,
+            "z": 0
+          },
+          "rotation": {
+            "x": 0,
+            "y": 0,
+            "z": 0
+          },
+          "scale": 1000,
+          "mount": "female_socket",
+          "preMounted": true
+        }
+      }
+    },
+    {
+      "id": "oled_0_96_i2c-vk2sjv",
+      "spec": {
+        "id": "oled_0_96_i2c-vk2sjv",
+        "name": "OLED 0.96\" I2C",
+        "description": "128x64 SSD1306 OLED display module on a 4-pin I2C header",
+        "category": "Modules",
+        "refPrefix": "J",
+        "footprint": "oled096_i2c",
+        "pins": [
+          {
+            "number": "1",
+            "name": "GND",
+            "kind": "ground",
+            "side": "left"
+          },
+          {
+            "number": "2",
+            "name": "VDD",
+            "kind": "power",
+            "side": "left"
+          },
+          {
+            "number": "3",
+            "name": "SCK",
+            "kind": "input",
+            "side": "left"
+          },
+          {
+            "number": "4",
+            "name": "SDA",
+            "kind": "io",
+            "side": "left"
+          }
+        ],
+        "props": {
+          "mpn": "SSD1306 0.96in"
+        },
+        "valueProp": "mpn",
+        "keywords": [
+          "display",
+          "oled",
+          "ssd1306",
+          "screen",
+          "i2c",
+          "128x64"
+        ],
+        "source": {
+          "pins": "library",
+          "land": "library"
+        }
+      },
+      "model": {
+        "source": "file",
+        "id": "d7d98ec9cbc376494660ba9c637166ca026bc21e6a1c22834746b1844abf6299",
+        "name": "OLED 0.96 I2C",
+        "format": "glb",
+        "origin": "model",
+        "offset": {
+          "x": 0,
+          "y": 0,
+          "z": 0
+        },
+        "rotation": {
+          "x": 0,
+          "y": 0,
+          "z": 0
+        },
+        "scale": 1000
+      },
+      "mountModels": {
+        "female_socket": {
+          "source": "file",
+          "id": "4af9200f556c6ead2acba444e803c5531f89c65baa104f332d8bbda7bac1f73c",
+          "name": "OLED 0.96 I2C on Female Socket",
+          "format": "glb",
+          "origin": "model",
+          "offset": {
+            "x": 0,
+            "y": 0,
+            "z": 0
+          },
+          "rotation": {
+            "x": 0,
+            "y": 0,
+            "z": 0
+          },
+          "scale": 1000,
+          "mount": "female_socket",
+          "preMounted": true
+        }
+      }
+    },
+    {
+      "id": "arduino_nano-brikqd",
+      "spec": {
+        "id": "arduino_nano-brikqd",
+        "name": "Arduino Nano",
+        "description": "ATmega328P board with mini-USB, plugs in on two 1x15 headers",
+        "category": "Modules",
+        "refPrefix": "U",
+        "footprint": "arduino_nano",
+        "pins": [
+          {
+            "number": "3",
+            "name": "RESET",
+            "kind": "io",
+            "side": "left"
+          },
+          {
+            "number": "28",
+            "name": "RESET",
+            "kind": "io",
+            "side": "left"
+          },
+          {
+            "number": "18",
+            "name": "AREF",
+            "kind": "io",
+            "side": "left"
+          },
+          {
+            "number": "19",
+            "name": "A0",
+            "kind": "io",
+            "side": "left"
+          },
+          {
+            "number": "20",
+            "name": "A1",
+            "kind": "io",
+            "side": "left"
+          },
+          {
+            "number": "21",
+            "name": "A2",
+            "kind": "io",
+            "side": "left"
+          },
+          {
+            "number": "22",
+            "name": "A3",
+            "kind": "io",
+            "side": "left"
+          },
+          {
+            "number": "23",
+            "name": "A4",
+            "kind": "io",
+            "side": "left"
+          },
+          {
+            "number": "24",
+            "name": "A5",
+            "kind": "io",
+            "side": "left"
+          },
+          {
+            "number": "25",
+            "name": "A6",
+            "kind": "io",
+            "side": "left"
+          },
+          {
+            "number": "26",
+            "name": "A7",
+            "kind": "io",
+            "side": "left"
+          },
+          {
+            "number": "2",
+            "name": "D0/RX",
+            "kind": "io",
+            "side": "right"
+          },
+          {
+            "number": "1",
+            "name": "D1/TX",
+            "kind": "io",
+            "side": "right"
+          },
+          {
+            "number": "5",
+            "name": "D2",
+            "kind": "io",
+            "side": "right"
+          },
+          {
+            "number": "6",
+            "name": "D3",
+            "kind": "io",
+            "side": "right"
+          },
+          {
+            "number": "7",
+            "name": "D4",
+            "kind": "io",
+            "side": "right"
+          },
+          {
+            "number": "8",
+            "name": "D5",
+            "kind": "io",
+            "side": "right"
+          },
+          {
+            "number": "9",
+            "name": "D6",
+            "kind": "io",
+            "side": "right"
+          },
+          {
+            "number": "10",
+            "name": "D7",
+            "kind": "io",
+            "side": "right"
+          },
+          {
+            "number": "11",
+            "name": "D8",
+            "kind": "io",
+            "side": "right"
+          },
+          {
+            "number": "12",
+            "name": "D9",
+            "kind": "io",
+            "side": "right"
+          },
+          {
+            "number": "13",
+            "name": "D10",
+            "kind": "io",
+            "side": "right"
+          },
+          {
+            "number": "14",
+            "name": "D11/MOSI",
+            "kind": "io",
+            "side": "right"
+          },
+          {
+            "number": "15",
+            "name": "D12/MISO",
+            "kind": "io",
+            "side": "right"
+          },
+          {
+            "number": "16",
+            "name": "D13/SCK",
+            "kind": "io",
+            "side": "right"
+          },
+          {
+            "number": "30",
+            "name": "VIN",
+            "kind": "power",
+            "side": "top"
+          },
+          {
+            "number": "27",
+            "name": "+5V",
+            "kind": "power",
+            "side": "top"
+          },
+          {
+            "number": "17",
+            "name": "3V3",
+            "kind": "power",
+            "side": "top"
+          },
+          {
+            "number": "4",
+            "name": "GND",
+            "kind": "ground",
+            "side": "bottom"
+          },
+          {
+            "number": "29",
+            "name": "GND",
+            "kind": "ground",
+            "side": "bottom"
+          }
+        ],
+        "props": {
+          "mpn": "A000005"
+        },
+        "valueProp": "mpn",
+        "keywords": [
+          "arduino",
+          "nano",
+          "atmega328p",
+          "avr",
+          "mcu",
+          "microcontroller",
+          "dev board",
+          "module"
+        ],
+        "source": {
+          "pins": "library",
+          "land": "library"
+        }
+      },
+      "model": {
+        "source": "file",
+        "id": "7a77cc46c5c3d2c1b671f8dd3821127a4761857540a480d9868bfea314d6147f",
+        "name": "Arduino Nano",
+        "format": "glb",
+        "origin": "model",
+        "offset": {
+          "x": 0,
+          "y": 0,
+          "z": 0
+        },
+        "rotation": {
+          "x": 0,
+          "y": 0,
+          "z": 0
+        },
+        "scale": 1000
+      },
+      "mountModels": {
+        "female_socket": {
+          "source": "file",
+          "id": "4ab795e093b96c3b53246fdfe3413430ca62f19de03be823d5bccf5a551b8c82",
+          "name": "Arduino Nano on Female Socket",
+          "format": "glb",
+          "origin": "model",
+          "offset": {
+            "x": 0,
+            "y": 0,
+            "z": 0
+          },
+          "rotation": {
+            "x": 0,
+            "y": 0,
+            "z": 0
+          },
+          "scale": 1000,
+          "mount": "female_socket",
+          "preMounted": true
+        }
+      }
+    },
+    {
+      "id": "esp32_devkitc-1ivtsi",
+      "spec": {
+        "id": "esp32_devkitc-1ivtsi",
+        "name": "ESP32-DevKitC",
+        "description": "Espressif ESP32-WROOM-32E dev board, Wi-Fi and Bluetooth, 38 pins",
+        "category": "Modules",
+        "refPrefix": "U",
+        "footprint": "esp32_devkitc",
+        "pins": [
+          {
+            "number": "2",
+            "name": "EN",
+            "kind": "io",
+            "side": "left"
+          },
+          {
+            "number": "3",
+            "name": "SENSOR_VP",
+            "kind": "io",
+            "side": "left"
+          },
+          {
+            "number": "4",
+            "name": "SENSOR_VN",
+            "kind": "io",
+            "side": "left"
+          },
+          {
+            "number": "5",
+            "name": "IO34",
+            "kind": "io",
+            "side": "left"
+          },
+          {
+            "number": "6",
+            "name": "IO35",
+            "kind": "io",
+            "side": "left"
+          },
+          {
+            "number": "7",
+            "name": "IO32",
+            "kind": "io",
+            "side": "left"
+          },
+          {
+            "number": "8",
+            "name": "IO33",
+            "kind": "io",
+            "side": "left"
+          },
+          {
+            "number": "9",
+            "name": "IO25",
+            "kind": "io",
+            "side": "left"
+          },
+          {
+            "number": "10",
+            "name": "IO26",
+            "kind": "io",
+            "side": "left"
+          },
+          {
+            "number": "11",
+            "name": "IO27",
+            "kind": "io",
+            "side": "left"
+          },
+          {
+            "number": "12",
+            "name": "IO14",
+            "kind": "io",
+            "side": "left"
+          },
+          {
+            "number": "13",
+            "name": "IO12",
+            "kind": "io",
+            "side": "left"
+          },
+          {
+            "number": "15",
+            "name": "IO13",
+            "kind": "io",
+            "side": "left"
+          },
+          {
+            "number": "16",
+            "name": "SD2",
+            "kind": "io",
+            "side": "left"
+          },
+          {
+            "number": "17",
+            "name": "SD3",
+            "kind": "io",
+            "side": "left"
+          },
+          {
+            "number": "18",
+            "name": "CMD",
+            "kind": "io",
+            "side": "left"
+          },
+          {
+            "number": "20",
+            "name": "CLK",
+            "kind": "io",
+            "side": "right"
+          },
+          {
+            "number": "21",
+            "name": "SD0",
+            "kind": "io",
+            "side": "right"
+          },
+          {
+            "number": "22",
+            "name": "SD1",
+            "kind": "io",
+            "side": "right"
+          },
+          {
+            "number": "23",
+            "name": "IO15",
+            "kind": "io",
+            "side": "right"
+          },
+          {
+            "number": "24",
+            "name": "IO2",
+            "kind": "io",
+            "side": "right"
+          },
+          {
+            "number": "25",
+            "name": "IO0",
+            "kind": "io",
+            "side": "right"
+          },
+          {
+            "number": "26",
+            "name": "IO4",
+            "kind": "io",
+            "side": "right"
+          },
+          {
+            "number": "27",
+            "name": "IO16",
+            "kind": "io",
+            "side": "right"
+          },
+          {
+            "number": "28",
+            "name": "IO17",
+            "kind": "io",
+            "side": "right"
+          },
+          {
+            "number": "29",
+            "name": "IO5",
+            "kind": "io",
+            "side": "right"
+          },
+          {
+            "number": "30",
+            "name": "IO18",
+            "kind": "io",
+            "side": "right"
+          },
+          {
+            "number": "31",
+            "name": "IO19",
+            "kind": "io",
+            "side": "right"
+          },
+          {
+            "number": "33",
+            "name": "IO21",
+            "kind": "io",
+            "side": "right"
+          },
+          {
+            "number": "34",
+            "name": "RXD0",
+            "kind": "io",
+            "side": "right"
+          },
+          {
+            "number": "35",
+            "name": "TXD0",
+            "kind": "io",
+            "side": "right"
+          },
+          {
+            "number": "36",
+            "name": "IO22",
+            "kind": "io",
+            "side": "right"
+          },
+          {
+            "number": "37",
+            "name": "IO23",
+            "kind": "io",
+            "side": "right"
+          },
+          {
+            "number": "19",
+            "name": "5V",
+            "kind": "power",
+            "side": "top"
+          },
+          {
+            "number": "1",
+            "name": "3V3",
+            "kind": "power",
+            "side": "top"
+          },
+          {
+            "number": "14",
+            "name": "GND",
+            "kind": "ground",
+            "side": "bottom"
+          },
+          {
+            "number": "32",
+            "name": "GND",
+            "kind": "ground",
+            "side": "bottom"
+          },
+          {
+            "number": "38",
+            "name": "GND",
+            "kind": "ground",
+            "side": "bottom"
+          }
+        ],
+        "props": {
+          "mpn": "ESP32-DEVKITC-32E"
+        },
+        "valueProp": "mpn",
+        "keywords": [
+          "esp32",
+          "devkitc",
+          "devkit",
+          "wroom",
+          "wifi",
+          "bluetooth",
+          "mcu",
+          "microcontroller",
+          "dev board",
+          "module"
+        ],
+        "source": {
+          "pins": "library",
+          "land": "library"
+        }
+      },
+      "model": {
+        "source": "file",
+        "id": "e3957c9e31d4476f4053e2c5b3356d6235473ae9b640e1834ba4e59847491931",
+        "name": "ESP32-DevKitC",
+        "format": "glb",
+        "origin": "model",
+        "offset": {
+          "x": 0,
+          "y": 0,
+          "z": 0
+        },
+        "rotation": {
+          "x": 0,
+          "y": 0,
+          "z": 0
+        },
+        "scale": 1000
+      },
+      "mountModels": {
+        "female_socket": {
+          "source": "file",
+          "id": "cb56e3534ef8c07b5833d4fc19d426ce1d3f9ff85e7d460adb1552b8c5cec490",
+          "name": "ESP32-DevKitC on Female Socket",
+          "format": "glb",
+          "origin": "model",
+          "offset": {
+            "x": 0,
+            "y": 0,
+            "z": 0
+          },
+          "rotation": {
+            "x": 0,
+            "y": 0,
+            "z": 0
+          },
+          "scale": 1000,
+          "mount": "female_socket",
+          "preMounted": true
+        }
+      }
+    },
+    {
+      "id": "wemos_d1_mini-stptv1",
+      "spec": {
+        "id": "wemos_d1_mini-stptv1",
+        "name": "Wemos D1 Mini",
+        "description": "ESP8266 Wi-Fi board, 4 MB flash, two 1x8 headers",
+        "category": "Modules",
+        "refPrefix": "U",
+        "footprint": "wemos_d1_mini",
+        "pins": [
+          {
+            "number": "1",
+            "name": "RST",
+            "kind": "io",
+            "side": "left"
+          },
+          {
+            "number": "2",
+            "name": "A0",
+            "kind": "io",
+            "side": "left"
+          },
+          {
+            "number": "3",
+            "name": "D0",
+            "kind": "io",
+            "side": "left"
+          },
+          {
+            "number": "4",
+            "name": "D5/SCK",
+            "kind": "io",
+            "side": "left"
+          },
+          {
+            "number": "5",
+            "name": "D6/MISO",
+            "kind": "io",
+            "side": "left"
+          },
+          {
+            "number": "6",
+            "name": "D7/MOSI",
+            "kind": "io",
+            "side": "left"
+          },
+          {
+            "number": "7",
+            "name": "D8/CS",
+            "kind": "io",
+            "side": "left"
+          },
+          {
+            "number": "16",
+            "name": "TX",
+            "kind": "io",
+            "side": "right"
+          },
+          {
+            "number": "15",
+            "name": "RX",
+            "kind": "io",
+            "side": "right"
+          },
+          {
+            "number": "14",
+            "name": "D1/SCL",
+            "kind": "io",
+            "side": "right"
+          },
+          {
+            "number": "13",
+            "name": "D2/SDA",
+            "kind": "io",
+            "side": "right"
+          },
+          {
+            "number": "12",
+            "name": "D3",
+            "kind": "io",
+            "side": "right"
+          },
+          {
+            "number": "11",
+            "name": "D4",
+            "kind": "io",
+            "side": "right"
+          },
+          {
+            "number": "9",
+            "name": "5V",
+            "kind": "power",
+            "side": "top"
+          },
+          {
+            "number": "8",
+            "name": "3V3",
+            "kind": "power",
+            "side": "top"
+          },
+          {
+            "number": "10",
+            "name": "GND",
+            "kind": "ground",
+            "side": "bottom"
+          }
+        ],
+        "props": {
+          "mpn": "LOLIN-D1-MINI"
+        },
+        "valueProp": "mpn",
+        "keywords": [
+          "esp8266",
+          "wemos",
+          "lolin",
+          "d1 mini",
+          "wifi",
+          "mcu",
+          "microcontroller",
+          "dev board",
+          "module"
+        ],
+        "source": {
+          "pins": "library",
+          "land": "library"
+        }
+      },
+      "model": {
+        "source": "file",
+        "id": "a138dc2755cb1b02cedf3e6e7454910c791073dac7adba72c272947169a7fa1a",
+        "name": "WeMos D1 Mini",
+        "format": "glb",
+        "origin": "model",
+        "offset": {
+          "x": 0,
+          "y": 0,
+          "z": 0
+        },
+        "rotation": {
+          "x": 0,
+          "y": 0,
+          "z": 0
+        },
+        "scale": 1000
+      },
+      "mountModels": {
+        "female_socket": {
+          "source": "file",
+          "id": "89f6949b63b2739f73da7889fb6bce3de58d8d8fc1e27fe591ca9c9d32f8c259",
+          "name": "WeMos D1 Mini on Female Socket",
+          "format": "glb",
+          "origin": "model",
+          "offset": {
+            "x": 0,
+            "y": 0,
+            "z": 0
+          },
+          "rotation": {
+            "x": 0,
+            "y": 0,
+            "z": 0
+          },
+          "scale": 1000,
+          "mount": "female_socket",
+          "preMounted": true
+        }
+      }
+    },
+    {
+      "id": "seeed_xiao_esp32_c3-tsppu5",
+      "spec": {
+        "id": "seeed_xiao_esp32_c3-tsppu5",
+        "name": "Seeed XIAO ESP32-C3",
+        "description": "Thumb-sized RISC-V ESP32-C3 board with USB-C, Wi-Fi and Bluetooth LE",
+        "category": "Modules",
+        "refPrefix": "U",
+        "footprint": "xiao_esp32c3",
+        "pins": [
+          {
+            "number": "1",
+            "name": "D0/A0",
+            "kind": "io",
+            "side": "left"
+          },
+          {
+            "number": "2",
+            "name": "D1/A1",
+            "kind": "io",
+            "side": "left"
+          },
+          {
+            "number": "3",
+            "name": "D2/A2",
+            "kind": "io",
+            "side": "left"
+          },
+          {
+            "number": "4",
+            "name": "D3/A3",
+            "kind": "io",
+            "side": "left"
+          },
+          {
+            "number": "5",
+            "name": "D4/SDA",
+            "kind": "io",
+            "side": "left"
+          },
+          {
+            "number": "6",
+            "name": "D5/SCL",
+            "kind": "io",
+            "side": "left"
+          },
+          {
+            "number": "7",
+            "name": "D6/TX",
+            "kind": "io",
+            "side": "left"
+          },
+          {
+            "number": "8",
+            "name": "D7/RX",
+            "kind": "io",
+            "side": "right"
+          },
+          {
+            "number": "9",
+            "name": "D8/SCK",
+            "kind": "io",
+            "side": "right"
+          },
+          {
+            "number": "10",
+            "name": "D9/MISO",
+            "kind": "io",
+            "side": "right"
+          },
+          {
+            "number": "11",
+            "name": "D10/MOSI",
+            "kind": "io",
+            "side": "right"
+          },
+          {
+            "number": "14",
+            "name": "5V",
+            "kind": "power",
+            "side": "top"
+          },
+          {
+            "number": "12",
+            "name": "3V3",
+            "kind": "power",
+            "side": "top"
+          },
+          {
+            "number": "13",
+            "name": "GND",
+            "kind": "ground",
+            "side": "bottom"
+          }
+        ],
+        "props": {
+          "mpn": "113991054"
+        },
+        "valueProp": "mpn",
+        "keywords": [
+          "xiao",
+          "seeed",
+          "esp32",
+          "esp32-c3",
+          "c3",
+          "risc-v",
+          "wifi",
+          "bluetooth",
+          "usb-c",
+          "mcu",
+          "microcontroller",
+          "dev board",
+          "module"
+        ],
+        "source": {
+          "pins": "library",
+          "land": "library"
+        }
+      },
+      "model": {
+        "source": "file",
+        "id": "fc90a8bb588e8576d126df64e114862ecb3ec7fa860850f59d22bcce41e58105",
+        "name": "XIAO ESP32C3",
+        "format": "glb",
+        "origin": "model",
+        "offset": {
+          "x": 0,
+          "y": 0,
+          "z": 0
+        },
+        "rotation": {
+          "x": 0,
+          "y": 0,
+          "z": 0
+        },
+        "scale": 1000
+      },
+      "mountModels": {
+        "female_socket": {
+          "source": "file",
+          "id": "a666abe5dffba89ecfa8ccf3096e27e430f39a86269f272384b2d26f139e1b9d",
+          "name": "XIAO ESP32C3 on Female Socket",
+          "format": "glb",
+          "origin": "model",
+          "offset": {
+            "x": 0,
+            "y": 0,
+            "z": 0
+          },
+          "rotation": {
+            "x": 0,
+            "y": 0,
+            "z": 0
+          },
+          "scale": 1000,
+          "mount": "female_socket",
+          "preMounted": true
+        }
+      }
+    }
+  ]
+}

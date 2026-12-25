@@ -125,6 +125,11 @@ function toPad(e: CjElement): PadDef | null {
 const projectFootprints = scoped(() => new Map<string, FootprintDef>())
 const ownFootprint = (name: string) => projectFootprints().get(name) ?? projectFootprints.base.get(name)
 
+/** Land patterns the shared parts repository provides, process-wide like the library. */
+export function registerSharedFootprints(defs: readonly FootprintDef[]) {
+  for (const def of defs) projectFootprints.base.set(def.name, def)
+}
+
 /** Whether a name is a project's own land pattern (registered), rather than a library or footprinter one. */
 export const isProjectFootprint = (name: string) => ownFootprint(name) !== undefined
 

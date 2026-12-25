@@ -3,15 +3,17 @@ import { useEffect, useRef, useState } from "react"
 import { useProjectStore } from "../src/store/projectStore"
 import { useUi } from "../src/store/uiStore"
 import { Button, IconButton } from "../src/ui/controls"
+import { Tooltip } from "../src/ui/Tooltip"
 import {
   AGENT_UI,
   agentPrompt,
   agentBridgeProjectChanged,
   bridgeStatusLabel,
+  closeAgents,
   disableAgents,
   enableAgents,
-  openAgents,
   panelMounted,
+  toggleAgents,
   useAgentBridge,
   type AgentBridgeState,
 } from "./agentBridge"
@@ -89,7 +91,7 @@ function endedMessage(state: AgentBridgeState): string {
 
 /**
  * The web host's Agents panel: a quiet, human-first control that creates one temporary link for
- * the open project while the panel stays open. No model, credits or plan wording; just the link,
+ * the open project while the popover stays open. No model, credits or plan wording; just the link,
  * its scope and how to stop it.
  */
 export function AgentsPanel() {
@@ -158,7 +160,7 @@ export function AgentsPanel() {
           <div className="mt-3">
             <p className="break-words [overflow-wrap:anywhere]">
               Give an agent temporary access in this editor tab. The link works on whichever project is open here, and only
-              while this panel stays open.
+              while this popover stays open.
             </p>
             {viewer && (
               <p className="mt-2 break-words rounded-[8px] border border-line bg-chrome px-2.5 py-2 text-[11.5px] leading-snug text-ink-2">
@@ -170,7 +172,7 @@ export function AgentsPanel() {
               {AGENT_UI.enable}
             </Button>
             <p className="mt-2.5 text-[11.5px] leading-snug text-ink-3">
-              Kept in memory only. Closing this panel, stopping sharing or leaving the page ends the link. Switching projects
+              Kept in memory only. Closing this popover, stopping sharing or leaving the page ends the link. Switching projects
               keeps it alive.
             </p>
           </div>
@@ -257,7 +259,7 @@ export function AgentsPanel() {
               </button>
             </div>
             <p className="mt-2.5 text-[11px] leading-snug text-ink-3">
-              Ends when you stop sharing, close this panel, leave the page, or the editor stops checking in. Switching projects
+              Ends when you stop sharing, close this popover, leave the page, or the editor stops checking in. Switching projects
               keeps it alive.
             </p>
           </>
@@ -299,24 +301,61 @@ function PanelHeader() {
   return (
     <header className="flex h-11 shrink-0 items-center gap-2 border-b border-line pl-3.5 pr-1.5">
       <h2 className="min-w-0 flex-1 truncate text-[13px] font-[650] text-ink">{AGENT_UI.panel}</h2>
-      <IconButton label={AGENT_UI.close} shortcut="⌃L" onClick={() => useUi.getState().setCopilotOpen(false)}>
+      <IconButton label={AGENT_UI.close} shortcut="⌃L" onClick={closeAgents}>
         <X size={14} />
       </IconButton>
     </header>
   )
 }
 
-/** The quiet floating way in while the Agents panel is closed. */
-export function AgentsPill() {
+/** The top bar's Agents control and its anchored popover, shown only on the web host's temporary agent bridge. */
+export function AgentsTopBar() {
+  const state = useAgentBridge()
+  const open = useUi((s) => s.agentsOpen)
+  const active = state.phase === "active" && !!state.session
+  const starting = state.phase === "starting"
+  const busy = active || starting
   return (
-    <button
-      onClick={() => openAgents()}
-      aria-label={AGENT_UI.enable}
-      data-tip="agents"
-      className="group pointer-events-auto flex h-11 items-center gap-2.5 rounded-full border border-line bg-surface pl-3.5 pr-4 shadow-float transition hover:-translate-y-px hover:border-ink-3"
-    >
-      <Link2 size={16} className="text-ink-2" />
-      <span className="text-[13px] text-ink-2 group-hover:text-ink">{AGENT_UI.enable}</span>
-    </button>
+    <div className="relative shrink-0">
+      <Tooltip
+        label={active ? `${AGENT_UI.panel}, ${AGENT_UI.sharing.toLowerCase()}` : AGENT_UI.panel}
+        hint={active ? "A temporary link is active in this editor tab" : AGENT_UI.hint}
+        shortcut="⌃L"
+      >
+        <button
+          type="button"
+          aria-label={active ? `${AGENT_UI.panel}, ${AGENT_UI.sharing.toLowerCase()}` : AGENT_UI.panel}
+          aria-pressed={open}
+          aria-expanded={open}
+          aria-controls="agents-topbar-panel"
+          data-tip="agents"
+          data-sharing={active || undefined}
+          onClick={() => toggleAgents()}
+          className={`flex h-7 shrink-0 items-center gap-1.5 rounded-[var(--radius-ctl)] border px-2 text-[12.5px] transition-colors ${open || busy ? "border-line bg-surface text-ink shadow-chip" : "border-line bg-chrome/50 text-ink-2 hover:bg-chrome hover:text-ink"}`}
+        >
+          <Link2 size={14} className={active ? "text-brand" : "text-ink-2"} />
+          <span className="font-medium">{AGENT_UI.panel}</span>
+          {active && <span className="hidden text-[11.5px] text-ink-3 xl:inline">{AGENT_UI.sharing}</span>}
+          {busy && (
+            <span
+              aria-hidden
+              data-testid="agent-topbar-state"
+              className={`size-2 shrink-0 rounded-full ${active ? statusDot(state) : "animate-pulse bg-brand"}`}
+            />
+          )}
+        </button>
+      </Tooltip>
+      {open && (
+        <div
+          id="agents-topbar-panel"
+          role="dialog"
+          aria-label={AGENT_UI.panel}
+          data-agent-panel
+          className="absolute right-0 top-[calc(100%+8px)] z-50 flex max-h-[min(70vh,640px)] w-[380px] max-w-[calc(100vw-16px)] animate-pop-in flex-col overflow-hidden rounded-[10px] border border-line bg-surface shadow-menu"
+        >
+          <AgentsPanel />
+        </div>
+      )}
+    </div>
   )
 }

@@ -27,7 +27,7 @@ const type = (el: HTMLInputElement, value: string) =>
     el.dispatchEvent(new Event("input", { bubbles: true }))
   })
 const search = () => document.querySelector<HTMLInputElement>('[aria-label="Search parts"]')!
-const bridgeOn = () => connectAgentBridge({ Panel: () => null, Pill: () => null, open: () => {}, toggle: () => {} })
+const bridgeOn = () => connectAgentBridge({ Panel: () => null, TopBar: () => null, open: () => {}, toggle: () => {} })
 
 beforeEach(() => {
   host = document.createElement("div")

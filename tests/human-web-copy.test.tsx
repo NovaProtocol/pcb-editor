@@ -18,7 +18,7 @@ import { projectApi } from "../src/store/projectStore"
 let root: Root
 let host: HTMLElement
 const mount = (ui: ReactElement) => act(() => root.render(ui))
-const bridgeOn = () => connectAgentBridge({ Panel: () => null, Pill: () => null, open: () => {}, toggle: () => {} })
+const bridgeOn = () => connectAgentBridge({ Panel: () => null, TopBar: () => null, open: () => {}, toggle: () => {} })
 
 beforeEach(() => {
   host = document.createElement("div")

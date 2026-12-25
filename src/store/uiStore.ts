@@ -139,6 +139,8 @@ interface UiState {
   panels: ToolPanel[]
   /** The copilot (Sakura), a column of its own at the left of the canvas; closed by default, opened from its pill at the canvas's bottom-left (`panels/SakuraPill.tsx`), ⌃L or a hand-off. */
   copilotOpen: boolean
+  /** The web host's Agents popover in the top bar; separate from the left column so opening it never replaces Project, Parts or Sakura. */
+  agentsOpen: boolean
   /**
    * What the left column shows while Sakura isn't open there: the Project navigator (`panels/ProjectPanel.tsx`) or the parts library
    * (`panels/LibraryPanel.tsx`), or nothing. Kept in this browser's settings once the user opens or closes one; until then the Project panel, on
@@ -222,6 +224,7 @@ interface UiState {
   togglePanel: (p: ToolPanel) => void
   setCopilotOpen: (open: boolean) => void
   toggleCopilot: () => void
+  setAgentsOpen: (open: boolean) => void
   setLeftPanel: (panel: LeftPanel | null) => void
   setRightOpen: (open: boolean) => void
   setChecksOpen: (open: boolean) => void
@@ -279,6 +282,7 @@ export const useUi = create<UiState>((set, get) => ({
     ? openPanels(useDock.getState().layout, { leftPanel: initialLeft(), copilotOpen: false, checksOpen: false })
     : classicPanels(useClassicDock.getState().root),
   copilotOpen: false,
+  agentsOpen: false,
   leftPanel: initialLeft(),
   rightOpen: initialSettings.rightPanel ?? roomForRight(),
   checksOpen: false,
@@ -382,6 +386,7 @@ export const useUi = create<UiState>((set, get) => ({
     else get().openPanel(p)
   },
   setCopilotOpen: (copilotOpen) => set({ copilotOpen }),
+  setAgentsOpen: (agentsOpen) => set({ agentsOpen }),
   // In the workstation layout Sakura is one of the left column's three, as the rail shows them: put away, the column folds, rather than
   // showing the panel Sakura was in front of.
   toggleCopilot: () => {

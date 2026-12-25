@@ -4,7 +4,8 @@ import { createRoot, type Root } from "react-dom/client"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { createProject } from "../src/model/ops"
 import { projectApi } from "../src/store/projectStore"
-import { AgentsPanel, AgentsPill } from "../web/AgentsPanel"
+import { useUi } from "../src/store/uiStore"
+import { AgentsPanel, AgentsTopBar } from "../web/AgentsPanel"
 import { AGENT_UI, agentPrompt, initialAgentBridgeState, resetAgentBridgeForTests, useAgentBridge, type AgentBridgeSession } from "../web/agentBridge"
 
 // The temporary Agents panel: read-only scope is visible, copy feedback is announced and actionable,
@@ -142,24 +143,32 @@ describe("the Agents panel", () => {
     expect(status("agent-copy-status")?.getAttribute("aria-live")).toBe("polite")
   })
 
-  it("uses one vocabulary and consistent aria labels for the panel and pill", () => {
+  it("uses one vocabulary and consistent aria labels for the panel and top-bar control", () => {
     const project = openProject("owner")
-    mount(
-      <>
-        <AgentsPanel />
-        <AgentsPill />
-      </>,
-    )
+    mount(<AgentsTopBar />)
+    const trigger = document.querySelector('button[aria-label="Agents"]')
+    expect(trigger).toBeTruthy()
+    expect(trigger?.getAttribute("aria-expanded")).toBe("false")
+    expect(trigger?.getAttribute("data-tip")).toBe("agents")
+    expect(document.getElementById("agents-topbar-panel")).toBeNull()
+    expect(button("Enable agents")).toBeUndefined()
+
+    act(() => useUi.getState().setAgentsOpen(true))
+    mount(<AgentsTopBar />)
+    expect(document.getElementById("agents-topbar-panel")?.getAttribute("role")).toBe("dialog")
     expect(document.querySelector("h2")?.textContent).toBe(AGENT_UI.panel)
     expect(document.querySelector('button[aria-label="Close Agents"]')).toBeTruthy()
-    expect(document.querySelector('button[aria-label="Enable agents"]')).toBeTruthy()
     expect(button("Enable agents")).toBeTruthy()
+
     const link = `${window.location.origin}/agent/secret-token`
     useAgentBridge.getState().setState(activeState(project.id, project.name, sessionFor(project.id, link, false)))
-    mount(<AgentsPanel />)
+    mount(<AgentsTopBar />)
+    expect(document.querySelector('button[aria-label="Close Agents"]')).toBeTruthy()
     expect(button("Copy link")).toBeTruthy()
     expect(button("Copy prompt")).toBeTruthy()
     expect(button("Stop sharing")).toBeTruthy()
+    expect(document.querySelector('button[aria-label="Agents, sharing"]')?.getAttribute("data-sharing")).toBe("true")
+    expect(document.querySelector('[data-testid="agent-topbar-state"]')).toBeTruthy()
   })
 
   it("wraps long unbroken project names in active and ended prose and scrolls only vertically", () => {

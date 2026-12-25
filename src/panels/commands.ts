@@ -390,7 +390,7 @@ export function buildCommands(ctx: CommandContext): Command[] {
     (() => {
       const bridge = agentBridgeCapability()
       return bridge
-        ? { id: "sakura", label: AGENT_UI.enable, group: "Panels", shortcut: "⌃L", keywords: ["agents", "link", "temporary", "share", "panel"], when: () => !uiApi().copilotOpen, run: () => bridge.open() }
+        ? { id: "sakura", label: AGENT_UI.enable, group: "Panels", shortcut: "⌃L", keywords: ["agents", "link", "temporary", "share", "panel"], when: () => !uiApi().agentsOpen, run: () => bridge.open() }
         : { id: "sakura", label: "Open Sakura", group: "Panels", shortcut: "⌃L", keywords: ["ai", "copilot", "assistant", "chat"], when: () => !uiApi().copilotOpen, run: () => uiApi().setCopilotOpen(true) }
     })(),
   )

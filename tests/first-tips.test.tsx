@@ -12,7 +12,7 @@ import { connectTips, tipsApi } from "../src/store/tips"
 
 let root: Root
 let host: HTMLElement
-const bridgeOn = () => connectAgentBridge({ Panel: () => null, Pill: () => null, open: () => {}, toggle: () => {} })
+const bridgeOn = () => connectAgentBridge({ Panel: () => null, TopBar: () => null, open: () => {}, toggle: () => {} })
 
 const showTips = () => {
   const area = createRef<HTMLDivElement>()

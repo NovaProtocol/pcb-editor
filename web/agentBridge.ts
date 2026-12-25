@@ -12,7 +12,7 @@ import { serverProjectStorage } from "./storage"
 import { usePartsRepository } from "../src/store/partsRepository"
 
 // The web host's temporary agent bridge, client side. The link belongs to the open editor tab, not
-// to one project. While the Agents panel is open, the tab creates a short-lived server session,
+// to one project. While the Agents popover is open, the tab creates a short-lived server session,
 // polls for relayed calls, runs project tools on the project currently open in this tab (so look
 // draws the live schematic/PCB/3D board), relays project file reads/writes and reports the active
 // project and role. The session token lives in memory only and is revoked when sharing stops, the
@@ -1069,9 +1069,9 @@ function installLifecycleListeners() {
   }
 }
 
-/** Open the Agents panel and start a temporary link for this editor tab, if one isn't running. */
+/** Open the Agents top-bar popover and start a temporary link for this editor tab, if one isn't running. */
 export function openAgents() {
-  useUi.getState().setCopilotOpen(true)
+  useUi.getState().setAgentsOpen(true)
   const run = active
   if (run) {
     agentBridgeProjectChanged()
@@ -1085,12 +1085,16 @@ export function openAgents() {
   void createSessionFor()
 }
 
-/** Close the panel when open (ending its link), otherwise open it and start a link. */
+/** Close the top-bar popover when open (ending its link), otherwise open it and start a link. */
 export function toggleAgents() {
-  if (useUi.getState().copilotOpen) {
-    useUi.getState().setCopilotOpen(false)
-    panelClosedNow()
-  } else openAgents()
+  if (useUi.getState().agentsOpen) closeAgents()
+  else openAgents()
+}
+
+/** Explicitly close the top-bar popover and end its temporary link. */
+export function closeAgents() {
+  useUi.getState().setAgentsOpen(false)
+  panelClosedNow()
 }
 
 /** Start (or restart) sharing for this editor tab from the panel's Enable agents button. */
@@ -1143,12 +1147,12 @@ export function panelMounted(): () => void {
   return () => {
     panelMounts--
     setTimeout(() => {
-      if (panelMounts === 0 && !useUi.getState().copilotOpen) closePanelRun()
+      if (panelMounts === 0 && !useUi.getState().agentsOpen) closePanelRun()
     }, 0)
   }
 }
 
-/** Explicit immediate close (⌃L / rail toggle while the panel is open). */
+/** Explicit immediate close (close button, top-bar toggle or Ctrl+L while the panel is open). */
 export function panelClosedNow() {
   closePanelRun()
 }
@@ -1165,14 +1169,15 @@ export function resetAgentBridgeForTests() {
   generation++
   panelMounts = 0
   useAgentBridge.getState().setState(initialAgentBridgeState())
+  useUi.getState().setAgentsOpen(false)
 }
 
 /** Build the App capability object for the web host. */
-export function createWebAgentBridge(ui: { Panel: ComponentType; Pill: ComponentType }): AgentBridgeCapability {
+export function createWebAgentBridge(ui: { Panel: ComponentType; TopBar: ComponentType }): AgentBridgeCapability {
   installLifecycleListeners()
   return {
     Panel: ui.Panel,
-    Pill: ui.Pill,
+    TopBar: ui.TopBar,
     open: openAgents,
     toggle: toggleAgents,
   }

@@ -19,7 +19,7 @@ let host: HTMLElement
 const mount = (ui: ReactElement) => act(() => root.render(ui))
 const button = (name: string) => [...document.querySelectorAll("button")].find((b) => b.textContent?.trim() === name)
 const click = (el: Element | null | undefined) => act(() => void el!.dispatchEvent(new MouseEvent("click", { bubbles: true })))
-const bridgeOn = () => connectAgentBridge({ Panel: () => null, Pill: () => null, open: () => {}, toggle: () => {} })
+const bridgeOn = () => connectAgentBridge({ Panel: () => null, TopBar: () => null, open: () => {}, toggle: () => {} })
 
 const spec = (source?: CustomPartSpec["source"]): CustomPartSpec => ({
   id: "part-1",

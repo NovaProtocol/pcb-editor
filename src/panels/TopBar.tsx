@@ -62,7 +62,7 @@ function LayoutSwitches() {
     <div role="group" aria-label="Layout" className="flex shrink-0 items-center">
       <LayoutSwitch
         label={leftShown ? "Hide the left panel" : "Show the left panel"}
-        hint={agentBridgeCapability() ? "The Project navigator, the parts library or the Agents panel" : "The Project navigator, the parts library or Sakura"}
+        hint={agentBridgeCapability() ? "The Project navigator or the parts library" : "The Project navigator, the parts library or Sakura"}
         on={leftShown}
         onClick={() => {
           const ui = uiApi()
@@ -136,6 +136,7 @@ function useFold(left: RefObject<HTMLElement | null>) {
 }
 
 export function TopBar() {
+  const BridgeTopBar = agentBridgeCapability()?.TopBar
   const name = useProjectStore((s) => s.project?.name ?? "")
   const canUndo = useProjectStore((s) => s.past.length > 0)
   const canRedo = useProjectStore((s) => s.future.length > 0)
@@ -250,6 +251,7 @@ export function TopBar() {
             </span>
           </button>
         </Tooltip>
+        {BridgeTopBar && <BridgeTopBar />}
         {/* Below a tablet's width these wait in the menus: View for the panels, File for the history and the exports, Edit for undo. */}
         <div className="hidden md:contents">
           <span className="mx-1 h-4 w-px shrink-0 bg-line" />

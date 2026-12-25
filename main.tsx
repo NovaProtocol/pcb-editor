@@ -5,11 +5,11 @@ import "./src/index.css"
 import { serverModelFiles } from "./web/modelFiles"
 import { serverPartModels } from "./web/partModels"
 import { createWebAgentBridge } from "./web/agentBridge"
-import { AgentsPanel, AgentsPill } from "./web/AgentsPanel"
+import { AgentsPanel, AgentsTopBar } from "./web/AgentsPanel"
 import { serverProjectStorage } from "./web/storage"
 import { serverPartsRepository } from "./web/partsRepository"
 
-const agentBridge = createWebAgentBridge({ Panel: AgentsPanel, Pill: AgentsPill })
+const agentBridge = createWebAgentBridge({ Panel: AgentsPanel, TopBar: AgentsTopBar })
 
 createRoot(document.getElementById("root")!).render(
   <StrictMode>

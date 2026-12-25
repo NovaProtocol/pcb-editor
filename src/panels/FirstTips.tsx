@@ -30,13 +30,13 @@ const AGENT_TIP: Tip = {
   title: AGENT_UI.enable,
   body: (
     <>
-      Open a temporary link for an agent to work in this editor tab on whichever project is open here. It can list, open or
-      create projects visibly and ends when the panel closes or the page leaves. <Kbd>⌃L</Kbd> opens it.
+      Open a temporary link for an agent to work in this editor tab on whichever project is open here. The Agents button is in the
+      top bar; the link can list, open or create projects visibly and ends when the popover closes or the page leaves. <Kbd>⌃L</Kbd> opens it.
     </>
   ),
   targets: [
-    { selector: '[data-tip="agents"]', side: "top", round: true },
-    { selector: `aside[aria-label="${AGENT_UI.panel}"]`, side: "right" },
+    { selector: '[data-tip="agents"]', side: "bottom" },
+    { selector: "[data-agent-panel]", side: "left" },
   ],
 }
 

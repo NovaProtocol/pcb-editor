@@ -102,7 +102,7 @@ describe("the placement area", () => {
 
   it("says Layout keeps them in on the web bridge, and Layout and Sakura keep them in on desktop", () => {
     const p = open()
-    connectAgentBridge({ Panel: () => null, Pill: () => null, open: () => {}, toggle: () => {} })
+    connectAgentBridge({ Panel: () => null, TopBar: () => null, open: () => {}, toggle: () => {} })
     mount(<ZoneInspector project={p} zone={p.zones[0]} />)
     expect(document.body.textContent).toContain("Layout keeps them in.")
     expect(document.body.textContent).not.toContain("Layout keep them in.")

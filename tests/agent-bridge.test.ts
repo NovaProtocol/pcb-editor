@@ -464,7 +464,7 @@ describe("temporary agent session state", () => {
     }
   })
 
-  it("revokes the session on stop sharing, panel close, unmount and pagehide, and Enable agents starts a fresh link", async () => {
+  it("revokes the session on stop sharing, top-bar close, unmount and pagehide, and Enable agents starts a fresh link", async () => {
     const originalBeacon = (navigator as unknown as { sendBeacon?: (url: string) => boolean }).sendBeacon
     const beaconCalls: string[] = []
     Object.defineProperty(navigator, "sendBeacon", {
@@ -477,7 +477,7 @@ describe("temporary agent session state", () => {
     try {
       for (const action of ["stop", "panel", "unmount", "pagehide"] as const) {
         resetAgentBridgeForTests()
-        useUi.getState().setCopilotOpen(false)
+        useUi.getState().setAgentsOpen(false)
         const project = createProject(`Stop ${action} board`)
         projectApi().open(project, { revision: 1, role: "owner" })
         const revoked: string[] = []
@@ -519,10 +519,11 @@ describe("temporary agent session state", () => {
         } else if (action === "panel") {
           toggleAgents()
           expect(useAgentBridge.getState()).toMatchObject({ phase: "idle", session: null })
+          expect(useUi.getState().agentsOpen).toBe(false)
           expect(useUi.getState().copilotOpen).toBe(false)
         } else if (action === "unmount") {
           const unmount = panelMounted()
-          useUi.getState().setCopilotOpen(false)
+          useUi.getState().setAgentsOpen(false)
           unmount()
           await vi.waitFor(() => expect(useAgentBridge.getState().session).toBeNull())
           expect(useAgentBridge.getState().phase).toBe("idle")

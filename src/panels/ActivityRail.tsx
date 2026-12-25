@@ -1,14 +1,14 @@
-import { FolderTree, Link2, Package, Sparkles } from "lucide-react"
+import { FolderTree, Package, Sparkles } from "lucide-react"
 import type { ReactNode } from "react"
-import { AGENT_UI, agentBridgeCapability } from "../store/agentBridge"
+import { agentBridgeCapability } from "../store/agentBridge"
 import { useUi } from "../store/uiStore"
 import { Tooltip } from "../ui/Tooltip"
 import { toggleProject } from "./MenuBar"
 
 /**
- * The rail at the editor's left edge: what the left column holds, one at a time, as a workstation's tool stripe. Sakura first, cherry
- * whether shown or not, then the Project navigator and the parts library. A click shows one there; on the one shown, it folds the column
- * away, the rail staying, so the canvas has the room.
+ * The rail at the editor's left edge: what the left column holds, one at a time, as a workstation's tool stripe. Sakura first on the
+ * desktop host, then the Project navigator and the parts library; the web host's Agents panel lives in the top bar. A click shows one
+ * there; on the one shown, it folds the column away, the rail staying, so the canvas has the room.
  */
 export function ActivityRail() {
   const bridge = agentBridgeCapability()
@@ -17,15 +17,11 @@ export function ActivityRail() {
   const parts = useUi((s) => s.leftPanel === "parts" && !s.copilotOpen)
   return (
     <nav aria-label="Left panels" className="flex w-10 shrink-0 flex-col items-center gap-1 border-r border-line bg-chrome py-1.5">
-      <RailButton
-        label={bridge ? AGENT_UI.panel : "Sakura"}
-        hint={bridge ? AGENT_UI.hint : "Your AI copilot"}
-        shortcut="⌃L"
-        active={sakura}
-        onClick={() => (bridge ? bridge.toggle() : useUi.getState().toggleCopilot())}
-      >
-        {bridge ? <Link2 size={16} className="text-ink-2" /> : <Sparkles size={16} className="text-brand" />}
-      </RailButton>
+      {!bridge && (
+        <RailButton label="Sakura" hint="Your AI copilot" shortcut="⌃L" active={sakura} onClick={() => useUi.getState().toggleCopilot()}>
+          <Sparkles size={16} className="text-brand" />
+        </RailButton>
+      )}
       <RailButton label="Project" hint="Sheets, blocks, components and outputs" active={project} onClick={toggleProject}>
         <FolderTree size={16} />
       </RailButton>

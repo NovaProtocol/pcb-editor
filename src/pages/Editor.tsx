@@ -33,7 +33,6 @@ import { ShortcutsDialog } from "../panels/ShortcutsDialog"
 import { ViaFenceDialog } from "../panels/ViaFenceDialog"
 import { toolTitle } from "../panels/toolPanels"
 import { TopBar } from "../panels/TopBar"
-import { AGENT_UI, agentBridgeCapability } from "../store/agentBridge"
 import { projectStorage, useProjectStore } from "../store/projectStore"
 import { useDock, type DockTab } from "../store/dock"
 import { COPILOT_WIDTH, PARTS_WIDTH, PROJECT_WIDTH, TOOLS_WIDTH } from "../store/settings"
@@ -131,7 +130,6 @@ const CANVAS_PEEK = 160
 
 /** What the left column can hold, each with its own width: as saved, the limits it is dragged within, and its edge's name. */
 const LEFT = {
-  agents: { limits: COPILOT_WIDTH, setting: "copilotWidth", resize: AGENT_UI.resize } as const,
   sakura: { limits: COPILOT_WIDTH, setting: "copilotWidth", resize: "Resize Sakura" } as const,
   project: { limits: PROJECT_WIDTH, setting: "projectWidth", resize: "Resize the Project panel" },
   parts: { limits: PARTS_WIDTH, setting: "partsWidth", resize: "Resize the parts library" },
@@ -169,9 +167,6 @@ function LeftColumn({ label, width, children }: { label: string | null; width: n
 }
 
 export function Editor() {
-  const bridge = agentBridgeCapability()
-  const AgentsPanel = bridge?.Panel
-  const AgentsPill = bridge?.Pill
   const view = useUi((s) => s.view)
   const canvas = useCanvasView(view)
   const copilotOpen = useUi((s) => s.copilotOpen)
@@ -180,8 +175,8 @@ export function Editor() {
   // Whether the right panel has a tab (with every tab closed it is gone): a flag, so a tab shown doesn't draw the whole editor again.
   const dock = useDock((s) => !!s.layout) && rightOpen
   // The left column: Sakura while it is open, else the Project panel or the parts library, whichever the rail shows. Each has its own width:
-  // the saved one, or where the pointer has it while its edge is dragged.
-  const left = copilotOpen ? (bridge ? "agents" : "sakura") : leftPanel
+  // the saved one, or where the pointer has it while its edge is dragged. The web host's Agents panel lives in the top bar.
+  const left = copilotOpen ? "sakura" : leftPanel
   const savedLeft = useUi((s) => (left ? s.settings[LEFT[left].setting] : 0))
   const [leftDrag, setLeftDrag] = useState<number | null>(null)
   const leftWidth = leftDrag ?? savedLeft
@@ -209,10 +204,8 @@ export function Editor() {
         <ActivityRail />
         {left && (
           // The library names itself ("Parts library"): its column is no landmark of its own around it.
-          <LeftColumn label={left === "agents" ? AGENT_UI.panel : left === "sakura" ? "Sakura" : left === "project" ? "Project" : null} width={drawnLeft}>
-            {left === "agents" && AgentsPanel ? (
-              <AgentsPanel />
-            ) : left === "sakura" ? (
+          <LeftColumn label={left === "sakura" ? "Sakura" : left === "project" ? "Project" : null} width={drawnLeft}>
+            {left === "sakura" ? (
               <Suspense fallback={<CopilotSkeleton />}>
                 <CopilotPanel />
               </Suspense>
@@ -264,7 +257,7 @@ export function Editor() {
               <PreviewBanner />
               {!copilotOpen && (
                 <div className="pointer-events-none absolute bottom-3 left-3 z-10">
-                  {AgentsPill ? <AgentsPill /> : <SakuraPill />}
+                  <SakuraPill />
                 </div>
               )}
             </div>

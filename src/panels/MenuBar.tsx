@@ -128,8 +128,8 @@ export function menuRows(menu: MenuName, ctx: CommandContext, host: MenuHost): R
       ...views.map(([v, label]): Row => ({ kind: "item", label, radio: true, checked: ctx.view === v, run: () => ui.setView(v) })),
       SEP,
       head("Panels"),
-      // The left column's, in the rail's order.
-      { kind: "item", label: bridge ? AGENT_UI.panel : "Sakura", shortcut: "⌃L", checked: ui.copilotOpen, run: () => (bridge ? bridge.toggle() : ui.toggleCopilot()) },
+      // Sakura fills the left column; on the web host, Agents opens the top-bar popover instead.
+      { kind: "item", label: bridge ? AGENT_UI.panel : "Sakura", shortcut: "⌃L", checked: bridge ? ui.agentsOpen : ui.copilotOpen, run: () => (bridge ? bridge.toggle() : ui.toggleCopilot()) },
       { kind: "item", label: "Project", checked: ui.leftPanel === "project" && !ui.copilotOpen, run: () => toggleProject() },
       panel("parts"),
       SEP,

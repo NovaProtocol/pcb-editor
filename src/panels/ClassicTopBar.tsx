@@ -32,6 +32,7 @@ function BrandMark() {
 
 /** The classic layout's top bar (`pages/ClassicEditor.tsx`): the views as a segmented switch, Tools at the right. */
 export function ClassicTopBar() {
+  const BridgeTopBar = agentBridgeCapability()?.TopBar
   const name = useProjectStore((s) => s.project?.name ?? "")
   const canUndo = useProjectStore((s) => s.past.length > 0)
   const canRedo = useProjectStore((s) => s.future.length > 0)
@@ -136,6 +137,7 @@ export function ClassicTopBar() {
             <Kbd>⌘K</Kbd>
           </button>
         </Tooltip>
+        {BridgeTopBar && <BridgeTopBar />}
         {hasHistory && (
           // A tab of the right panel, with the tools; lit while it shows.
           <IconButton label="Version history" hint="Every saved version, to look at, restore or fork" active={historyShown} onClick={() => uiApi().togglePanel("history")}>

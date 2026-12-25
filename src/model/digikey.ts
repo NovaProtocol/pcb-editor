@@ -1,0 +1,131 @@
+/** DigiKey data cached on the self-hosted server and shared with the editor. */
+
+export interface DigiKeyPriceBreak {
+  /** Minimum quantity for this price. */
+  quantity: number
+  /** USD, up to 6 decimal places. */
+  unitPriceUsd: number
+  currency: "USD"
+}
+
+export interface DigiKeyDimensions {
+  lengthMm: number | null
+  widthMm: number | null
+  heightMm: number | null
+  /** As DigiKey wrote it, e.g. `0.193 x 0.193 in (4.90mm x 4.90mm)`. */
+  raw: string | null
+}
+
+export interface DigiKeyDatasheetRef {
+  sourceUrl: string | null
+  sha256: string | null
+  bytes: number | null
+  contentType: string | null
+  fileName: string | null
+  /** Relative to DATA_DIR on the persistent volume, e.g. `digikey/datasheets/<sha>.pdf`. */
+  cachePath: string | null
+  fetchedAt: number | null
+  etag?: string | null
+  lastModified?: string | null
+  status: "cached" | "missing" | "failed"
+  error?: string
+}
+
+export interface CachedDigiKeyProduct {
+  version: 1
+  source: "digikey"
+  partNumber: string
+  mpn: string
+  manufacturer: string
+  description: string
+  detailedDescription?: string
+  lifecycleStatus?: string
+  productUrl?: string
+  package: string | null
+  supplierDevicePackage: string | null
+  footprint: string | null
+  pinCount: number | null
+  mountingType: string | null
+  dimensions: DigiKeyDimensions
+  parameters: { name: string; value: string }[]
+  /** Sorted ascending by quantity. */
+  priceBreaks: DigiKeyPriceBreak[]
+  currency: "USD"
+  stock: number | null
+  media?: { datasheetUrl?: string; photoUrls?: string[]; videoUrls?: string[] }
+  datasheet: DigiKeyDatasheetRef
+  /** Last successful product fetch (epoch ms). */
+  fetchedAt: number
+  /** Last attempt, success or failure. */
+  checkedAt: number
+  lastError: string | null
+}
+
+export interface CachedDigiKeySearchResult {
+  partNumber: string
+  mpn: string
+  manufacturer: string
+  description: string
+  package: string | null
+  pinCount: number | null
+  stock: number | null
+  unitPriceUsd: number | null
+  priceBreaks: DigiKeyPriceBreak[]
+  datasheetAvailable: boolean
+  productUrl?: string
+}
+
+export interface CachedDigiKeySearch {
+  version: 1
+  query: string
+  normalizedQuery: string
+  limit: number
+  fetchedAt: number
+  checkedAt: number
+  lastError: string | null
+  results: CachedDigiKeySearchResult[]
+}
+
+export interface DigiKeyStatus {
+  configured: boolean
+  tokenCached: boolean
+  tokenExpiresAt: number | null
+  partCacheCount: number
+  searchCacheCount: number
+  datasheetCacheCount: number
+  lastError: string | null
+}
+
+export interface DigiKeySearchResponse {
+  query: string
+  normalizedQuery: string
+  results: CachedDigiKeySearchResult[]
+  cached: boolean
+  fetchedAt: number
+  stale: boolean
+  warning: string | null
+}
+
+export interface DigiKeyProductResponse {
+  product: CachedDigiKeyProduct
+  cached: boolean
+  stale: boolean
+  warning: string | null
+}
+
+export interface DigiKeyLinkErrorBody {
+  error: string
+  code: string
+  candidates?: { partNumber: string; mpn: string; package: string | null; stock: number | null }[]
+}
+
+export const DIGIKEY_PART_NUMBER_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._+\-#/ ]{0,99}$/
+export const DIGIKEY_SHA256_PATTERN = /^[a-f0-9]{64}$/
+
+export function normalizeDigiKeyQuery(query: string): string {
+  return query.trim().replace(/\s+/g, " ").toUpperCase()
+}
+
+export function isDigiKeyPartNumber(value: string): boolean {
+  return DIGIKEY_PART_NUMBER_PATTERN.test(value)
+}

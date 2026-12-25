@@ -29,7 +29,12 @@ function placed(p: Project, partId: string): Project {
   return res.project
 }
 
-const bomRows = (p: Project) => bomCsv(p).split("\n").filter(Boolean).slice(1)
+const bomRows = (p: Project) =>
+  bomCsv(p)
+    .split("\n")
+    .filter(Boolean)
+    .slice(1)
+    .filter((l) => !l.startsWith("TOTAL COMPONENT COST") && !l.startsWith("COMPONENT COST PER BOARD"))
 
 describe("test points and mounting holes are nothing to buy", () => {
   it("knows a test point by its TP designator or its name", () => {

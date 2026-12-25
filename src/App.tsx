@@ -16,6 +16,7 @@ import { connectFeedback, type FeedbackSink } from "./store/feedback"
 import { browserModelFiles, connectModelFiles, type ModelFileStore } from "./store/modelFiles"
 import { connectPartModels, type PartModelSource } from "./store/partModels"
 import { connectPartsRepository, type PartsRepositorySource } from "./store/partsRepository"
+import { connectDigiKeySource, type DigiKeySource } from "./store/digikey"
 import type { ProjectPlace } from "./store/places"
 import { browserPresence } from "./store/presence"
 import { connectTips } from "./store/tips"
@@ -145,6 +146,11 @@ export interface AppProps {
    */
   partsRepository?: PartsRepositorySource
   /**
+   * The server's cached DigiKey parts and datasheets (the web host's `/api/digikey/*`). Without
+   * it the Fabrication tab has no component cost section and repository rows have no DigiKey controls.
+   */
+  digikey?: DigiKeySource
+  /**
    * The signed-in account, for a host that has one: who it is, shown at the right of the top bar,
    * and the host's pages for projects, settings and signing out. The host's projects page, when it
    * names one, replaces the editor's dashboard. Without it, as in the harness, the editor is its own home.
@@ -202,7 +208,7 @@ let promptHandled = false
 
 type Load = { state: "loading" } | { state: "ready" } | { state: "missing" } | { state: "failed"; message: string }
 
-export function App({ managedAi, storage: given, initialPrompt, supplierParts, web, agents, modelFiles, partModels, partsRepository, account, agentBridge, places, feedback, updates, fabQuotes, tips = false, basePath: base = "" }: AppProps) {
+export function App({ managedAi, storage: given, initialPrompt, supplierParts, web, agents, modelFiles, partModels, partsRepository, digikey, account, agentBridge, places, feedback, updates, fabQuotes, tips = false, basePath: base = "" }: AppProps) {
   // During render rather than in an effect: the copilot panel's effects run before this
   // component's, and its first account fetch needs the host's token already. Only when the
   // prop changes, so a host installed through the development hook isn't undone by a re-render.
@@ -234,6 +240,7 @@ export function App({ managedAi, storage: given, initialPrompt, supplierParts, w
   connectModelFiles(modelFiles ?? (defaultModelFiles ??= browserModelFiles()))
   connectPartModels(partModels)
   connectPartsRepository(partsRepository)
+  connectDigiKeySource(digikey)
   connectFeedback(feedback)
   connectFabQuotes(fabQuotes)
   // Not over a request handed to Sakura: that visit is about her, and the tips wait for the next one.

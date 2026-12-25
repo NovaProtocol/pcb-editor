@@ -189,7 +189,7 @@ describe("mounting holes at the user's places", () => {
     ]
     p = step(p, "place_parts", { placements: p.components.map((c, i) => ({ ref: c.ref, x: at[i][0], y: at[i][1], lock: true })) }).project
     expect(p.components.map((c) => [c.pcb.x, c.pcb.y, c.flags])).toEqual(at.map(([x, y]) => [x, y, { excludeFromBom: true, excludeFromPos: true }]))
-    expect(bomCsv(p).split("\n").filter(Boolean)).toHaveLength(1)
+    expect(bomCsv(p).split("\n").filter((l) => l && !l.startsWith("TOTAL COMPONENT COST") && !l.startsWith("COMPONENT COST PER BOARD"))).toHaveLength(1)
     expect(pnpCsv(p)).not.toContain("H1")
     expect(npthHoles(p).map((h) => [h.x, h.y, h.diameter])).toEqual(at.map(([x, y]) => [x, y, 3.2]))
   })

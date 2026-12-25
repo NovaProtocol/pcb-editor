@@ -11,6 +11,8 @@ import type { ChangesEvent, OutgoingBatch, ProjectRecord, PushOutcome, SaveOutco
 import { createMcpServer } from "./mcp"
 import { AgentBridge } from "./agentBridge"
 import { KicadModelCache } from "./kicadModels"
+import { DigiKeyService } from "./digikey"
+import { handleDigiKeyRequest } from "./digikeyRoutes"
 import { PartsRepository, RepositoryError, MODEL_ID } from "./repository"
 import { checkRequest, isJsonContentType, requestGuardFromEnv } from "./requestGuard"
 import { isKicadModelId, KICAD_MODEL_INVALID_ID_ERROR } from "../../src/model/supplier/kicadModelFetch"
@@ -171,10 +173,10 @@ function validId(raw: string, pattern: RegExp): string | null {
   return pattern.test(id) ? id : null
 }
 
-async function handleProjects(req: http.IncomingMessage, res: http.ServerResponse, folder: ProjectFolder, url: URL): Promise<boolean> {
+async function handleProjects(req: http.IncomingMessage, res: http.ServerResponse, folder: ProjectFolder, url: URL, digikey: DigiKeyService): Promise<boolean> {
   const pathname = url.pathname
   if (pathname === "/api/health" && req.method === "GET") {
-    sendJson(res, 200, { status: "ok", mcpEnabled: MCP_ENABLED })
+    sendJson(res, 200, { status: "ok", mcpEnabled: MCP_ENABLED, digikeyConfigured: digikey.isConfigured })
     return true
   }
   if (pathname === "/api/projects") {
@@ -471,7 +473,7 @@ async function sendStatic(req: http.IncomingMessage, res: http.ServerResponse, u
   })
 }
 
-async function handleMcp(req: http.IncomingMessage, res: http.ServerResponse, folder: ProjectFolder): Promise<void> {
+async function handleMcp(req: http.IncomingMessage, res: http.ServerResponse, folder: ProjectFolder, digikey: DigiKeyService): Promise<void> {
   if (!MCP_ENABLED) {
     sendJson(res, 404, { error: "The MCP endpoint is disabled." })
     return
@@ -485,7 +487,7 @@ async function handleMcp(req: http.IncomingMessage, res: http.ServerResponse, fo
     sendJson(res, 415, { error: "Content-Type must be application/json." })
     return
   }
-  const server = createMcpServer(folder, pkg.version)
+  const server = createMcpServer(folder, pkg.version, digikey)
   const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined, enableJsonResponse: true })
   res.on("close", () => {
     void transport.close()
@@ -506,7 +508,8 @@ async function main() {
   const repository = new PartsRepository(DATA_DIR, MODELS_DIR, path.resolve(process.env.PARTS_SEED_DIR ?? path.join(HERE, "../seed")))
   await repository.open()
   const folder = await ProjectFolder.open(PROJECTS_DIR, { indexFile: INDEX_FILE })
-  const agents = new AgentBridge(folder, repository, DATA_DIR)
+  const digikey = new DigiKeyService({ dataDir: DATA_DIR, repository })
+  const agents = new AgentBridge(folder, repository, DATA_DIR, digikey)
   const syncInterval = Number(process.env.KICAD_MODELS_SYNC_INTERVAL_MS)
   const kicadModels = new KicadModelCache({
     dataDir: DATA_DIR,
@@ -522,11 +525,12 @@ async function main() {
       return
     }
     if (url.pathname === "/mcp") {
-      await handleMcp(req, res, folder)
+      await handleMcp(req, res, folder, digikey)
       return
     }
     if (await agents.handle(req, res, url)) return
-    if (await handleProjects(req, res, folder, url)) return
+    if (await handleProjects(req, res, folder, url, digikey)) return
+    if (await handleDigiKeyRequest(req, res, url, digikey)) return
     if (await handleRepositoryParts(req, res, url, repository)) return
     if (await handleKicadModels(req, res, url, kicadModels)) return
     if (await handleModels(req, res, url)) return

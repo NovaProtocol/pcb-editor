@@ -1,0 +1,229 @@
+import { describe, expect, test } from "vitest"
+import { bomCsv, BOM_HEADER } from "../src/export/bom"
+import { costTotals, lineCost, priceBreakFor, round2, round4, unitPriceText } from "../src/model/digikeyCost"
+import type { CachedDigiKeyProduct, DigiKeyPriceBreak } from "../src/model/digikey"
+import { customPartId } from "../src/model/customParts"
+import { addComponent, createProject } from "../src/model/ops"
+import { installRepositoryEntries, parseRepositoryEntry, type RepositoryPartEntry } from "../src/model/partsRepository"
+import { parseProjectFile, serializeProject } from "../src/model/projectFile"
+import type { CustomPartSpec } from "../src/model/types"
+
+const nm = (quantity: number, unitPriceUsd: number): DigiKeyPriceBreak => ({ quantity, unitPriceUsd, currency: "USD" })
+const BREAKS: DigiKeyPriceBreak[] = [nm(1, 2.31), nm(10, 2.05), nm(100, 1.5), nm(1000, 1.1)]
+
+describe("DigiKey pricing math", () => {
+  test("selects the largest price break at or below the batch quantity", () => {
+    expect(priceBreakFor([nm(10, 2.05)], 1)).toBeNull()
+    expect(priceBreakFor([nm(5, 3), nm(10, 2)], 10)).toEqual(nm(10, 2))
+    expect(priceBreakFor(BREAKS, 1)).toEqual(nm(1, 2.31))
+    expect(priceBreakFor(BREAKS, 10)).toEqual(nm(10, 2.05))
+    expect(priceBreakFor(BREAKS, 15)).toEqual(nm(10, 2.05))
+    expect(priceBreakFor(BREAKS, 100)).toEqual(nm(100, 1.5))
+    expect(priceBreakFor(BREAKS, 2500)).toEqual(nm(1000, 1.1))
+    expect(priceBreakFor([], 5)).toBeNull()
+  })
+
+  test("batch qty multiplies per-board refs by boardCount, line costs round to 2 decimals and per-board keeps 4", () => {
+    const product = { priceBreaks: BREAKS } as CachedDigiKeyProduct
+    const cost = lineCost(2, 10, product, true)
+    expect(cost).toMatchObject({ status: "priced", qtyPerBoard: 2, batchQty: 20, unitPriceUsd: 2.05, lineBatchCostUsd: 41, lineBoardCostUsd: 4.1 })
+    // 7 * 0.0125 = 0.0875 rounds to 0.09.
+    const small = lineCost(7, 1, { priceBreaks: [nm(1, 0.0125)] } as CachedDigiKeyProduct, true)
+    expect(small.lineBatchCostUsd).toBe(0.09)
+    expect(small.lineBoardCostUsd).toBe(0.09)
+    // 21 * 0.002 = 0.042 rounds to 0.04; per board for 3 boards keeps 4 decimals: 0.0133.
+    const split = lineCost(7, 3, { priceBreaks: [nm(1, 0.002)] } as CachedDigiKeyProduct, true)
+    expect(split.lineBatchCostUsd).toBe(0.04)
+    expect(split.lineBoardCostUsd).toBe(0.0133)
+    expect(round2(0.005)).toBe(0.01)
+    expect(round4(1.23456)).toBe(1.2346)
+  })
+
+  test("markers unlinked, missing and no price lines and totals divide the summed batch cost", () => {
+    const priced = { priceBreaks: [nm(1, 0.01)] } as CachedDigiKeyProduct
+    const lines = [
+      lineCost(1, 3, priced, true),
+      lineCost(1, 3, priced, true),
+      lineCost(1, 3, null, true),
+      lineCost(1, 3, null, false),
+      lineCost(1, 3, { priceBreaks: [nm(10, 1)] } as CachedDigiKeyProduct, true),
+    ]
+    expect(lines.map((l) => l.status)).toEqual(["priced", "priced", "missing", "unlinked", "no price"])
+    const totals = costTotals(lines, 3)
+    expect(totals.totalBatchCostUsd).toBe(0.06)
+    expect(totals.totalBoardCostUsd).toBe(0.02)
+    expect(totals.priced).toBe(2)
+    expect(totals.notCounted).toBe(3)
+    expect(totals.totalPricedQtyPerBoard).toBe(2)
+    expect(totals.totalPricedBatchQty).toBe(6)
+    expect(unitPriceText(0.0125)).toBe("0.0125")
+    expect(unitPriceText(2.31)).toBe("2.31")
+  })
+})
+
+const BASE: Omit<CustomPartSpec, "id"> = {
+  name: "Costed Part",
+  description: "A tiny regulator",
+  category: "ICs",
+  refPrefix: "U",
+  footprint: "soic8",
+  pins: Array.from({ length: 8 }, (_, i) => ({ number: String(i + 1), name: `P${i + 1}`, kind: "passive" })),
+  props: { mpn: "ADS1115IDGSR", datasheet: "https://example.test/ds.pdf" },
+}
+const COST_PART = customPartId(BASE)
+
+function costedEntry(digikey?: RepositoryPartEntry["digikey"]): RepositoryPartEntry {
+  return parseRepositoryEntry({
+    id: COST_PART,
+    spec: { id: COST_PART, ...BASE },
+    ...(digikey ? { digikey } : {}),
+  })
+}
+
+function costProduct(priceBreaks: DigiKeyPriceBreak[]): CachedDigiKeyProduct {
+  return {
+    version: 1,
+    source: "digikey",
+    partNumber: "296-34936-1-ND",
+    mpn: "ADS1115IDGSR",
+    manufacturer: "Texas Instruments",
+    description: "IC ADC",
+    package: "10-TSSOP",
+    supplierDevicePackage: "10-VSSOP",
+    footprint: "10-VSSOP",
+    pinCount: 10,
+    mountingType: "Surface Mount",
+    dimensions: { lengthMm: 4.9, widthMm: 4.9, heightMm: null, raw: null },
+    parameters: [],
+    priceBreaks,
+    currency: "USD",
+    stock: 100,
+    datasheet: { sourceUrl: null, sha256: null, bytes: null, contentType: null, fileName: null, cachePath: null, fetchedAt: null, status: "missing" },
+    fetchedAt: 1,
+    checkedAt: 1,
+    lastError: null,
+  }
+}
+
+describe("BOM CSV with pricing", () => {
+  test("writes the 13 columns, priced and unlinked rows, and the two summary rows", () => {
+    const link = { partNumber: "296-34936-1-ND", mpn: "ADS1115IDGSR", query: "ADS1115IDGSR", linkedAt: 100 }
+    installRepositoryEntries([costedEntry(link)])
+    let project = createProject("Costed")
+    project = addComponent(project, COST_PART, { ref: "U1" }).project
+    project = addComponent(project, "resistor", { ref: "R1", props: { resistance: "10k" } }).project
+    project = { ...project, boardCount: 10 }
+    const products = new Map([["296-34936-1-ND", costProduct([nm(1, 2.31), nm(10, 2.05)])]])
+    const csv = bomCsv(project, { boardCount: 10, products })
+    const rows = csv.trimEnd().split("\n").map((line) => {
+      // Tiny CSV parser for the quoting this test checks.
+      const fields: string[] = []
+      let cur = ""
+      let quoted = false
+      for (let i = 0; i < line.length; i++) {
+        const ch = line[i]
+        if (quoted) {
+          if (ch === '"' && line[i + 1] === '"') {
+            cur += '"'
+            i++
+          } else if (ch === '"') quoted = false
+          else cur += ch
+        } else if (ch === '"') quoted = true
+        else if (ch === ",") {
+          fields.push(cur)
+          cur = ""
+        } else cur += ch
+      }
+      fields.push(cur)
+      return fields
+    })
+    expect(rows[0]).toEqual([...BOM_HEADER])
+    expect(rows[0]).toHaveLength(13)
+    const u1 = rows.find((r) => r[0] === "U1")!
+    expect(u1).toHaveLength(13)
+    expect(u1[1]).toBe("1")
+    expect(u1[2]).toBe("10")
+    expect(u1[6]).toBe("ADS1115IDGSR")
+    expect(u1[7]).toBe("296-34936-1-ND")
+    expect(u1[8]).toBe("2.05")
+    expect(u1[9]).toBe("2.05")
+    expect(u1[10]).toBe("20.50")
+    expect(u1[11]).toBe("priced")
+    const r1 = rows.find((r) => r[0] === "R1")!
+    expect(r1[7]).toBe("")
+    expect(r1[8]).toBe("")
+    expect(r1[9]).toBe("")
+    expect(r1[10]).toBe("")
+    expect(r1[11]).toBe("unlinked")
+    const totalRow = rows[rows.length - 2]
+    expect(totalRow).toHaveLength(13)
+    expect(totalRow[0]).toBe("TOTAL COMPONENT COST (10 boards)")
+    expect(totalRow[2]).toBe("10")
+    expect(totalRow[9]).toBe("2.05")
+    expect(totalRow[10]).toBe("20.50")
+    expect(totalRow[11]).toBe("1 priced, 1 not counted")
+    const boardRow = rows[rows.length - 1]
+    expect(boardRow).toHaveLength(13)
+    expect(boardRow[0]).toBe("COMPONENT COST PER BOARD")
+    expect(boardRow[2]).toBe("1")
+    expect(boardRow[9]).toBe("2.05")
+    expect(boardRow[12]).toBe("Batch total 20.50 / 10 boards")
+    installRepositoryEntries([])
+  })
+
+  test("shows missing and no price status, and zero totals when nothing is priced", () => {
+    const link = { partNumber: "296-34936-1-ND", mpn: "ADS1115IDGSR", query: "ADS1115IDGSR", linkedAt: 100 }
+    installRepositoryEntries([costedEntry(link)])
+    let project = createProject("Unpriced")
+    project = addComponent(project, COST_PART, { ref: "U1" }).project
+    const missing = bomCsv(project, { boardCount: 2, products: new Map() })
+    expect(missing).toContain("missing")
+    expect(missing).toContain("TOTAL COMPONENT COST (2 boards)")
+    expect(missing).toContain("0 priced, 1 not counted")
+    expect(missing).toContain("COMPONENT COST PER BOARD,,0,,,,,,,0.00,,,Batch total 0.00 / 2 boards")
+    const noPrice = bomCsv(project, { boardCount: 1, products: new Map([["296-34936-1-ND", costProduct([nm(50, 1)])]]) })
+    expect(noPrice).toContain("no price")
+    const absent = bomCsv(project)
+    expect(absent.trimEnd().split("\n")[0]).toBe(BOM_HEADER.join(","))
+    expect(absent).toContain("unlinked")
+    installRepositoryEntries([])
+  })
+})
+
+describe("persistence shapes", () => {
+  test("repository entries keep and validate their digikey link, and old entries load unchanged", () => {
+    const linked = costedEntry({ partNumber: "296-34936-1-ND", mpn: "ADS1115IDGSR", manufacturer: "Texas Instruments", query: "ADS1115IDGSR", linkedAt: 10, recheckedAt: 20, datasheetSha256: "a".repeat(64), lastError: null })
+    expect(linked.digikey).toEqual({
+      partNumber: "296-34936-1-ND",
+      mpn: "ADS1115IDGSR",
+      manufacturer: "Texas Instruments",
+      query: "ADS1115IDGSR",
+      linkedAt: 10,
+      recheckedAt: 20,
+      datasheetSha256: "a".repeat(64),
+      lastError: null,
+    })
+    const old = costedEntry()
+    expect(old.digikey).toBeUndefined()
+    expect(() => parseRepositoryEntry({ id: COST_PART, spec: { id: COST_PART, ...BASE }, digikey: { partNumber: "bad\u0001pn", mpn: "X", query: "X", linkedAt: 1 } })).toThrow(/control/)
+    expect(() => parseRepositoryEntry({ id: COST_PART, spec: { id: COST_PART, ...BASE }, digikey: { partNumber: "X", mpn: "X", query: "X", linkedAt: Number.NaN } })).toThrow(/linkedAt/)
+    expect(() => parseRepositoryEntry({ id: COST_PART, spec: { id: COST_PART, ...BASE }, digikey: { partNumber: "X", mpn: "X", query: "X", linkedAt: 1, datasheetSha256: "abc" } })).toThrow(/datasheetSha256/)
+    expect(() => parseRepositoryEntry({ id: COST_PART, spec: { id: COST_PART, ...BASE }, digikey: "nope" })).toThrow(/digikey must be an object/)
+  })
+
+  test("project boardCount parses, defaults to 1 when absent or invalid, and omits 1 on write", () => {
+    const origin = { id: "p1", createdAt: 1, updatedAt: 2 }
+    const base = createProject("Boards")
+    const withCount = { ...base, boardCount: 12 }
+    expect(parseProjectFile(serializeProject(withCount), origin).boardCount).toBe(12)
+    expect(JSON.parse(serializeProject(withCount)).project.boardCount).toBe(12)
+    const one = { ...base, boardCount: 1 }
+    const readOne = parseProjectFile(serializeProject(one), origin)
+    expect(readOne.boardCount).toBeUndefined()
+    expect(JSON.parse(serializeProject(readOne)).project).not.toHaveProperty("boardCount")
+    for (const bad of [0, -3, 1.5, 100001, "10", null, Infinity]) {
+      const read = parseProjectFile(serializeProject({ ...base, boardCount: bad } as never), origin)
+      expect(read.boardCount).toBeUndefined()
+    }
+  })
+})

@@ -202,8 +202,8 @@ describe("bom and pnp", () => {
   it("groups identical parts", () => {
     const csv = bomCsv(sampleProject())
     const lines = csv.trimEnd().split("\n")
-    expect(lines[0]).toBe("Designators,Quantity,Value,Footprint,Properties,MPN,Description")
-    expect(lines).toContain('"R1, R2",2,10k,0603,,,Fixed resistor')
+    expect(lines[0]).toBe("Designators,Quantity,Batch Qty,Value,Footprint,Properties,MPN,DigiKey PN,Unit Price (USD),Line Cost / Board (USD),Line Cost / Batch (USD),DigiKey Status,Description")
+    expect(lines).toContain('"R1, R2",2,2,10k,0603,,,,,,,unlinked,Fixed resistor')
     expect(csv).not.toContain("#GND")
   })
 
@@ -213,7 +213,11 @@ describe("bom and pnp", () => {
     p = addComponent(p, "capacitor_polarized", { props: { capacitance: "10uF", voltage: "50V" } }).project
     p = addComponent(p, "resistor", { props: { resistance: "10k", mpn: "A" } }).project
     p = addComponent(p, "resistor", { props: { resistance: "10k", mpn: "B" } }).project
-    const lines = bomCsv(p).trimEnd().split("\n").slice(1)
+    const lines = bomCsv(p)
+      .trimEnd()
+      .split("\n")
+      .slice(1)
+      .filter((l) => !l.startsWith("TOTAL COMPONENT COST") && !l.startsWith("COMPONENT COST PER BOARD"))
     expect(lines).toHaveLength(4)
     expect(lines.some((l) => l.includes("voltage=16V"))).toBe(true)
     expect(lines.some((l) => l.includes("voltage=50V"))).toBe(true)

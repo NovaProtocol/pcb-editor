@@ -399,7 +399,10 @@ async function exportProject(
       } catch (e) {
         missed = e instanceof Error ? e.message : String(e)
       }
-      const bytes = await blobBytes(await buildFabricationZip(project, { assembly }))
+      const { loadBomPricing } = await import("../../src/store/digikey")
+      const { bomCsv } = await import("../../src/export/bom")
+      const bom = bomCsv(project, await loadBomPricing(project))
+      const bytes = await blobBytes(await buildFabricationZip(project, { assembly, bom }))
       const analysis = getPcbAnalysis(project)
       const errors = analysis.violations.filter((v) => v.severity === "error" && v.kind !== "unrouted").length
       const unrouted = analysis.ratsnest.length
@@ -420,7 +423,8 @@ async function exportProject(
     }
     case "bom": {
       const { bomCsv } = await import("../../src/export/bom")
-      const csv = bomCsv(project)
+      const { loadBomPricing } = await import("../../src/store/digikey")
+      const csv = bomCsv(project, await loadBomPricing(project))
       return { name: projectFileName(project, "bom.csv"), bytes: encode(csv), text: csv, notes: [] }
     }
     case "pnp": {

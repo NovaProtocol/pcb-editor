@@ -189,8 +189,8 @@ describe("a part with three units in Circuit JSON", () => {
 
   it("is one part in the BOM, and the nets list it once", () => {
     const lines = bomCsv(p).trim().split("\n")
-    expect(lines).toHaveLength(2)
-    expect(lines[1].startsWith("U1,1,")).toBe(true)
+    expect(lines).toHaveLength(4)
+    expect(lines[1].startsWith("U1,1,1,")).toBe(true)
     const traces = of(list, "source_trace")
     for (const t of traces) {
       const ports = t.connected_source_port_ids as string[]
@@ -509,7 +509,7 @@ describe("power symbols that came with a drawing", () => {
     expect(of(list, "source_component").map((s) => s.name)).toEqual(["R1"])
     const labels = of(list, "schematic_net_label").map((l) => l.text).sort()
     expect(labels).toEqual(["GND", "VCC"])
-    expect(bomCsv(p).trim().split("\n")).toHaveLength(2)
+    expect(bomCsv(p).trim().split("\n")).toHaveLength(4)
     expect(bomCsv(p)).not.toContain("#PWR")
   })
 })
@@ -523,27 +523,39 @@ describe("the BOM", () => {
         symbols: [OPA()("100 100", 1), OPA()("100 140", 2), OPA()("140 100", 3), place("Test:OPA2", "100 200", "U2", { unit: 1 }), place("Test:OPA2", "100 240", "U2", { unit: 2 }), place("Test:OPA2", "140 200", "U2", { unit: 3 })],
       }),
     )
-    const rows = bomCsv(p).trim().split("\n").slice(1)
+    const rows = bomCsv(p)
+      .trim()
+      .split("\n")
+      .slice(1)
+      .filter((l) => !l.startsWith("TOTAL COMPONENT COST") && !l.startsWith("COMPONENT COST PER BOARD"))
     expect(rows).toHaveLength(1)
-    expect(rows[0].startsWith('"U1, U2",2,')).toBe(true)
+    expect(rows[0].startsWith('"U1, U2",2,2,')).toBe(true)
     expect(p.components).toHaveLength(6)
   })
 
   it("lists an imported part with no land pattern, with the footprint its file names as text", () => {
     const p = importSheet({ symbols: [place("Device:R", "100 100", "R1", { value: "10k", footprint: "Resistor_SMD:R_0603_1608Metric" }), place("Device:R", "100 140", "R2", { value: "10k", footprint: "Resistor_SMD:R_0603_1608Metric" })] })
     expect(p.components.every((c) => c.footprint === "")).toBe(true)
-    const rows = bomCsv(p).trim().split("\n").slice(1)
+    const rows = bomCsv(p)
+      .trim()
+      .split("\n")
+      .slice(1)
+      .filter((l) => !l.startsWith("TOTAL COMPONENT COST") && !l.startsWith("COMPONENT COST PER BOARD"))
     expect(rows).toHaveLength(1)
-    expect(rows[0]).toContain('"R1, R2",2,10k,Resistor_SMD:R_0603_1608Metric,')
+    expect(rows[0]).toContain('"R1, R2",2,2,10k,Resistor_SMD:R_0603_1608Metric,')
     // the text is the footprint column's, not also a property
     expect(rows[0]).not.toContain("Footprint=")
   })
 
   it("counts a part with no footprint once, however many unit symbols it has", () => {
     const bare = importSheet({ symbols: [OPA()("100 100", 1), OPA()("100 140", 2)] })
-    const rows = bomCsv(bare).trim().split("\n").slice(1)
+    const rows = bomCsv(bare)
+      .trim()
+      .split("\n")
+      .slice(1)
+      .filter((l) => !l.startsWith("TOTAL COMPONENT COST") && !l.startsWith("COMPONENT COST PER BOARD"))
     expect(rows).toHaveLength(1)
-    expect(rows[0].startsWith('U1,1,')).toBe(true)
+    expect(rows[0].startsWith('U1,1,1,')).toBe(true)
   })
 })
 

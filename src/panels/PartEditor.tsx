@@ -16,6 +16,7 @@ import type { CustomPartSpec, FootprintDef, Model3D, PadDef, PartCategory, PartD
 import { getConnectivity } from "../store/analysis"
 import { projectApi, useProjectStore } from "../store/projectStore"
 import { usePartsRepository } from "../store/partsRepository"
+import { useDigiKey } from "../store/digikey"
 import { uiApi, useUi } from "../store/uiStore"
 import { Button, Field, IconButton, Segmented } from "../ui/controls"
 import { dropdownOpen } from "../ui/keys"
@@ -209,7 +210,21 @@ function PartEditorBody({ spec, askRemove, startTab }: { spec: CustomPartSpec; a
   /** The 3D model chosen in the draft; undefined while the user hasn't chosen, and the part keeps what it has. */
   const [chosenModel, setChosenModel] = useState<Model3D | null | undefined>(undefined)
   const repositoryEntries = usePartsRepository((s) => s.entries)
+  const digikeyConnected = useDigiKey((s) => s.connected)
+  const digikeyProducts = useDigiKey((s) => s.products)
   const [savingRepository, setSavingRepository] = useState(false)
+  const digikeyLink = repositoryEntries.find((e) => e.id === spec.id)?.digikey
+  useEffect(() => {
+    if (!digikeyConnected || !digikeyLink?.partNumber) return
+    void useDigiKey.getState().loadProduct(digikeyLink.partNumber)
+  }, [digikeyConnected, digikeyLink?.partNumber])
+  const digikeyProduct = digikeyLink ? digikeyProducts[digikeyLink.partNumber] : undefined
+  const digikeySourceUrl = (() => {
+    if (!digikeyLink) return null
+    const sha = digikeyProduct?.datasheet.sha256 ?? digikeyLink.datasheetSha256
+    if (sha) return useDigiKey.getState().datasheetUrl(sha)
+    return digikeyProduct?.productUrl ?? null
+  })()
   const set = (patch: Partial<Form>) => {
     setForm((f) => ({ ...f, ...patch }))
     setRefused(null)
@@ -387,7 +402,7 @@ function PartEditorBody({ spec, askRemove, startTab }: { spec: CustomPartSpec; a
             </div>
           )}
           <fieldset disabled={readOnly} className="scroll-thin min-h-0 flex-1 space-y-3 overflow-y-auto px-5 pb-4 pt-3">
-            {tab === "general" && <GeneralTab form={form} set={set} drawn={drawn} />}
+            {tab === "general" && <GeneralTab form={form} set={set} drawn={drawn} digikey={digikeyLink ? { url: digikeySourceUrl } : null} />}
             {tab === "pins" &&
               (drawn ? (
                 <DrawnPins pins={preview?.pins ?? []} />
@@ -477,7 +492,25 @@ function PartEditorBody({ spec, askRemove, startTab }: { spec: CustomPartSpec; a
   )
 }
 
-function GeneralTab({ form, set, drawn }: { form: Form; set: (patch: Partial<Form>) => void; drawn: boolean }) {
+function DigiKeySourceButton({ digikey }: { digikey: { url: string | null } }) {
+  return (
+    <button
+      type="button"
+      aria-label="DigiKey source"
+      title={digikey.url ?? "No datasheet or product link yet"}
+      disabled={!digikey.url}
+      onClick={() => {
+        if (digikey.url) window.open(digikey.url, "_blank", "noreferrer")
+      }}
+      className="ml-1 inline-flex items-center rounded border border-line px-1.5 py-0.5 text-[11px] text-ink-2 hover:bg-surface disabled:opacity-45"
+    >
+      DigiKey source
+    </button>
+  )
+}
+
+function GeneralTab({ form, set, drawn, digikey }: { form: Form; set: (patch: Partial<Form>) => void; drawn: boolean; digikey: { url: string | null } | null }) {
+  const hasDatasheetUrl = form.params.some((p) => p.key.trim().toLowerCase() === "datasheet" && isUrl(p.value))
   // The parameter shown as the value may have no default here (a KiCad part's `value` is each component's own).
   const keys = [...new Set([form.valueProp, ...form.params.map((p) => p.key.trim())].filter(Boolean))]
   const setParam = (i: number, patch: Partial<Form["params"][number]>) => {
@@ -522,7 +555,10 @@ function GeneralTab({ form, set, drawn }: { form: Form; set: (patch: Partial<For
       </Field>
 
       <section aria-label="Parameters">
-        <h3 className="mb-1 mt-4 text-[12px] font-[650] text-ink-2">Parameters</h3>
+        <div className="mt-4 flex items-center justify-between gap-2">
+          <h3 className="mb-1 text-[12px] font-[650] text-ink-2">Parameters</h3>
+          {digikey && !hasDatasheetUrl && <DigiKeySourceButton digikey={digikey} />}
+        </div>
         <p className="mb-2 text-[11.5px] text-ink-3">What every component placed from the part starts with. A component that still has the old value follows a change here; one given its own keeps it.</p>
         <datalist id="part-param-keys">
           {COMMON_PARAMS.map((k) => (
@@ -545,6 +581,7 @@ function GeneralTab({ form, set, drawn }: { form: Form; set: (patch: Partial<For
                       <ExternalLink size={13} />
                     </a>
                   )}
+                  {digikey && p.key.trim().toLowerCase() === "datasheet" && isUrl(p.value) && <DigiKeySourceButton digikey={digikey} />}
                   <button
                     type="button"
                     className="rounded p-1 text-ink-3 hover:bg-danger-soft hover:text-danger"

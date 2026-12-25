@@ -14,6 +14,7 @@ import { agentBridgeCapability } from "../store/agentBridge"
 import { askCopilot, useCopilot } from "../store/copilotStore"
 import { projectApi, useProjectStore } from "../store/projectStore"
 import { usePartsRepository } from "../store/partsRepository"
+import { useDigiKey } from "../store/digikey"
 import { PART_MIME, PRESET_MIME, useUi, useWorkstation } from "../store/uiStore"
 import { Tooltip } from "../ui/Tooltip"
 import { ImportNotice, useKicadImport } from "./ImportKicad"
@@ -582,6 +583,46 @@ interface PartRowProps {
   actions?: PartActions
 }
 
+function DigiKeyChip({ partId, name }: { partId: string; name: string }) {
+  const connected = useDigiKey((s) => s.connected)
+  const entries = usePartsRepository((s) => s.entries)
+  const products = useDigiKey((s) => s.products)
+  const link = entries.find((e) => e.id === partId)?.digikey
+  useEffect(() => {
+    if (!connected || !link?.partNumber) return
+    void useDigiKey.getState().loadProduct(link.partNumber)
+  }, [connected, link?.partNumber])
+  if (!connected || !link) return null
+  const product = products[link.partNumber]
+  const sha = product?.datasheet.sha256 ?? link.datasheetSha256
+  const url = sha ? useDigiKey.getState().datasheetUrl(sha) : product?.productUrl ?? null
+  const open = () => {
+    if (url) window.open(url, "_blank", "noreferrer")
+  }
+  return (
+    <span
+      role="button"
+      tabIndex={0}
+      aria-label={`DigiKey source for ${name}`}
+      title={url ?? "No datasheet or product link yet"}
+      onClick={(e) => {
+        e.stopPropagation()
+        open()
+      }}
+      onKeyDown={(e) => {
+        if (e.key === "Enter" || e.key === " ") {
+          e.preventDefault()
+          e.stopPropagation()
+          open()
+        }
+      }}
+      className={`mono rounded-[4px] bg-brand-soft px-1 text-[10.5px] font-medium text-brand ${url ? "" : "opacity-50"}`}
+    >
+      DigiKey
+    </span>
+  )
+}
+
 function PartRow({ part, hit, index, id, focused, active, onHover, onPlace, actions }: PartRowProps) {
   const chips = [...Object.values(hit?.props ?? {}), ...(hit?.footprint ? [hit.footprint] : [])]
   return (
@@ -623,8 +664,10 @@ function PartRow({ part, hit, index, id, focused, active, onHover, onPlace, acti
                   {c}
                 </span>
               ))}
+              <DigiKeyChip partId={part.id} name={part.name} />
             </span>
           )}
+          {chips.length === 0 && <DigiKeyChip partId={part.id} name={part.name} />}
         </span>
       </button>
       {actions && (

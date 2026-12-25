@@ -2345,6 +2345,8 @@ export interface Project {
   description: string
   createdAt: number
   updatedAt: number
+  /** Per-project board count for component costing and BOM exports; absent means 1. Not a physical board setting (BoardDef). */
+  boardCount?: number
   components: ComponentInstance[]
   wires: Wire[]
   labels: NetLabel[]

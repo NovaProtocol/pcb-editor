@@ -47,13 +47,13 @@ export const projectFileName = (project: Project, ext: string) => `${slugify(pro
 export const assemblyFileName = (project: Project) => `${slugify(project.name)}-assembly.pdf`
 
 /** Every fabrication output keyed by file name; `also` names the files that go with them (the assembly drawing), which the notes list too. */
-export function buildFabricationFiles(source: Project, also: string[] = []): Record<string, string> {
+export function buildFabricationFiles(source: Project, also: string[] = [], options: { bom?: string } = {}): Record<string, string> {
   // S9, S8: the board side, the BOM and the position file follow the active variant, the sheet symbols' flags and the rule areas (a part taken off the board has no footprint, no drill and no paste).
   const project = withRuleAreaFlags(source)
   const base = slugify(project.name)
   const pcb = analyzePcb(project, computeConnectivity(project))
   const files = boardFiles(project, pcb)
-  files["bom.csv"] = bomCsv(project)
+  files["bom.csv"] = options.bom ?? bomCsv(project)
   files["pnp.csv"] = pnpCsv(project)
   const notes = `${base}-fabrication.txt`
   files[notes] = fabricationNotes(project, [...Object.keys(files), ...also], pcb.items)
@@ -95,11 +95,14 @@ export async function fabricationAssembly(project: Project, face: PdfFaceLoader)
 }
 
 /** The fabrication files as one zip, with the assembly drawing when it is given (`fabricationAssembly`). */
-export async function buildFabricationZip(project: Project, o: { assembly?: { name: string; bytes: Uint8Array } | null } = {}): Promise<Blob> {
+export async function buildFabricationZip(
+  project: Project,
+  o: { assembly?: { name: string; bytes: Uint8Array } | null; bom?: string } = {},
+): Promise<Blob> {
   await ensureTextFont(project)
   const zip = new JSZip()
   const assembly = o.assembly ?? null
-  for (const [name, content] of Object.entries(buildFabricationFiles(project, assembly ? [assembly.name] : []))) zip.file(name, content)
+  for (const [name, content] of Object.entries(buildFabricationFiles(project, assembly ? [assembly.name] : [], { ...(o.bom !== undefined ? { bom: o.bom } : {}) }))) zip.file(name, content)
   if (assembly) zip.file(assembly.name, assembly.bytes)
   return zip.generateAsync({ type: "blob", compression: "DEFLATE" })
 }

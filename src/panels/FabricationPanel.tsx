@@ -1,17 +1,21 @@
-import { Box, Braces, ChevronRight, CircleAlert, CircleCheck, CircuitBoard, Crosshair, Download, ExternalLink, FileJson, FileText, Loader2, Package, Table2, TriangleAlert } from "lucide-react"
-import { useEffect, useMemo, useState, type ReactNode } from "react"
+import { Box, Braces, ChevronRight, CircleAlert, CircleCheck, CircuitBoard, Crosshair, Download, ExternalLink, FileJson, FileText, Loader2, Package, RefreshCw, Table2, TriangleAlert } from "lucide-react"
+import { useEffect, useMemo, useRef, useState, type ReactNode } from "react"
 import { revealComponent } from "../editor/schematic/sheetActions"
 import { oshParkQuote, pricedAs, quoteBoard } from "../export/fabQuote"
 import { sendToOshPark } from "../export/oshPark"
 import { pcbwayUpload } from "../export/pcbway"
+import { bomLines } from "../export/bom"
+import { costTotals, lineCost, normalizeBoardCount } from "../model/digikeyCost"
 import { onBoard } from "../model/partFlags"
 import { formatLength } from "../model/rules"
 import { resolvedComponents } from "../model/ruleAreas"
 import { copperCount } from "../model/stack"
 import type { ComponentInstance, Project } from "../model/types"
 import { getConnectivity, getErc, useFillTick } from "../store/analysis"
+import { repositoryIdForPart, useDigiKey } from "../store/digikey"
+import { usePartsRepository } from "../store/partsRepository"
 import { fabQuoteSource, type FabQuoteSource } from "../store/fabQuotes"
-import { useProjectStore } from "../store/projectStore"
+import { projectApi, useProjectStore } from "../store/projectStore"
 import type { ExportFormat } from "../store/settings"
 import { uiApi, useUi } from "../store/uiStore"
 import { ReadOnly, Row, Section, useLengthUnit } from "../ui/form"
@@ -34,12 +38,14 @@ export function FabricationPanel() {
   const live = useProjectStore((s) => s.project)
   // During a drag, the board as it began: every frame of one is a new project, and all of this goes through the whole board.
   const base = useProjectStore((s) => s.transientBase)
+  const digikeyConnected = useDigiKey((s) => s.connected)
   const project = base ?? live
   if (!project) return null
   return (
     <aside aria-label="Fabrication" className="@container flex min-h-0 min-w-0 flex-1 flex-col bg-surface">
       <div className="scroll-thin min-h-0 flex-1 overflow-y-auto">
         <Readiness project={project} />
+        {digikeyConnected && <ComponentCost project={project} />}
         <Orders project={project} />
         <BoardFacts project={project} />
       </div>
@@ -179,6 +185,235 @@ function Readiness({ project: live }: { project: Project }) {
           </li>
         )}
       </ul>
+    </Section>
+  )
+}
+
+// ---------- component cost ----------
+
+function ComponentCost({ project }: { project: Project }) {
+  const viewer = useProjectStore((s) => s.role === "viewer")
+  const entries = usePartsRepository((s) => s.entries)
+  const products = useDigiKey((s) => s.products)
+  const loadingMap = useDigiKey((s) => s.loading)
+  const errors = useDigiKey((s) => s.errors)
+  const status = useDigiKey((s) => s.status)
+  const statusError = useDigiKey((s) => s.statusError)
+  const [rechecking, setRechecking] = useState(false)
+  const [recheckError, setRecheckError] = useState<string | null>(null)
+  const committed = normalizeBoardCount(project.boardCount)
+  const [draft, setDraft] = useState(String(committed))
+  const [boardError, setBoardError] = useState<string | null>(null)
+  const lastCommitted = useRef(committed)
+
+  useEffect(() => {
+    lastCommitted.current = committed
+    setDraft(String(committed))
+    setBoardError(null)
+  }, [committed, project.id])
+
+  const lines = useMemo(() => bomLines(project), [project])
+  const entriesById = useMemo(() => new Map(entries.map((e) => [e.id, e])), [entries])
+  const linkedPartNumbers = useMemo(() => {
+    const set = new Set<string>()
+    for (const line of lines) {
+      const entry = entriesById.get(repositoryIdForPart(line.partId))
+      const partNumber = entry?.digikey?.partNumber
+      if (partNumber) set.add(partNumber)
+    }
+    return [...set].sort()
+  }, [entriesById, lines])
+  const linkedKey = linkedPartNumbers.join("|")
+
+  useEffect(() => {
+    if (!status && !statusError) void useDigiKey.getState().refreshStatus()
+  }, [status, statusError])
+
+  useEffect(() => {
+    if (!linkedPartNumbers.length) return
+    void useDigiKey.getState().loadProducts(linkedPartNumbers)
+    // The joined part numbers key changes only when the board's linked parts change.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [linkedKey])
+
+  const boardComponents = useMemo(() => resolvedComponents(project).filter(onBoard), [project])
+  const linkedRepositoryIds = useMemo(() => {
+    const ids = new Set<string>()
+    for (const c of boardComponents) {
+      const id = repositoryIdForPart(c.partId)
+      if (entriesById.get(id)?.digikey) ids.add(id)
+    }
+    return [...ids].sort()
+  }, [boardComponents, entriesById])
+
+  const rows = useMemo(
+    () =>
+      lines.map((line) => {
+        const repoId = repositoryIdForPart(line.partId)
+        const entry = entriesById.get(repoId)
+        const link = entry?.digikey
+        const product = link ? products[link.partNumber] : undefined
+        return {
+          line,
+          repoId,
+          link,
+          product,
+          cost: lineCost(line.refs.length, committed, product, !!link),
+        }
+      }),
+    [committed, entriesById, lines, products],
+  )
+  const totals = useMemo(
+    () =>
+      costTotals(
+        rows.map((r) => r.cost),
+        committed,
+      ),
+    [rows, committed],
+  )
+  const missing = rows.filter((r) => r.cost.status !== "priced")
+  const loading = linkedPartNumbers.some((pn) => loadingMap[pn])
+  const firstError = linkedPartNumbers.map((pn) => errors[pn]).find((e) => !!e) ?? null
+  const configured = status?.configured !== false
+  const warning = statusError ?? (!configured ? "DigiKey isn't configured on this server; showing cached prices." : null) ?? (firstError && !totals.priced ? firstError : null)
+  const noCachedData = !!warning && rows.every((r) => !r.product)
+  const allPriced = lines.length > 0 && totals.priced === lines.length
+  const empty = lines.length === 0
+
+  const commitBoardCount = () => {
+    if (viewer) return
+    const text = draft.trim()
+    const value = Number(text)
+    if (!text || !Number.isInteger(value) || value < 1 || value > 100000) {
+      setBoardError("Enter a positive whole number of boards.")
+      setDraft(String(lastCommitted.current))
+      return
+    }
+    setBoardError(null)
+    if (value === lastCommitted.current) {
+      setDraft(String(value))
+      return
+    }
+    lastCommitted.current = value
+    projectApi().commit((p) => {
+      const next = { ...p }
+      if (value === 1) delete next.boardCount
+      else next.boardCount = value
+      return next
+    })
+  }
+
+  const recheckAll = async () => {
+    if (rechecking || !linkedRepositoryIds.length) return
+    setRechecking(true)
+    setRecheckError(null)
+    try {
+      const result = await useDigiKey.getState().recheckBatch(linkedRepositoryIds)
+      await usePartsRepository.getState().refresh()
+      const message = result.failed > 0 ? `Rechecked ${result.refreshed} parts; ${result.failed} failed.` : `Rechecked ${result.refreshed} parts on DigiKey.`
+      uiApi().showNotice(message)
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error)
+      setRecheckError(message)
+      uiApi().showNotice(message)
+    } finally {
+      setRechecking(false)
+    }
+  }
+
+  const revealMissing = (refs: string[]) => {
+    const parts = boardComponents.filter((c) => refs.includes(c.ref))
+    if (parts.length) showParts(parts)
+  }
+
+  const icon = empty || !allPriced ? (
+    <CircleAlert size={14} className="shrink-0 text-danger" aria-label="Some components missing from DigiKey" />
+  ) : (
+    <CircleCheck size={14} className="shrink-0 text-ok" aria-label="All components found on DigiKey" />
+  )
+
+  return (
+    <Section title="Component cost" id="fab-cost">
+      <div className="flex items-end gap-3">
+        <label className="block w-[92px]">
+          <span className="mb-1 block text-[12px] text-ink-2">Boards</span>
+          <input
+            type="number"
+            min={1}
+            step={1}
+            aria-label="Board count"
+            className="field mono h-8"
+            value={draft}
+            disabled={viewer}
+            onChange={(e) => setDraft(e.target.value)}
+            onBlur={commitBoardCount}
+            onKeyDown={(e) => {
+              if (e.key === "Enter") {
+                e.preventDefault()
+                commitBoardCount()
+                ;(e.target as HTMLInputElement).blur()
+              }
+            }}
+          />
+        </label>
+        <div className="min-w-0 flex-1">
+          <div className="flex items-center gap-1.5 text-[12.5px] font-[600] text-ink">
+            {icon}
+            <span data-testid="fab-component-cost-board">{empty ? "No components on the board" : noCachedData ? "Component cost unavailable" : `Component cost ${usd.format(totals.totalBoardCostUsd)} / board`}</span>
+            {loading && <Loader2 size={13} className="shrink-0 animate-spin text-ink-3" aria-label="Checking DigiKey data" />}
+          </div>
+          {!empty && !noCachedData && (
+            <p className="mt-0.5 text-[11.5px] text-ink-2" data-testid="fab-component-cost-batch">
+              {usd.format(totals.totalBatchCostUsd)} for {plural(committed, "board")}
+            </p>
+          )}
+        </div>
+      </div>
+      {boardError && (
+        <p role="alert" className="text-[11.5px] text-danger">
+          {boardError}
+        </p>
+      )}
+      {!empty && !noCachedData && (
+        <p className={NOTE} data-testid="fab-component-cost-breakdown">
+          {totals.priced} of {lines.length} components priced{totals.notCounted > 0 ? `, ${totals.notCounted} missing` : ""}
+        </p>
+      )}
+      {warning && (
+        <p className={`${NOTE} !text-warn`} role="status" data-testid="fab-component-cost-warning">
+          {warning}
+        </p>
+      )}
+      {recheckError && (
+        <p className="text-[11.5px] text-danger" role="alert">
+          {recheckError}
+        </p>
+      )}
+      <button
+        type="button"
+        aria-label="Recheck all on DigiKey"
+        onClick={() => void recheckAll()}
+        disabled={rechecking || !linkedRepositoryIds.length}
+        className={ACTION}
+      >
+        {rechecking ? <Loader2 size={13} className="shrink-0 animate-spin text-ink-2" /> : <RefreshCw size={13} className="shrink-0 text-ink-2" />}
+        <span className="min-w-0 flex-1">{rechecking ? "Rechecking on DigiKey…" : "Recheck all on DigiKey"}</span>
+      </button>
+      {missing.length > 0 && (
+        <ul className="mt-0.5 space-y-0.5 text-[11.5px] text-ink-2" aria-label="Components missing from DigiKey">
+          {missing.slice(0, 4).map(({ line, cost }) => {
+            const reason = cost.status === "no price" ? "no DigiKey price" : cost.status === "missing" ? "DigiKey data missing" : "not linked"
+            return (
+              <li key={`${line.partId}:${line.refs.join(",")}`}>
+                <button type="button" className={`${LINK} max-w-full truncate text-left text-[11.5px] text-ink-2`} title={`Show ${line.refs.join(", ")}`} onClick={() => revealMissing(line.refs)}>
+                  {line.refs.join(", ")}: {reason}
+                </button>
+              </li>
+            )
+          })}
+          {missing.length > 4 && <li className={NOTE}>+{missing.length - 4} more</li>}
+        </ul>
+      )}
     </Section>
   )
 }

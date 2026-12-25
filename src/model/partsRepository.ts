@@ -13,6 +13,22 @@ import type { CustomPartSpec, FootprintDef, Model3D, ModelAssignment, ModelMount
  * Nothing here is compiled into the application: a part registered while the server runs is
  * available to the next project opened.
  */
+export interface DigiKeyLink {
+  /** Canonical DigiKey part number (e.g. "296-1234-5-ND"), the cache key. */
+  partNumber: string
+  /** Manufacturer part number as DigiKey returned it. */
+  mpn: string
+  manufacturer?: string
+  /** The MPN or DigiKey number the user typed when linking. */
+  query: string
+  linkedAt: number
+  recheckedAt?: number
+  /** If the product's datasheet PDF is cached: its SHA-256 (also in product cache). */
+  datasheetSha256?: string
+  /** Last recheck error, null/absent when the last recheck succeeded. */
+  lastError?: string | null
+}
+
 export interface RepositoryPartEntry {
   /** The part's id: `spec.id` (a slug plus hash of the definition). */
   id: string
@@ -26,6 +42,8 @@ export interface RepositoryPartEntry {
   model?: Model3D | null
   /** Extra mounted models by mount mode (e.g. `female_socket` for a module on socket strips). */
   mountModels?: Partial<Record<ModelMount, Model3D>>
+  /** Optional cached DigiKey product link; ignored when the part is built for the editor. */
+  digikey?: DigiKeyLink
   createdAt?: number
   updatedAt?: number
 }
@@ -91,6 +109,31 @@ export function parseRepositoryModel(raw: unknown, field = "model"): Model3D {
     model.preMounted = true
   }
   return model
+}
+
+function parseDigiKeyLink(raw: unknown): DigiKeyLink {
+  if (!isRecord(raw)) bad("digikey must be an object.")
+  if (typeof raw.partNumber !== "string" || !raw.partNumber.trim()) bad("digikey.partNumber must be a non-empty string.")
+  const partNumber = raw.partNumber.trim()
+  if (partNumber.length > 100 || /[\u0000-\u001f\u007f]/.test(partNumber)) bad("digikey.partNumber must be at most 100 characters with no control characters.")
+  if (typeof raw.mpn !== "string") bad("digikey.mpn must be a string.")
+  if (raw.manufacturer !== undefined && typeof raw.manufacturer !== "string") bad("digikey.manufacturer must be a string.")
+  if (raw.query !== undefined && typeof raw.query !== "string") bad("digikey.query must be a string.")
+  if (typeof raw.linkedAt !== "number" || !Number.isFinite(raw.linkedAt)) bad("digikey.linkedAt must be a finite number.")
+  if (raw.recheckedAt !== undefined && (typeof raw.recheckedAt !== "number" || !Number.isFinite(raw.recheckedAt))) bad("digikey.recheckedAt must be a finite number.")
+  if (raw.datasheetSha256 !== undefined && (typeof raw.datasheetSha256 !== "string" || !SHA256.test(raw.datasheetSha256))) bad("digikey.datasheetSha256 must be a lowercase hex SHA-256.")
+  if (raw.lastError !== undefined && raw.lastError !== null && typeof raw.lastError !== "string") bad("digikey.lastError must be a string or null.")
+  const link: DigiKeyLink = {
+    partNumber,
+    mpn: raw.mpn,
+    query: typeof raw.query === "string" ? raw.query : raw.mpn || partNumber,
+    linkedAt: raw.linkedAt,
+  }
+  if (typeof raw.manufacturer === "string") link.manufacturer = raw.manufacturer
+  if (typeof raw.recheckedAt === "number") link.recheckedAt = raw.recheckedAt
+  if (typeof raw.datasheetSha256 === "string") link.datasheetSha256 = raw.datasheetSha256
+  if (raw.lastError === null || typeof raw.lastError === "string") link.lastError = raw.lastError
+  return link
 }
 
 function parseFootprint(raw: unknown, index: number): FootprintDef {
@@ -187,6 +230,7 @@ export function parseRepositoryEntry(raw: unknown, forceId?: string): Repository
   } catch (error) {
     bad(`The part can't be built: ${error instanceof Error ? error.message : String(error)}.`)
   }
+  const digikey = raw.digikey === undefined ? undefined : parseDigiKeyLink(raw.digikey)
   const createdAt = typeof raw.createdAt === "number" && Number.isFinite(raw.createdAt) ? raw.createdAt : undefined
   const updatedAt = typeof raw.updatedAt === "number" && Number.isFinite(raw.updatedAt) ? raw.updatedAt : undefined
   return {
@@ -196,6 +240,7 @@ export function parseRepositoryEntry(raw: unknown, forceId?: string): Repository
     ...(Object.keys(symbols).length && { symbols }),
     model,
     ...(Object.keys(mountModels).length && { mountModels }),
+    ...(digikey && { digikey }),
     ...(createdAt !== undefined && { createdAt }),
     ...(updatedAt !== undefined && { updatedAt }),
   }
@@ -272,12 +317,15 @@ export function repositoryEntryFromSpec(
 ): RepositoryPartEntry {
   const footprints = (project.footprints ?? []).filter((f) => f.name === spec.footprint)
   const symbols = spec.drawing && project.symbols?.[spec.drawing] ? { [spec.drawing]: project.symbols[spec.drawing] } : undefined
+  const existing = repositoryEntry(spec.id)
   return {
     id: spec.id,
     spec,
     ...(footprints.length && { footprints }),
     ...(symbols && { symbols }),
     model: model ?? null,
+    // Saving an edited repository part from a project keeps its DigiKey link; unlink is its own action.
+    ...(existing?.digikey && { digikey: existing.digikey }),
   }
 }
 

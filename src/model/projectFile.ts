@@ -1139,7 +1139,8 @@ export function normalizeProject(raw: Partial<Project> & { id: string }): Projec
   )
   const texts = boardTexts(raw, textStyles)
   const models = normalizeModels(raw.models)
-  const { textStyles: _textStyles, kt: _kt, kp: _kp, dimStyles: _dimStyles, dm, grp, gd, im, vx, fonts: _fonts, ...stored } = raw as typeof raw & { fonts?: unknown; textStyles?: unknown; kt?: unknown; kp?: unknown; dimStyles?: unknown; dm?: unknown; grp?: unknown; gd?: unknown; im?: unknown; vx?: unknown }
+  const { textStyles: _textStyles, kt: _kt, kp: _kp, dimStyles: _dimStyles, dm, grp, gd, im, vx, fonts: _fonts, boardCount: rawBoardCount, ...stored } = raw as typeof raw & { fonts?: unknown; textStyles?: unknown; kt?: unknown; kp?: unknown; dimStyles?: unknown; dm?: unknown; grp?: unknown; gd?: unknown; im?: unknown; vx?: unknown; boardCount?: unknown }
+  const boardCount = typeof rawBoardCount === "number" && Number.isInteger(rawBoardCount) && rawBoardCount >= 1 && rawBoardCount <= 100000 && rawBoardCount !== 1 ? rawBoardCount : undefined
   // Dimensions, groups and images as objects, and those of the compact entries written before (`dm`, `grp`, `im`) that an edit since did not put among the objects.
   const dimensions = byId(unpackDimensions(dm, dimStyles), plainItems(raw.dimensions, (d) => {
     const one = packDimensions([d as unknown as BoardDimension])
@@ -1155,6 +1156,7 @@ export function normalizeProject(raw: Partial<Project> & { id: string }): Projec
     ...stored,
     name: typeof raw.name === "string" && raw.name.trim() ? raw.name : "Untitled project",
     description: typeof raw.description === "string" ? raw.description : "",
+    ...(boardCount !== undefined && { boardCount }),
     createdAt: raw.createdAt ?? now,
     updatedAt: raw.updatedAt ?? raw.createdAt ?? now,
     components,

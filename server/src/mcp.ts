@@ -5,10 +5,12 @@ import { fileVersion, summaryOf } from "../../desktop/main/projects"
 import { createProject } from "../../src/model/ops"
 import { parseProjectFile, serializeProject, summarizeProject } from "../../src/model/projectFile"
 import type { ProjectRecord } from "../../src/store/storage"
+import type { DigiKeyService } from "./digikey"
+import { callDigiKeyTool, DIGIKEY_TOOL_NAME_SET, DIGIKEY_TOOLS } from "./digikeyTools"
 
 export const SERVER_NAME = "cherry-blossom"
 
-export const INSTRUCTIONS = `These tools read and write the projects of a self-hosted Cherry Blossom web instance. Projects are project files stored on the server under DATA_DIR/projects. Call list_projects first to find an id, get_project to read a project's full file, create_project to start a new one, replace_project to save a full project file over an existing project, and delete_project to remove one. Each change is saved to disk immediately and any open web editor follows it.`
+export const INSTRUCTIONS = `These tools read and write the projects of a self-hosted Cherry Blossom web instance. Projects are project files stored on the server under DATA_DIR/projects. Call list_projects first to find an id, get_project to read a project's full file, create_project to start a new one, replace_project to save a full project file over an existing project, and delete_project to remove one. Each change is saved to disk immediately and any open web editor follows it. search_digikey_parts, get_digikey_part and read_digikey_datasheet read the server's cached DigiKey parts and datasheets.`
 
 interface McpTool {
   name: string
@@ -122,7 +124,11 @@ function recordFromContent(content: string, fallbackName: string): ProjectRecord
   }
 }
 
-async function callTool(folder: ProjectFolder, name: string, args: Record<string, unknown>): Promise<ToolResult> {
+async function callTool(folder: ProjectFolder, name: string, args: Record<string, unknown>, digikey?: DigiKeyService): Promise<ToolResult> {
+  if (DIGIKEY_TOOL_NAME_SET.has(name)) {
+    const outcome = await callDigiKeyTool(digikey, name, args)
+    return text(outcome.text, !!outcome.isError)
+  }
   switch (name) {
     case "list_projects": {
       const projects = await folder.list()
@@ -184,13 +190,13 @@ async function callTool(folder: ProjectFolder, name: string, args: Record<string
   }
 }
 
-export function createMcpServer(folder: ProjectFolder, version: string): Server {
+export function createMcpServer(folder: ProjectFolder, version: string, digikey?: DigiKeyService): Server {
   const server = new Server({ name: SERVER_NAME, title: "Cherry Blossom", version }, { capabilities: { tools: {} }, instructions: INSTRUCTIONS })
-  server.setRequestHandler(ListToolsRequestSchema, async () => ({ tools: MCP_TOOLS }))
+  server.setRequestHandler(ListToolsRequestSchema, async () => ({ tools: [...MCP_TOOLS, ...DIGIKEY_TOOLS] }))
   server.setRequestHandler(CallToolRequestSchema, async (request) => {
     const args = request.params.arguments && typeof request.params.arguments === "object" ? (request.params.arguments as Record<string, unknown>) : {}
     try {
-      return await callTool(folder, request.params.name, args)
+      return await callTool(folder, request.params.name, args, digikey)
     } catch (error) {
       console.error("MCP tool failed", request.params.name, error)
       return failure(error instanceof Error ? error.message : String(error))

@@ -5,6 +5,9 @@ import { findPart } from "../model/library"
 import { inBom } from "../model/partFlags"
 import { withRuleAreaFlags } from "../model/ruleAreas"
 import type { Project } from "../model/types"
+import type { CachedDigiKeyProduct } from "../model/digikey"
+import { costTotals, lineCost, normalizeBoardCount, round2, unitPriceText, usdAmountText } from "../model/digikeyCost"
+import { repositoryEntry } from "../model/partsRepository"
 
 /** Quote a CSV field when it contains separators, quotes, newlines or edge whitespace. */
 export function csvField(value: string | number): string {
@@ -18,6 +21,7 @@ const naturalCompare = (a: string, b: string) => a.localeCompare(b, undefined, {
 
 /** One line of the bill of materials: a distinct part, with every reference that is one. */
 export interface BomLine {
+  partId: string
   refs: string[]
   value: string
   footprint: string
@@ -56,6 +60,7 @@ export function bomLines(source: Project): BomLine[] {
       continue
     }
     groups.set(key, {
+      partId: c.partId,
       refs: [c.ref],
       value,
       footprint,
@@ -67,10 +72,99 @@ export function bomLines(source: Project): BomLine[] {
   return [...groups.values()].map((g) => ({ ...g, refs: g.refs.sort(naturalCompare) })).sort((a, b) => naturalCompare(a.refs[0], b.refs[0]))
 }
 
-export function bomCsv(source: Project): string {
-  const lines = [csvRow(["Designators", "Quantity", "Value", "Footprint", "Properties", "MPN", "Description"])]
-  for (const g of bomLines(source)) {
-    lines.push(csvRow([g.refs.join(", "), g.refs.length, g.value, g.footprint, g.properties, g.mpn, g.description]))
+export interface BomCsvOptions {
+  boardCount?: number
+  /** Cached DigiKey products keyed by canonical DigiKey part number. */
+  products?: ReadonlyMap<string, CachedDigiKeyProduct>
+  /** Maps a BOM line's part id to its repository entry id (strips a unit suffix, for example). */
+  repositoryPartIdOf?: (partId: string) => string
+}
+
+export const BOM_HEADER = [
+  "Designators",
+  "Quantity",
+  "Batch Qty",
+  "Value",
+  "Footprint",
+  "Properties",
+  "MPN",
+  "DigiKey PN",
+  "Unit Price (USD)",
+  "Line Cost / Board (USD)",
+  "Line Cost / Batch (USD)",
+  "DigiKey Status",
+  "Description",
+] as const
+
+export function bomCsv(source: Project, options?: BomCsvOptions): string {
+  const boardCount = normalizeBoardCount(options?.boardCount ?? source.boardCount)
+  const lines = bomLines(source)
+  const costs = lines.map((line) => {
+    const repoId = options?.repositoryPartIdOf ? options.repositoryPartIdOf(line.partId) : line.partId
+    const link = options?.products ? repositoryEntry(repoId)?.digikey : undefined
+    const product = link && options?.products ? options.products.get(link.partNumber) : undefined
+    return { line, link, cost: lineCost(line.refs.length, boardCount, product, !!link) }
+  })
+  const rows = [csvRow([...BOM_HEADER])]
+  for (const { line, link, cost } of costs) {
+    const priced = cost.status === "priced"
+    rows.push(
+      csvRow([
+        line.refs.join(", "),
+        line.refs.length,
+        cost.batchQty,
+        line.value,
+        line.footprint,
+        line.properties,
+        line.mpn,
+        link?.partNumber ?? "",
+        priced && cost.unitPriceUsd !== null ? unitPriceText(cost.unitPriceUsd) : "",
+        priced && cost.lineBoardCostUsd !== null ? usdAmountText(round2(cost.lineBoardCostUsd)) : "",
+        priced && cost.lineBatchCostUsd !== null ? usdAmountText(cost.lineBatchCostUsd) : "",
+        cost.status,
+        line.description,
+      ]),
+    )
   }
-  return lines.join("\n") + "\n"
+  const totals = costTotals(
+    costs.map((c) => c.cost),
+    boardCount,
+  )
+  const batchText = usdAmountText(totals.totalBatchCostUsd)
+  const boardText = usdAmountText(totals.totalBoardCostUsd)
+  rows.push(
+    csvRow([
+      `TOTAL COMPONENT COST (${boardCount} boards)`,
+      "",
+      totals.totalPricedBatchQty,
+      "",
+      "",
+      "",
+      "",
+      "",
+      "",
+      boardText,
+      batchText,
+      `${totals.priced} priced, ${totals.notCounted} not counted`,
+      "",
+    ]),
+  )
+  rows.push(
+    csvRow([
+      "COMPONENT COST PER BOARD",
+      "",
+      totals.totalPricedQtyPerBoard,
+      "",
+      "",
+      "",
+      "",
+      "",
+      "",
+      boardText,
+      "",
+      "",
+      `Batch total ${batchText} / ${boardCount} boards`,
+    ]),
+  )
+  return rows.join("\n") + "\n"
 }

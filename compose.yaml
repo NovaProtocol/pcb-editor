@@ -10,6 +10,8 @@ services:
       PORT: "7096"
       BIND: 0.0.0.0
       MCP_ENABLED: ${MCP_ENABLED:-false}
+      DIGIKEY_CLIENT_ID: ${DIGIKEY_CLIENT_ID:-}
+      DIGIKEY_CLIENT_SECRET: ${DIGIKEY_CLIENT_SECRET:-}
       AGENT_SESSION_TTL_MS: ${AGENT_SESSION_TTL_MS:-40000}
       AGENT_TOOL_TIMEOUT_MS: ${AGENT_TOOL_TIMEOUT_MS:-60000}
       # Optional extra Host/Origin allowlists; localhost, private IPs and .local work without them.
@@ -39,7 +41,7 @@ services:
       app:
         condition: service_healthy
     ports:
-      - "${PCB_EDITOR_BIND:-127.0.0.1}:${PCB_EDITOR_PORT:-7095}:7095"
+      - "${PCB_EDITOR_BIND:-0.0.0.0}:${PCB_EDITOR_PORT:-7095}:7095"
     networks:
       - default
 

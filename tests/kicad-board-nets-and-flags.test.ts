@@ -465,7 +465,12 @@ describe("X13: a board drawn in the editor behaves as it did", () => {
   it("the BOM and the position file list every part", () => {
     const parts = example.components.filter((c) => isPhysical(findPart(c.partId)))
     const first = (l: string) => (l.startsWith('"') ? l.slice(1, l.indexOf('",')) : l.slice(0, l.indexOf(",")))
-    const bomRefs = bomCsv(example).split("\n").slice(1).filter(Boolean).flatMap((l) => first(l).split(", "))
+    const bomRefs = bomCsv(example)
+      .split("\n")
+      .slice(1)
+      .filter(Boolean)
+      .filter((l) => !l.startsWith("TOTAL COMPONENT COST") && !l.startsWith("COMPONENT COST PER BOARD"))
+      .flatMap((l) => first(l).split(", "))
     expect(bomRefs.sort()).toEqual(parts.map((c) => c.ref).sort())
     expect(pnpCsv(example).split("\n").filter(Boolean)).toHaveLength(parts.length + 1)
   })

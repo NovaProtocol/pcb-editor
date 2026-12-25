@@ -151,7 +151,13 @@ function board(): Project {
   return { ...p, components: p.components.map((c, i) => ({ ...c, pcb: { ...c.pcb, x: 5 + i * 5, y: 5, placed: true } })) }
 }
 
-const bomRefs = (p: Project) => bomCsv(p).trimEnd().split("\n").slice(1).map((l) => l.split(",")[0].replace(/"/g, ""))
+const bomRefs = (p: Project) =>
+  bomCsv(p)
+    .trimEnd()
+    .split("\n")
+    .slice(1)
+    .filter((l) => !l.startsWith("TOTAL COMPONENT COST") && !l.startsWith("COMPONENT COST PER BOARD"))
+    .map((l) => l.split(",")[0].replace(/"/g, ""))
 const pnpRefs = (p: Project) => pnpCsv(p).trimEnd().split("\n").slice(1).map((l) => l.split(",")[0])
 
 describe("the active variant is followed by the BOM, the position file, the marks and the board side, through one resolver", () => {

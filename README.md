@@ -48,7 +48,7 @@
 
 ## Self-hosting (web)
 
-This fork adds a small self-hosted web host to the editor: a browser SPA served by a Node 24 server that owns projects, user model files and KiCad's 3D library models on disk, with the REST API the editor uses, a persistent agent link for bringing your own agent to the editor, and an optional legacy MCP endpoint (disabled by default). It is intentionally minimal: no Electron, no built-in agent or managed sign-in, no hosted Sakura or managed AI, no external part lookups or supplier LCSC data, no cloud projects, accounts or sharing. The persistent agent link works with an agent you run yourself (curl, CLI or browser-based). Projects are plain Cherry Blossom project files stored under `DATA_DIR`, and projects, model files and fetched KiCad models survive a server restart. The server fetches KiCad 3D models from GitLab on first use and keeps them for offline drawing.
+This fork adds a small self-hosted web host to the editor: a browser SPA served by a Node 24 server that owns projects, user model files and KiCad's 3D library models on disk, with the REST API the editor uses, a persistent agent link for bringing your own agent to the editor, and an optional legacy MCP endpoint (disabled by default). It is intentionally minimal: no Electron, no built-in agent or managed sign-in, no hosted Sakura or managed AI, no supplier LCSC data or automatic part lookups (optional DigiKey lookups use credentials you provide), no cloud projects, accounts or sharing. The persistent agent link works with an agent you run yourself (curl, CLI or browser-based). Projects are plain Cherry Blossom project files stored under `DATA_DIR`, and projects, model files and fetched KiCad models survive a server restart. The server fetches KiCad 3D models from GitLab on first use and keeps them for offline drawing.
 
 ### Request security and allowed hosts/origins
 
@@ -70,9 +70,11 @@ Open `http://127.0.0.1:7095/`. The stack has two services: `app` (`pcb_editor_ap
 
 | Variable | Default | Meaning |
 |---|---|---|
-| `PCB_EDITOR_BIND` | `127.0.0.1` | Host address Caddy publishes the port on |
+| `PCB_EDITOR_BIND` | `0.0.0.0` | Host address Caddy publishes the port on |
 | `PCB_EDITOR_PORT` | `7095` | Host port for the web editor, REST API and MCP |
 | `MCP_ENABLED` | `false` | Set to `true` or `1` to enable the legacy `/mcp` endpoint (off by default); the web editor's persistent agent link is unaffected |
+| `DIGIKEY_CLIENT_ID` | empty | Optional DigiKey API client id; process env only, set real values in Dockhand env, never commit |
+| `DIGIKEY_CLIENT_SECRET` | empty | Optional DigiKey API client secret; process env only, set real values in Dockhand env, never commit |
 | `AGENT_SESSION_TTL_MS` | `40000` | Lifetime of a legacy temporary agent session after the last editor check-in (ms, 250-300000); persistent links do not expire |
 | `AGENT_TOOL_TIMEOUT_MS` | `60000` | How long an agent tool call waits for the open editor to answer (ms, 50-300000) |
 | `ALLOWED_HOSTS` | empty | Comma-separated extra Host names allowed (public or reverse-proxy hostnames) |
@@ -84,7 +86,7 @@ Open `http://127.0.0.1:7095/`. The stack has two services: `app` (`pcb_editor_ap
 
 | Variable | Default | Meaning |
 |---|---|---|
-| `DATA_DIR` | `/data` | Persistent directory: `projects/<id>.json`, `models/<sha256>`, `projects-index.json`, `agent-links.json` (persistent agent links and revoked token hashes), `kicad-models/<release>/<Library>.3dshapes/<file>.step`, `kicad-models-state.json` |
+| `DATA_DIR` | `/data` | Persistent directory: `projects/<id>.json`, `models/<sha256>`, `projects-index.json`, `agent-links.json` (persistent agent links and revoked token hashes), `kicad-models/<release>/<Library>.3dshapes/<file>.step`, `kicad-models-state.json`, `digikey/parts/`, `digikey/searches/`, `digikey/datasheets/<sha256>.pdf`, `digikey/raw/`, `digikey/aliases.json` and `digikey/token.json` (token only, no client secret) |
 | `PORT` | `7096` | App listen port (internal, behind Caddy) |
 | `BIND` | `0.0.0.0` | App listen address |
 | `WEB_DIR` | `web/dist` beside the bundle | Built SPA static files |
@@ -95,6 +97,8 @@ Open `http://127.0.0.1:7095/`. The stack has two services: `app` (`pcb_editor_ap
 | `ALLOWED_ORIGINS` | empty | Comma-separated extra Origins allowed for state-changing `/api/*` and `/mcp` requests |
 | `KICAD_MODELS_SYNC_INTERVAL_MS` | `86400000` | How often cached KiCad releases are checked against KiCad's GitLab tags (daily by default; useful for tests) |
 | `PARTS_SEED_DIR` | `server/seed` beside the bundle | Directory whose `parts-repository.json` and `models/` seed a fresh parts repository (first start only; an existing repository is read as stored) |
+| `DIGIKEY_CLIENT_ID` | empty | Optional DigiKey OAuth client id, read from process env by the DigiKey service only; cached reads still work when empty |
+| `DIGIKEY_CLIENT_SECRET` | empty | Optional DigiKey OAuth client secret, read from process env by the DigiKey service only; never logged or written to disk |
 
 Building and running without Docker:
 
@@ -113,6 +117,16 @@ npm run test:server
 The server keeps each KiCad library STEP file it fetches at `DATA_DIR/kicad-models/<release>/<Library>.3dshapes/<file>.step`, alongside metadata in `DATA_DIR/kicad-models-state.json`. Both model files and state are written atomically (temp file then rename). A cached file is served even if KiCad's GitLab is unreachable, concurrent requests for one model share a single fetch, and ids are validated against the KiCad model id rule so no path can escape the cache.
 
 A daily check (once on startup if due, then every 24 hours) looks up the GitLab tag commit for each release present in the cache. The first check for a release only records its baseline commit, downloading nothing. Later checks do nothing for a release whose commit is unchanged; if the commit changed, only that release's cached files are revalidated with conditional requests using their stored ETags (`If-None-Match`): a 304 leaves the file as it is, and a 200 replaces just that file. Any error keeps the old file and leaves the release commit unadvanced so the next day's check retries it. Cached files are never pruned or deleted.
+
+### DigiKey component pricing and datasheets
+
+The server can cache DigiKey product data, price breaks and datasheet PDFs for parts linked in the shared parts repository. `DIGIKEY_CLIENT_ID` and `DIGIKEY_CLIENT_SECRET` are read from the process environment only; real values belong in Dockhand env for the `pcb-editor` stack and are never committed. Without them the server still starts, serves cached data and returns `503` with code `not_configured` for cache misses and explicit rechecks.
+
+Cache files live under `DATA_DIR/digikey/`: `parts/` (normalized products), `searches/` (normalized searches), `datasheets/<sha256>.pdf` (PDF bytes addressed by SHA-256), `raw/` (raw upstream responses), `aliases.json` (MPN and part number aliases) and `token.json` (OAuth token only, mode `0600`, no client secret). Entries do not expire automatically; a normal read uses the cache first and only a cache miss or explicit `recheck` calls DigiKey. Concurrent identical lookups share one upstream request. A failed refresh keeps the old cached product or PDF and returns stale data with a warning; datasheet downloads use conditional requests and never block saving product pricing.
+
+The editor Fabrication tab shows a Component cost section when the host provides the DigiKey source: a per-project board count (separate from PCBWay's board quantity select), component cost per board and for the batch, found/missing status, a missing-lines list and **Recheck all on DigiKey**. Parts repository rows link a part by DigiKey part number or MPN, choose among ambiguous candidates, recheck or unlink it, and open its source. PartEditor and LibraryPanel rows show a DigiKey source button for linked repository parts.
+
+`bom.csv` (standalone export, fabrication zip and agent `export_files`) has 13 columns: `Designators,Quantity,Batch Qty,Value,Footprint,Properties,MPN,DigiKey PN,Unit Price (USD),Line Cost / Board (USD),Line Cost / Batch (USD),DigiKey Status,Description`. Linked lines use price breaks at `Batch Qty`; unlinked or unpriced lines stay blank and say `unlinked`, `missing` or `no price`. Two summary rows follow the data: `TOTAL COMPONENT COST (<boards> boards)` and `COMPONENT COST PER BOARD`.
 
 ### Shared parts repository
 
@@ -148,7 +162,7 @@ All paths are relative to the site root (for example `http://127.0.0.1:7095`). J
 
 | Method and path | Purpose |
 |---|---|
-| `GET /api/health` | `{"status":"ok","mcpEnabled":false}` by default; `mcpEnabled` is true only when `MCP_ENABLED` is enabled |
+| `GET /api/health` | `{"status":"ok","mcpEnabled":false,"digikeyConfigured":false}` by default; `mcpEnabled` is true only when `MCP_ENABLED` is enabled and `digikeyConfigured` when both DigiKey env credentials are set (never the credentials) |
 | `GET /api/projects` | List project summaries, newest first |
 | `POST /api/projects` | Create from `{"record": ProjectRecord, "dates"?: {"createdAt": number, "updatedAt": number}}`; returns `{"id", "revision"}` |
 | `GET /api/projects/:id` | Load a project: `{"id", "content", "revision", "formatVersion", "createdAt", "updatedAt"}` |
@@ -163,6 +177,15 @@ All paths are relative to the site root (for example `http://127.0.0.1:7095`). J
 | `DELETE /api/parts/:id` | Remove one repository part; 404 when absent |
 | `PUT /api/models/:id` | Store raw model bytes under their lowercase hex SHA-256 id; the server verifies the hash |
 | `GET /api/models/:id` | Download stored model bytes from `DATA_DIR/models/<id>`; 404 when absent |
+| `GET /api/digikey/status` | Read-only DigiKey cache status: `configured`, `tokenCached`, `tokenExpiresAt`, cache counts and `lastError`; never returns tokens or secrets |
+| `GET /api/digikey/search?q=<query>&limit=<n>&recheck=<bool>` | Search the cached DigiKey catalogue; cache hits make no upstream request, `recheck=true` forces one |
+| `GET /api/digikey/parts/:pn?recheck=<bool>` | Read one cached DigiKey product with package, footprint hint, dimensions, price breaks and datasheet metadata; `recheck=true` forces a refresh |
+| `POST /api/digikey/parts/:pn/recheck` | Force a single product refresh by DigiKey part number |
+| `POST /api/digikey/recheck` | Recheck a batch of repository links from `{"repositoryPartIds": [...], "partNumbers"?: [...]}`; unlinked parts make no upstream call |
+| `GET /api/digikey/datasheets/:sha256.pdf` | Serve a cached datasheet PDF with immutable cache headers; 404 when not cached |
+| `POST /api/parts/:id/digikey` | Link a repository part to DigiKey from `{"query"}`, `{"partNumber"}` or `{"recheck": true}`; 409 with `candidates` when ambiguous |
+| `POST /api/parts/:id/digikey/recheck` | Recheck one linked repository part and update its cached product and link metadata |
+| `DELETE /api/parts/:id/digikey` | Unlink a repository part from DigiKey without deleting cached products or PDFs |
 | `GET /api/kicad-models/status` | Read-only JSON: `lastCheckAt`, `lastSuccessAt`, `lastError`, total `cachedCount`/`cachedBytes`, and per-release `refCommit`, `checkedAt`, `cachedCount`, `cachedBytes` |
 | `GET /api/kicad-models/:release/:Library.3dshapes/:file.step` | Serve a KiCad 3D library STEP model from the cache, fetching and caching it once on a miss; 400 invalid id, 404 not in KiCad's library, 502/504 upstream failure |
 
@@ -213,6 +236,9 @@ curl -s http://127.0.0.1:7095/api/kicad-models/10.0.7/Resistor_SMD.3dshapes/R_06
 - `create_project` - create an empty project from a name and description, or from a supplied full project file
 - `replace_project` - save a full project file over an existing project, optionally checking `baseRevision`
 - `delete_project` - delete a project by id
+- `search_digikey_parts` - search the cached DigiKey catalogue by part number, MPN or keywords; cache-first, `recheck` forces one upstream search
+- `get_digikey_part` - read one cached DigiKey product by part number, MPN or repository part id, including package, footprint hint, dimensions, price breaks and datasheet path
+- `read_digikey_datasheet` - extract text from a cached datasheet PDF one page at a time; reads only the cache and never fetches upstream
 
 ```sh
 curl -s http://127.0.0.1:7095/mcp \
@@ -239,7 +265,7 @@ The web editor can hand an agent a persistent link to the editor and its project
 - **Works with browser-based agents too.** `/agent/<token>/*` sends CORS headers and answers `OPTIONS` preflight with 204 (no token validation, no credentials; the link token is the bearer capability), so a browser-based or extension agent can call it with `fetch`. Admin `/api/*` routes have no CORS headers.
 - **Follows the open editor tab.** The link is session/tab-scoped, not bound to one project. It can list projects, open an existing project, or create a new blank project live in the tab through the editor's own storage, and works on whichever project is then open. Project-scoped endpoints and tools act only on the currently open project and return 409 when none is open; no endpoint reads or writes a project that is not open in the tab. Tool calls bind `project_id` to the current project and refuse another id. Delete, export, `get_project` and `replace_project` tools are not part of the link; rename and description changes go through `update_project`, while `GET`/`PUT /project` read or replace the currently open project's file.
 - **Shared parts repository too.** It can read the shared parts repository and, on a writable link, upload model files, add, update or remove repository parts, or call `save_part_to_repository` with a project part id.
-- **Limited to your access.** When the open project is view-only for you, the session is read-only: `GET /tools` lists only `list_projects`, `read_guide`, `get_design`, `get_wiring`, `search_parts`, `run_checks`, `simulate` and `look`. Opening or creating projects, editing, renaming, project replacement, repository writes and model uploads return 403.
+- **Limited to your access.** When the open project is view-only for you, the session is read-only: `GET /tools` lists only `list_projects`, `read_guide`, `get_design`, `get_wiring`, `search_parts`, `run_checks`, `simulate`, `look`, `search_digikey_parts`, `get_digikey_part` and `read_digikey_datasheet`. Opening or creating projects, editing, renaming, project replacement, repository writes and model uploads return 403.
 - **Runs the editor's own project tools in the browser.** While the editor page is open, it executes the agent's tool calls with the same tools the editor uses. Project list/open/create controls are relayed to the same tab. Results (text plus any base64 images) go back to the waiting HTTP request. Unknown, admin and out-of-scope tools are refused; a tool call that isn't answered in time returns 504.
 - **Self-describing link.** `GET /agent/<token>` returns JSON (or Markdown with `Accept: text/markdown`) listing the current open project (or none), scope, expiry, endpoints and `curl` examples. `GET /agent/<token>/tools` lists the available tools and their arguments; `project_id` is filled in automatically for project-scoped tools.
 
@@ -277,6 +303,9 @@ Agent API (the link token; unknown token 401, ended/revoked/expired link 410, no
 | `DELETE /agent/:token/parts/:id` | Remove a repository part; 403 on a read-only link |
 | `GET /agent/:token/models/:sha256` | Download stored model bytes by their SHA-256 |
 | `PUT /agent/:token/models/:sha256` | Upload raw model bytes (verified against the SHA-256 id, 45 MB limit); 403 on a read-only link |
+| `GET /agent/:token/digikey/search?q=<query>&limit=<n>&recheck=<bool>` | Search the server's cached DigiKey catalogue without an open project |
+| `GET /agent/:token/digikey/parts/:partNumber?recheck=<bool>` | Read one cached DigiKey product with package, footprint hint, dimensions, price breaks and datasheet URLs |
+| `GET /agent/:token/digikey/datasheets/:sha256.pdf` | Download a cached DigiKey datasheet PDF by its SHA-256 |
 
 Start sharing in the UI and copy the link, then:
 
@@ -342,7 +371,7 @@ curl -s -X PUT http://127.0.0.1:7095/agent/<token>/project \
 
 ### What is intentionally omitted
 
-This fork is only the editor and its project store. There is no built-in or managed agent sign-in, no external part data or web access, no cloud account or sharing/history, no updates or telemetry, and no always-on server-side tool runner. The legacy `/mcp` endpoint only manages project files (list/create/replace/delete); the persistent agent link runs the editor's project design tools in the open browser tab, so the tab must be open when a project tool call runs. The desktop app remains in `desktop/` for upstream use and is not needed by this stack.
+This fork is only the editor and its project store. There is no built-in or managed agent sign-in, no hosted supplier account or automatic LCSC lookups (optional DigiKey pricing uses the server-side credentials above and cached data), no cloud account or sharing/history, no updates or telemetry, and no always-on server-side tool runner. The legacy `/mcp` endpoint manages project files and reads cached DigiKey data; the persistent agent link runs the editor's project design tools in the open browser tab, so the tab must be open when a project tool call runs. The desktop app remains in `desktop/` for upstream use and is not needed by this stack.
 
 <p align="center">
   <a href="#download">Download</a> ·

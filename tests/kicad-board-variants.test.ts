@@ -33,7 +33,13 @@ const VARIANT_PARTS = parts({
 })
 
 const variantBoard = () => imported(board({ version: 20260206, body: [VARIANTS, ...VARIANT_PARTS] }))
-const column = (csv: string) => csv.trimEnd().split("\n").slice(1).map((l) => l.split(",")[0].replace(/"/g, ""))
+const column = (csv: string) =>
+  csv
+    .trimEnd()
+    .split("\n")
+    .slice(1)
+    .filter((l) => !l.startsWith("TOTAL COMPONENT COST") && !l.startsWith("COMPONENT COST PER BOARD"))
+    .map((l) => l.split(",")[0].replace(/"/g, ""))
 const part = (p: Project, ref: string) => p.components.find((c) => c.ref === ref)!
 const boardText = (files: Record<string, string>) => Object.entries(files).find(([k]) => k.endsWith(".kicad_pcb"))![1]
 

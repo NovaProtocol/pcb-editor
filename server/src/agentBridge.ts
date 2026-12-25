@@ -8,6 +8,9 @@ import { parseProjectFile, summarizeProject } from "../../src/model/projectFile"
 import type { ProjectRecord, SaveOutcome } from "../../src/store/storage"
 import { isJsonContentType } from "./requestGuard"
 import type { PartsRepository } from "./repository"
+import { DigiKeyError, type DigiKeyService } from "./digikey"
+import { digikeySendError, sendDigiKeyDatasheet } from "./digikeyRoutes"
+import { callDigiKeyTool, DIGIKEY_TOOL_NAME_SET, DIGIKEY_TOOLS } from "./digikeyTools"
 import { CAMERA_VIEW_NAMES } from "../../src/editor/three/home"
 
 // The agent bridge: a capability link to the browser editor tab. A browser panel creates a session,
@@ -37,8 +40,8 @@ const PROJECT_ID_RE = /^[A-Za-z0-9_-]+$/
 // The link reaches the projects folder for listing metadata only. Project content is never read or
 // written here; GET/PUT /project, /changes and every project tool are relayed to the live editor.
 const CONTROL_TOOLS = new Set(["list_projects", "open_project", "create_project"])
-const READ_ONLY_BRIDGE_TOOLS = new Set<string>([...READ_ONLY_TOOLS, "read_guide", "list_projects"])
-const ALLOWED_TOOLS = new Map<string, McpTool>(AGENT_BRIDGE_TOOLS.map((t) => [t.name, t]))
+const READ_ONLY_BRIDGE_TOOLS = new Set<string>([...READ_ONLY_TOOLS, ...DIGIKEY_TOOL_NAME_SET, "read_guide", "list_projects"])
+const ALLOWED_TOOLS = new Map<string, McpTool>([...AGENT_BRIDGE_TOOLS, ...DIGIKEY_TOOLS].map((t) => [t.name, t]))
 const KNOWN_TOOLS = new Set([...ALLOWED_TOOLS.keys(), "delete_project", "export_files", "get_project", "replace_project"])
 
 class AgentError extends Error {
@@ -383,6 +386,7 @@ export class AgentBridge {
     private readonly folder: ProjectFolder,
     private readonly repository?: PartsRepository,
     dataDir?: string,
+    private readonly digikey?: DigiKeyService,
   ) {
     this.persistentPath = dataDir ? path.join(dataDir, PERSISTENT_FILE) : null
     this.ready = this.loadPersistent()
@@ -877,6 +881,42 @@ export class AgentBridge {
       const rest = match[2] ?? ""
       const session = this.activeSessionByToken(token)
 
+      if (rest === "digikey/search") {
+        if (req.method !== "GET") return sendJson(res, 405, { error: "Method not allowed." })
+        if (!this.digikey) throw new AgentError(503, "DigiKey isn't available on this server.")
+        const q = url.searchParams.get("q") ?? ""
+        const rawLimit = url.searchParams.get("limit")
+        const limit = rawLimit === null || rawLimit === "" ? undefined : Number(rawLimit)
+        if (limit !== undefined && (!Number.isInteger(limit) || limit < 1 || limit > 25)) throw new AgentError(400, "limit must be an integer from 1 to 25.")
+        const recheck = url.searchParams.get("recheck")
+        sendJson(res, 200, await this.digikey.search(q, { ...(limit !== undefined ? { limit } : {}), ...(recheck === "true" || recheck === "1" ? { recheck: true } : {}) }))
+        return
+      }
+
+      const agentPartMatch = rest.match(/^digikey\/parts\/([^/]+)$/)
+      if (agentPartMatch) {
+        if (req.method !== "GET") return sendJson(res, 405, { error: "Method not allowed." })
+        if (!this.digikey) throw new AgentError(503, "DigiKey isn't available on this server.")
+        let partNumber: string
+        try {
+          partNumber = decodeURIComponent(agentPartMatch[1])
+        } catch {
+          throw new AgentError(400, "That isn't a valid DigiKey part number.")
+        }
+        if (!/^[A-Za-z0-9][A-Za-z0-9._+\-#/ ]{0,99}$/.test(partNumber)) throw new AgentError(400, "That isn't a valid DigiKey part number.")
+        const recheck = url.searchParams.get("recheck")
+        sendJson(res, 200, await this.digikey.getProduct(partNumber, { ...(recheck === "true" || recheck === "1" ? { recheck: true } : {}) }))
+        return
+      }
+
+      const agentDatasheetMatch = rest.match(/^digikey\/datasheets\/([^/]+)$/)
+      if (agentDatasheetMatch) {
+        if (req.method !== "GET" && req.method !== "HEAD") return sendJson(res, 405, { error: "Method not allowed." })
+        if (!this.digikey) throw new AgentError(503, "DigiKey isn't available on this server.")
+        await sendDigiKeyDatasheet(req, res, decodeURIComponent(agentDatasheetMatch[1]), this.digikey)
+        return
+      }
+
       if (rest === "" || rest === "/") {
         if (req.method !== "GET") return sendJson(res, 405, { error: "Method not allowed." })
         const body = this.instructions(req, session, token)
@@ -1125,6 +1165,11 @@ export class AgentBridge {
         if (readOnly && !READ_ONLY_BRIDGE_TOOLS.has(name)) throw new AgentError(403, `Tool ${name} is not available on a read-only link.`)
         const raw = await readJson(req, true)
         if (!isObject(raw)) throw new AgentError(400, "Tool arguments must be a JSON object.")
+        if (DIGIKEY_TOOL_NAME_SET.has(name)) {
+          const outcome = await callDigiKeyTool(this.digikey, name, raw, { agentBasePath: `/agent/${token}` })
+          sendJson(res, 200, { result: outcome.text, ...(outcome.isError ? { isError: true } : {}) })
+          return
+        }
         if (CONTROL_TOOLS.has(name)) {
           const args = this.controlArgsFor(name, raw)
           await this.callControlTool(res, session, name, args)
@@ -1143,6 +1188,10 @@ export class AgentBridge {
   }
 
   private sendError(res: http.ServerResponse, error: unknown) {
+    if (error instanceof DigiKeyError) {
+      digikeySendError(res, error)
+      return
+    }
     if (error instanceof AgentError) {
       if (!res.headersSent && !res.writableEnded) sendJson(res, error.status, { error: error.message, ...(error.reason && { reason: error.reason }) })
       return
@@ -1463,6 +1512,9 @@ export class AgentBridge {
         { method: "DELETE", path: `/agent/${linkToken}/parts/<id>`, description: "Remove a repository part by id. Existing projects keep their own copy." },
       ]),
       { method: "GET", path: `/agent/${linkToken}/models/<sha256>`, description: "Download a model file from the server's model store by the SHA-256 of its bytes." },
+      { method: "GET", path: `/agent/${linkToken}/digikey/search?q=<query>&limit=<n>&recheck=<bool>`, description: "Search the server's cached DigiKey catalogue; cache hits make no upstream request." },
+      { method: "GET", path: `/agent/${linkToken}/digikey/parts/<partNumber>?recheck=<bool>`, description: "Read one cached DigiKey product with package, footprint hint, dimensions, price breaks and datasheet path." },
+      { method: "GET", path: `/agent/${linkToken}/digikey/datasheets/<sha256>.pdf`, description: "Download a cached DigiKey datasheet PDF by its SHA-256." },
       ...(readOnly ? [] : [{ method: "PUT", path: `/agent/${linkToken}/models/<sha256>`, description: "Upload raw model file bytes (GLB/STEP/STL/OBJ/WRL) named by their lowercase hex SHA-256, before saving a repository part that references the file." }]),
       { method: "GET", path: `/agent/${linkToken}/tools`, description: "The tools available through this link and their input schemas." },
       { method: "GET", path: `/agent/${linkToken}/views`, description: `The named 3D camera views: ${CAMERA_VIEW_NAMES.join(", ")}.` },
@@ -1518,6 +1570,10 @@ export class AgentBridge {
       ``,
       `# Run rule checks`,
       `curl -s -X POST ${base}/tools/run_checks -H 'content-type: application/json' --data-binary '{}'`,
+      ``,
+      `# Look up a DigiKey part and read its cached part data`,
+      `curl -s '${base}/digikey/search?q=ADS1115'`,
+      `curl -s -X POST ${base}/tools/get_digikey_part -H 'content-type: application/json' --data-binary '{"partNumber":"296-34936-1-ND"}'`,
       ...(readOnly
         ? []
         : [
@@ -1572,6 +1628,7 @@ export class AgentBridge {
         look: `POST /tools/look or GET|POST /look with {"target":"schematic"|"pcb"|"3d", "view"?: one of ${CAMERA_VIEW_NAMES.join("|")}, "side"?: "top"|"bottom"|"both", "refs"?: ["U1"], "detail"?: "normal"|"high"}. GET /views lists the named 3D views. The response JSON has result (text numbers) and images (mediaType/base64/width/height).`,
         data: "POST /tools/get_design (design, parts, nets, board, checks) and /tools/get_wiring (pin ends, wires, labels, ports by coordinates). Both act on the project open in the editor tab.",
         parts: "POST /tools/search_parts with {\"query\": \"10k 0603\"} lists library and project parts with ids and pin lists.",
+        digikey: "GET /digikey/search?q=..., GET /digikey/parts/<partNumber>, GET /digikey/datasheets/<sha256>.pdf; POST /tools/search_digikey_parts, /tools/get_digikey_part and /tools/read_digikey_datasheet read the server's cached DigiKey data without needing a project open. Only an explicit recheck or recheck=true calls DigiKey upstream.",
         checks: "POST /tools/run_checks for ERC/DRC; POST /tools/simulate for SPICE simulation.",
         ...(readOnly
           ? {}

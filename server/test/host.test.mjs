@@ -37,6 +37,10 @@ async function startServer({ dataDir, port, mcpEnabled, extraEnv = {} }) {
   }
   delete env.MCP_ENABLED
   if (mcpEnabled !== undefined) env.MCP_ENABLED = mcpEnabled
+  delete env.DIGIKEY_CLIENT_ID
+  delete env.DIGIKEY_CLIENT_SECRET
+  if (extraEnv.DIGIKEY_CLIENT_ID !== undefined) env.DIGIKEY_CLIENT_ID = extraEnv.DIGIKEY_CLIENT_ID
+  if (extraEnv.DIGIKEY_CLIENT_SECRET !== undefined) env.DIGIKEY_CLIENT_SECRET = extraEnv.DIGIKEY_CLIENT_SECRET
   const child = spawn(process.execPath, [SERVER], {
     cwd: ROOT,
     env,
@@ -166,6 +170,7 @@ async function main() {
     assert.equal(healthDefault.status, 200)
     assert.equal(healthDefault.body.status, "ok")
     assert.equal(healthDefault.body.mcpEnabled, false)
+    assert.equal(healthDefault.body.digikeyConfigured, false)
     const mcpDefault = await mcp(server.base, "initialize", {
       protocolVersion: "2024-11-05",
       capabilities: {},
@@ -185,7 +190,30 @@ async function main() {
     assert.equal(health.status, 200)
     assert.equal(health.body.status, "ok")
     assert.equal(health.body.mcpEnabled, true)
+    assert.equal(health.body.digikeyConfigured, false)
     check("health endpoint")
+
+    const digiStatus = await jsonRequest(`${base}/api/digikey/status`)
+    assert.equal(digiStatus.status, 200)
+    assert.equal(digiStatus.body.configured, false)
+    assert.equal(digiStatus.body.partCacheCount, 0)
+    const digiSearchOff = await jsonRequest(`${base}/api/digikey/search?q=ADS1115`)
+    assert.equal(digiSearchOff.status, 503)
+    assert.equal(digiSearchOff.body.code, "not_configured")
+    const digiPartOff = await jsonRequest(`${base}/api/digikey/parts/296-34936-1-ND`)
+    assert.equal(digiPartOff.status, 503)
+    assert.equal(digiPartOff.body.code, "not_configured")
+    const digiBadPart = await jsonRequest(`${base}/api/digikey/parts/bad!`)
+    assert.equal(digiBadPart.status, 400)
+    const digiBadLimit = await jsonRequest(`${base}/api/digikey/search?q=x&limit=0`)
+    assert.equal(digiBadLimit.status, 400)
+    const digiBadDatasheet = await jsonRequest(`${base}/api/digikey/datasheets/not-a-sha.pdf`)
+    assert.equal(digiBadDatasheet.status, 400)
+    const digiMissingDatasheet = await jsonRequest(`${base}/api/digikey/datasheets/${"a".repeat(64)}.pdf`)
+    assert.equal(digiMissingDatasheet.status, 404)
+    const digiWrongMethod = await jsonRequest(`${base}/api/digikey/status`, { method: "POST" })
+    assert.equal(digiWrongMethod.status, 405)
+    check("DigiKey routes are present, unconfigured search/part return 503 and cache PDFs 404 without credentials")
 
     const index = await fetch(`${base}/`)
     assert.equal(index.status, 200)
@@ -289,7 +317,7 @@ async function main() {
     const listed = await mcp(base, "tools/list", {}, 2)
     assert.equal(listed.status, 200)
     const names = listed.body.result.tools.map((t) => t.name).sort()
-    assert.deepEqual(names, ["create_project", "delete_project", "get_project", "list_projects", "replace_project"])
+    assert.deepEqual(names, ["create_project", "delete_project", "get_digikey_part", "get_project", "list_projects", "read_digikey_datasheet", "replace_project", "search_digikey_parts"])
     check("MCP tools/list")
 
     const created = await callTool(base, "create_project", { name: "Test Board", description: "MCP-created" })
@@ -716,7 +744,7 @@ async function main() {
     const toolsRead = await agentGet(`${agentSession.path}/tools`)
     assert.equal(toolsRead.status, 200)
     const toolNames = toolsRead.body.tools.map((t) => t.name)
-    for (const name of ["look", "get_design", "get_wiring", "search_parts", "run_checks", "simulate", "update_project", "read_guide", "save_part_to_repository", "list_projects", "open_project", "create_project"]) assert.ok(toolNames.includes(name), `tool ${name} should be listed`)
+    for (const name of ["look", "get_design", "get_wiring", "search_parts", "run_checks", "simulate", "update_project", "read_guide", "save_part_to_repository", "list_projects", "open_project", "create_project", "search_digikey_parts", "get_digikey_part", "read_digikey_datasheet"]) assert.ok(toolNames.includes(name), `tool ${name} should be listed`)
     for (const name of ["delete_project", "get_project", "replace_project", "export_files"]) assert.ok(!toolNames.includes(name), `tool ${name} should not be listed`)
     const listedGuide = toolsRead.body.tools.find((t) => t.name === "read_guide")
     assert.equal(listedGuide.annotations.readOnlyHint, true)
@@ -1060,7 +1088,7 @@ async function main() {
     assert.equal(roTools.status, 200)
     assert.equal(roTools.body.readOnly, true)
     const roNames = roTools.body.tools.map((t) => t.name).sort()
-    assert.deepEqual(roNames, ["get_design", "get_wiring", "list_projects", "look", "read_guide", "run_checks", "search_parts", "simulate"])
+    assert.deepEqual(roNames, ["get_design", "get_digikey_part", "get_wiring", "list_projects", "look", "read_digikey_datasheet", "read_guide", "run_checks", "search_digikey_parts", "search_parts", "simulate"])
     for (const t of roTools.body.tools) assert.equal(t.annotations.readOnlyHint, true, `${t.name} should be read-only`)
     const mismatchedRo = await startAgentTool(readOnlySession.token, "get_design", { project_id: otherId })
     assert.equal(mismatchedRo.status, 403)
@@ -1522,6 +1550,36 @@ async function main() {
       check("agent session TTL expiry ends access and pending calls")
     } finally {
       await rm(shortData, { recursive: true, force: true })
+    }
+
+    // DigiKey health/status with both credentials present never expose the secret.
+    const configuredData = await mkdtemp(path.join(os.tmpdir(), "pcb-editor-digikey-host-test-"))
+    try {
+      const configuredPort = await freePort()
+      const secret = "digikey-host-test-secret-value"
+      server = await startServer({
+        dataDir: configuredData,
+        port: configuredPort,
+        mcpEnabled: "false",
+        extraEnv: { DIGIKEY_CLIENT_ID: "host-test-id", DIGIKEY_CLIENT_SECRET: secret },
+      })
+      const configuredHealth = await jsonRequest(`${server.base}/api/health`)
+      assert.equal(configuredHealth.status, 200)
+      assert.equal(configuredHealth.body.digikeyConfigured, true)
+      assert.ok(!JSON.stringify(configuredHealth.body).includes(secret))
+      const configuredStatus = await jsonRequest(`${server.base}/api/digikey/status`)
+      assert.equal(configuredStatus.status, 200)
+      assert.equal(configuredStatus.body.configured, true)
+      assert.equal(configuredStatus.body.tokenCached, false)
+      assert.ok(!JSON.stringify(configuredStatus.body).includes(secret))
+      assert.ok(!server.logs().includes(secret))
+      await server.stop()
+      server = null
+      check("health reports digikeyConfigured true with env credentials and never exposes the secret")
+    } finally {
+      if (server) await server.stop().catch(() => {})
+      server = null
+      await rm(configuredData, { recursive: true, force: true })
     }
 
     console.log(`\n${checks.length} checks passed`)

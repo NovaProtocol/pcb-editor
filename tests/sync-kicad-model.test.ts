@@ -36,6 +36,7 @@ const HOW: Record<keyof Project, "item" | "value" | "never"> = {
   updatedAt: "never",
   name: "value",
   description: "value",
+  boardCount: "value",
   components: "item",
   wires: "item",
   labels: "item",
@@ -85,6 +86,7 @@ function rich(): Project {
   p = addDrawings(p, [{ type: "bus", points: [{ x: 0, y: 0 }, { x: 3, y: 0 }] } as never]).project
   return {
     ...p,
+    boardCount: 4,
     busAliases: [{ id: "ba1", name: "DATA", members: ["D0", "D1"] }],
     graphics: [{ id: "g1", kind: "line", layer: "F.SilkS" }] as never,
     dimensions: [{ id: "dm1", kind: "aligned", layer: "Cmts.User", a: { x: 0, y: 0 }, b: { x: 5, y: 0 } }] as never,

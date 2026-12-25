@@ -11,6 +11,7 @@ import { onBoard } from "../model/partFlags"
 import { resolvedComponents } from "../model/ruleAreas"
 import type { Project } from "../model/types"
 import { getPcbAnalysis } from "../store/analysis"
+import { loadBomPricing } from "../store/digikey"
 import { projectApi } from "../store/projectStore"
 import type { ExportFormat, ExportModelSettings } from "../store/settings"
 
@@ -38,6 +39,8 @@ export function listRefs(refs: string[], most = 6): string {
 }
 
 export const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`
+
+export { loadBomPricing } from "../store/digikey"
 
 /** The PDF faces, fetched with the font module when a PDF is first made. */
 const pdfFace = async (face: PdfFace) => (await import("../export/pdfFonts")).fetchPdfFace(face)
@@ -74,7 +77,8 @@ export async function exportFormat(
       } finally {
         o.onStatus(null)
       }
-      const blob = await buildFabricationZip(p, { assembly })
+      const bom = bomCsv(p, await loadBomPricing(p))
+      const blob = await buildFabricationZip(p, { assembly, bom })
       o.signal.throwIfAborted()
       downloadBlob(blob, projectFileName(p, "zip"))
       const warning = outlineWarning(p)
@@ -97,7 +101,7 @@ export async function exportFormat(
       return `Exported the assembly drawing of ${which}${o.assemblyBom ? ", parts numbered by BOM line" : ""}.`
     }
     case "bom":
-      downloadText(bomCsv(p), projectFileName(p, "bom.csv"), "text/csv")
+      downloadText(bomCsv(p, await loadBomPricing(p)), projectFileName(p, "bom.csv"), "text/csv")
       return "Exported the bill of materials."
     case "pnp":
       downloadText(pnpCsv(p), projectFileName(p, "pnp.csv"), "text/csv")

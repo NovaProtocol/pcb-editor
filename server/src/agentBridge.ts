@@ -913,7 +913,13 @@ export class AgentBridge {
       if (agentDatasheetMatch) {
         if (req.method !== "GET" && req.method !== "HEAD") return sendJson(res, 405, { error: "Method not allowed." })
         if (!this.digikey) throw new AgentError(503, "DigiKey isn't available on this server.")
-        await sendDigiKeyDatasheet(req, res, decodeURIComponent(agentDatasheetMatch[1]), this.digikey)
+        let datasheetId: string
+        try {
+          datasheetId = decodeURIComponent(agentDatasheetMatch[1])
+        } catch {
+          throw new AgentError(400, "Invalid datasheet id.")
+        }
+        await sendDigiKeyDatasheet(req, res, datasheetId, this.digikey)
         return
       }
 

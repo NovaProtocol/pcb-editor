@@ -216,6 +216,9 @@ describe("agent link and legacy MCP DigiKey tools", () => {
       expect(directPdf.headers.get("content-type")).toBe("application/pdf")
       expect(directPdf.headers.get("cache-control")).toBe("public, max-age=31536000, immutable")
       expect(Buffer.from(await directPdf.arrayBuffer()).subarray(0, 5).toString("latin1")).toBe("%PDF-")
+      const badDatasheet = await fetch(`${agentBase}/digikey/datasheets/%E0%A4%A.pdf`)
+      expect(badDatasheet.status).toBe(400)
+      expect(await badDatasheet.json()).toEqual({ error: "Invalid datasheet id." })
 
       // Read-only links cannot change repository parts, including through the digikey block.
       const part = repository.get("agent_repo_part-abc123")!

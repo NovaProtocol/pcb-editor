@@ -14,6 +14,7 @@ import { onBoard } from "../model/partFlags"
 import { isPhysical } from "../model/instances"
 import { findPart } from "../model/library"
 import { modelPlacement } from "../model/models3d"
+import { CAMERA_VIEW_NAMES } from "../editor/three/home"
 
 // `look`: a picture of the schematic, the PCB or the 3D board for the model, drawn off screen
 // (nothing the user is looking at moves), with the numbers beside it. Models act on a number far
@@ -91,11 +92,29 @@ async function look3d(project: Project, input: ToolInput, ctx: ToolContext): Pro
     throw new Error("Nothing is placed on the PCB yet, so the 3D board is empty. Run layout_pcb first.")
   }
   const side = (input.side as PcbSide | undefined) ?? "both"
-  const view: Board3dView = side === "top" ? "top" : side === "bottom" ? "bottom" : "home"
+  const askedView = typeof input.view === "string" ? input.view.trim() : ""
+  if (askedView && !(CAMERA_VIEW_NAMES as string[]).includes(askedView)) {
+    throw new Error(`Unknown 3D view "${askedView}". Use one of: ${CAMERA_VIEW_NAMES.join(", ")}.`)
+  }
+  const view: Board3dView = (askedView || (side === "top" ? "top" : side === "bottom" ? "bottom" : "home")) as Board3dView
   const m = measurePcb(project)
   const size = fitSize(4 / 3, input.detail === "high" ? "high" : "normal")
   const { image, note } = await makeImage((r) => r.board3d(project, view, size, MAX_IMAGE_BYTES), ctx)
-  const from = { home: "from the front right, three-quarter", top: "from above", bottom: "from below" }[view]
+  const from =
+    ({
+      home: "from the front right, three-quarter",
+      "three-quarter": "from the front right, three-quarter",
+      top: "from above",
+      bottom: "from below",
+      front: "from the front (-Y side)",
+      back: "from the back (+Y side)",
+      left: "from the left (-X side)",
+      right: "from the right (+X side)",
+      "front-left": "from the front-left corner, above",
+      "front-right": "from the front-right corner, above",
+      "back-left": "from the back-left corner, above",
+      "back-right": "from the back-right corner, above",
+    } as Record<string, string>)[view] ?? "from the named view"
   const lines = [header(`the whole board ${from}`, "A 3D render", image, ctx), ...describePcb(m), ...modelLines(project, refList(input.refs), !image)]
   if (input.refs || input.selection || input.region) lines.push(`The 3D view always shows the whole board; ${input.refs ? "refs choose whose models are listed, and " : ""}selection and region apply to the schematic and PCB.`)
   if (note) lines.push(note)
@@ -211,7 +230,12 @@ export const lookTool: ToolSpec<Prepared> = {
       side: {
         type: "string",
         enum: ["top", "bottom", "both"],
-        description: "PCB: which copper layer to draw (both: top over bottom). 3D: the camera, from above, from below, or three-quarter (both). Default both. Not used for the schematic.",
+        description: "PCB: which copper layer to draw (both: top over bottom). 3D: shortcut for the top, bottom or three-quarter camera when view is not given. Default both. Not used for the schematic.",
+      },
+      view: {
+        type: "string",
+        enum: [...CAMERA_VIEW_NAMES],
+        description: "3D only: named camera view. home and three-quarter are the front-right high view; front is -Y, back +Y, left -X, right +X; front-left/front-right/back-left/back-right are elevated corner views. Takes precedence over side.",
       },
       layers: {
         type: "array",

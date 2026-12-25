@@ -13,13 +13,13 @@
 <p align="center">
   <b>Open-source PCB design on your own server.</b><br>
   A browser schematic and PCB editor served by Node 24, with projects stored on the server,<br>
-  a temporary agent link for the agent you run yourself, and an optional legacy MCP endpoint (off by default).<br>
+  a persistent agent link for the agent you run yourself, and an optional legacy MCP endpoint (off by default).<br>
   Import KiCad, Altium and EAGLE; export Gerbers, KiCad, Altium and STEP.
 </p>
 
 > [!NOTE]
 > **This repository is a self-hosted web fork of Cherry Blossom.**
-> Start with [Self-hosting (web)](#self-hosting-web), then give your own agent temporary access to the open editor tab with the [Temporary agent link](#temporary-agent-link).
+> Start with [Self-hosting (web)](#self-hosting-web), then give your own agent access to the editor with the [Persistent agent link](#persistent-agent-link).
 > **Not in this self-hosted fork:** hosted Sakura, managed AI sign-in, accounts, cloud projects or sharing, supplier LCSC lookups, or an always-on server-side tool runner. The desktop Electron app in `desktop/` and the hosted app at trycherryblossom.com are upstream Cherry Blossom; their sections below are kept for reference and are not part of this self-hosted stack.
 
 <p align="center">
@@ -32,7 +32,7 @@
 </p>
 
 <p align="center">
-  Rather not install anything? Upstream also runs <a href="https://www.trycherryblossom.com/app"><b>Cherry Blossom in your browser</b></a> with its hosted <b>Sakura</b> agent; this self-hosted fork uses the temporary agent link instead.
+  Rather not install anything? Upstream also runs <a href="https://www.trycherryblossom.com/app"><b>Cherry Blossom in your browser</b></a> with its hosted <b>Sakura</b> agent; this self-hosted fork uses the persistent agent link instead.
 </p>
 
 <br>
@@ -40,15 +40,15 @@
 <p align="center">
   <img src="documentation/images/desktop-claude-code.png" alt="Upstream Cherry Blossom for desktop on macOS with Claude Code at work in the AI panel: asked to fix a decoupling warning on the ESP32 robot controller, it has placed C4 beside the motor driver, been refused a move that would short two nets, routed 2 connections and run the checks, which pass" width="100%">
   <br>
-  <sub>Upstream desktop app screenshot: Claude Code in the AI panel, fixing the ESP32 robot controller's decoupling. The self-hosted fork serves the same editor in a browser and uses the temporary agent link below.</sub>
+  <sub>Upstream desktop app screenshot: Claude Code in the AI panel, fixing the ESP32 robot controller's decoupling. The self-hosted fork serves the same editor in a browser and uses the persistent agent link below.</sub>
 </p>
 
 > [!NOTE]
-> **One editor, upstream desktop and hosted browser.** Upstream Cherry Blossom runs as a desktop Electron app with projects as files on your computer, and at trycherryblossom.com where Sakura runs once you sign in with a Cherry Blossom account. This self-hosted fork keeps the editor in `src/` but replaces hosted Sakura, accounts and cloud projects with the Node server in `server/` and the projects it stores under `DATA_DIR`; its agent access is the [temporary agent link](#temporary-agent-link).
+> **One editor, upstream desktop and hosted browser.** Upstream Cherry Blossom runs as a desktop Electron app with projects as files on your computer, and at trycherryblossom.com where Sakura runs once you sign in with a Cherry Blossom account. This self-hosted fork keeps the editor in `src/` but replaces hosted Sakura, accounts and cloud projects with the Node server in `server/` and the projects it stores under `DATA_DIR`; its agent access is the [persistent agent link](#persistent-agent-link).
 
 ## Self-hosting (web)
 
-This fork adds a small self-hosted web host to the editor: a browser SPA served by a Node 24 server that owns projects, user model files and KiCad's 3D library models on disk, with the REST API the editor uses, a temporary agent link for bringing your own agent to the open editor tab, and an optional legacy MCP endpoint (disabled by default). It is intentionally minimal: no Electron, no built-in agent or managed sign-in, no hosted Sakura or managed AI, no external part lookups or supplier LCSC data, no cloud projects, accounts or sharing. The temporary agent link works with an agent you run yourself (curl, CLI or browser-based). Projects are plain Cherry Blossom project files stored under `DATA_DIR`, and projects, model files and fetched KiCad models survive a server restart. The server fetches KiCad 3D models from GitLab on first use and keeps them for offline drawing.
+This fork adds a small self-hosted web host to the editor: a browser SPA served by a Node 24 server that owns projects, user model files and KiCad's 3D library models on disk, with the REST API the editor uses, a persistent agent link for bringing your own agent to the editor, and an optional legacy MCP endpoint (disabled by default). It is intentionally minimal: no Electron, no built-in agent or managed sign-in, no hosted Sakura or managed AI, no external part lookups or supplier LCSC data, no cloud projects, accounts or sharing. The persistent agent link works with an agent you run yourself (curl, CLI or browser-based). Projects are plain Cherry Blossom project files stored under `DATA_DIR`, and projects, model files and fetched KiCad models survive a server restart. The server fetches KiCad 3D models from GitLab on first use and keeps them for offline drawing.
 
 ### Request security and allowed hosts/origins
 
@@ -72,8 +72,8 @@ Open `http://127.0.0.1:7095/`. The stack has two services: `app` (`pcb_editor_ap
 |---|---|---|
 | `PCB_EDITOR_BIND` | `127.0.0.1` | Host address Caddy publishes the port on |
 | `PCB_EDITOR_PORT` | `7095` | Host port for the web editor, REST API and MCP |
-| `MCP_ENABLED` | `false` | Set to `true` or `1` to enable the legacy `/mcp` endpoint (off by default); the web editor's temporary agent link is unaffected |
-| `AGENT_SESSION_TTL_MS` | `40000` | Lifetime of a temporary agent link after the last editor check-in (ms, 250-300000) |
+| `MCP_ENABLED` | `false` | Set to `true` or `1` to enable the legacy `/mcp` endpoint (off by default); the web editor's persistent agent link is unaffected |
+| `AGENT_SESSION_TTL_MS` | `40000` | Lifetime of a legacy temporary agent session after the last editor check-in (ms, 250-300000); persistent links do not expire |
 | `AGENT_TOOL_TIMEOUT_MS` | `60000` | How long an agent tool call waits for the open editor to answer (ms, 50-300000) |
 | `ALLOWED_HOSTS` | empty | Comma-separated extra Host names allowed (public or reverse-proxy hostnames) |
 | `ALLOWED_ORIGINS` | empty | Comma-separated extra browser Origins trusted for state-changing `/api/*` and `/mcp` requests |
@@ -84,12 +84,12 @@ Open `http://127.0.0.1:7095/`. The stack has two services: `app` (`pcb_editor_ap
 
 | Variable | Default | Meaning |
 |---|---|---|
-| `DATA_DIR` | `/data` | Persistent directory: `projects/<id>.json`, `models/<sha256>`, `projects-index.json`, `kicad-models/<release>/<Library>.3dshapes/<file>.step`, `kicad-models-state.json` |
+| `DATA_DIR` | `/data` | Persistent directory: `projects/<id>.json`, `models/<sha256>`, `projects-index.json`, `agent-links.json` (persistent agent links and revoked token hashes), `kicad-models/<release>/<Library>.3dshapes/<file>.step`, `kicad-models-state.json` |
 | `PORT` | `7096` | App listen port (internal, behind Caddy) |
 | `BIND` | `0.0.0.0` | App listen address |
 | `WEB_DIR` | `web/dist` beside the bundle | Built SPA static files |
-| `MCP_ENABLED` | `false` | Enable the legacy `/mcp` endpoint only when set to `true` or `1`; otherwise it returns 404 and startup logs that it is off. Temporary agent links are unaffected |
-| `AGENT_SESSION_TTL_MS` | `40000` | How long a temporary agent link lives after the last editor check-in (heartbeat/poll); clamped to 250-300000 ms |
+| `MCP_ENABLED` | `false` | Enable the legacy `/mcp` endpoint only when set to `true` or `1`; otherwise it returns 404 and startup logs that it is off. Persistent agent links are unaffected |
+| `AGENT_SESSION_TTL_MS` | `40000` | How long a legacy temporary session lives after the last editor check-in (heartbeat/poll); clamped to 250-300000 ms; persistent links do not expire |
 | `AGENT_TOOL_TIMEOUT_MS` | `60000` | How long an agent's tool call waits for the open editor to answer; clamped to 50-300000 ms |
 | `ALLOWED_HOSTS` | empty | Comma-separated extra Host names allowed beyond localhost, loopback/private IPs and `.local` |
 | `ALLOWED_ORIGINS` | empty | Comma-separated extra Origins allowed for state-changing `/api/*` and `/mcp` requests |
@@ -106,7 +106,7 @@ DATA_DIR=/tmp/cherry-data PORT=7096 node server/dist/server.mjs
 npm run test:server
 ```
 
-`npm run test:server` starts the bundled server on a temporary data directory and port, checks the REST and MCP endpoints, the request guard (Host allowlist, cross-origin/cross-site rejection, JSON Content-Type and configurable `ALLOWED_HOSTS`/`ALLOWED_ORIGINS`), the temporary agent bridge (independent sessions, tab-scoped project switches, project list/open/create controls, no-project 409s, CORS/OPTIONS preflight, end reasons, read-only scope, relayed tool results including images, expiry and timeout), the MCP default-off and explicit enable/disable switch, and persistence across a restart, and exits when done.
+`npm run test:server` starts the bundled server on a temporary data directory and port, checks the REST and MCP endpoints, the request guard (Host allowlist, cross-origin/cross-site rejection, JSON Content-Type and configurable `ALLOWED_HOSTS`/`ALLOWED_ORIGINS`), the agent bridge (independent sessions, persistent links across restarts, named 3D look views, tab-scoped project switches, project list/open/create controls, no-project 409s, CORS/OPTIONS preflight, end reasons, read-only scope, relayed tool results including images, expiry and timeout), the MCP default-off and explicit enable/disable switch, and persistence across a restart, and exits when done.
 
 ### KiCad 3D model cache and daily sync
 
@@ -228,23 +228,27 @@ curl -s http://127.0.0.1:7095/mcp \
 
 The legacy `/mcp` endpoint is off by default: `/mcp` returns 404 and the server logs `MCP endpoint disabled` at startup. Set `MCP_ENABLED=true` (or `1`) to enable it; the REST API and web editor keep working either way.
 
-### Temporary agent link
+### Persistent agent link
 
-The web editor can hand an agent a temporary link to the editor tab that is open in the browser. Click **Agents** in the top bar of the editor or the home/projects page (or press `Ctrl+L`), copy the link or prompt, and give it to the agent. Opening it from the home page works before any project is open: the agent can list projects, open an existing one or create a new blank project and land in the editor with the popover still open. The top-bar control shows a link icon and a sharing state while a temporary link is active, and opens a top-bar anchored popover without taking the Project or Parts left column. There is no account, API key, MCP client setup or server-side credential for this path; the link itself is the short-lived capability.
+The web editor can hand an agent a persistent link to the editor and its project tools. Click **Agents** in the top bar of the editor or the home/projects page (or press `Ctrl+L`), copy the link or prompt, and give it to the agent. Opening it from the home page works before any project is open: the agent can list projects, open an existing one or create a new blank project and land in the editor with the popover still open. The top-bar control shows a link icon and a sharing state while a link exists, and opens a top-bar anchored popover without taking the Project or Parts left column. There is no account, API key, MCP client setup or server-side credential for this path; the link itself is the capability.
 
-- **Live only while the Agents popover is open.** Opening the popover creates an in-memory session on the server and shows the link. The browser checks in with a heartbeat and polls for tool calls while the Agents popover stays open, reporting the current project id and role. Closing the popover (the close button, the Agents toggle, or `Ctrl+L`), clicking **Stop sharing**, leaving the page, or a missed heartbeat revokes or expires the link; pending tool calls fail. Switching projects does not end the link and keeps the popover open without a page refresh. Each open tab has its own live session (up to 64; the oldest is replaced beyond that), so starting another link does not end an existing one. Sessions are kept in server memory only and are gone after a restart. The panel reports the real end reason (expired, revoked, replaced, or server restarted) rather than calling every end expired.
+- **Saved on the server until regenerated or revoked.** The link is stored (as a token hash and link metadata) in `DATA_DIR/agent-links.json`. It survives closing the Agents popover, closing or reloading the editor tab, and restarting the server. The browser saves the link in local storage and reattaches automatically when the editor page loads, so the same URL keeps working. **Regenerate link** replaces it and invalidates the old token; **Revoke link** ends it. Each link is server-wide rather than per-tab, and the editor tab it is attached to reports the currently open project id and role. Switching projects or opening another project does not end the link.
+- **Project tools run in the open editor tab.** While the editor page is open it polls for tool calls and runs them with the editor's own tools, so `look` draws real schematic, PCB and 3D pictures and edits land in the project. If the tab is closed, the link stays valid and the server holds a project tool call for up to about a minute waiting for the tab to reconnect; a call that is still unanswered returns 504. Reopening the editor page reattaches the same link and processes any still-waiting call.
+- **Look at the board from named 3D views.** `look` (and the agent's `GET|POST /agent/<token>/look` shortcut or `POST /tools/look`) accepts `target: "3d"` with `view`: `home`, `three-quarter`, `top`, `bottom`, `front`, `back`, `left`, `right`, `front-left`, `front-right`, `back-left`, `back-right`. `front` is the -Y side, `back` +Y, `left` -X, `right` +X; the four corners are elevated views. Each returns text numbers plus base64 PNG/JPEG `images`. `GET /agent/<token>/views` lists the names.
+- **Direct preview endpoints.** `GET /agent/<token>/look?target=3d&view=front-right&detail=high` or `POST /agent/<token>/look` with the `look` tool arguments returns the picture and numbers directly, without constructing a tool call.
 - **Works with browser-based agents too.** `/agent/<token>/*` sends CORS headers and answers `OPTIONS` preflight with 204 (no token validation, no credentials; the link token is the bearer capability), so a browser-based or extension agent can call it with `fetch`. Admin `/api/*` routes have no CORS headers.
 - **Follows the open editor tab.** The link is session/tab-scoped, not bound to one project. It can list projects, open an existing project, or create a new blank project live in the tab through the editor's own storage, and works on whichever project is then open. Project-scoped endpoints and tools act only on the currently open project and return 409 when none is open; no endpoint reads or writes a project that is not open in the tab. Tool calls bind `project_id` to the current project and refuse another id. Delete, export, `get_project` and `replace_project` tools are not part of the link; rename and description changes go through `update_project`, while `GET`/`PUT /project` read or replace the currently open project's file.
 - **Shared parts repository too.** It can read the shared parts repository and, on a writable link, upload model files, add, update or remove repository parts, or call `save_part_to_repository` with a project part id.
 - **Limited to your access.** When the open project is view-only for you, the session is read-only: `GET /tools` lists only `list_projects`, `read_guide`, `get_design`, `get_wiring`, `search_parts`, `run_checks`, `simulate` and `look`. Opening or creating projects, editing, renaming, project replacement, repository writes and model uploads return 403.
-- **Runs the editor's own project tools in the browser.** While the session is live, the browser executes the agent's tool calls with the same tools the editor uses, so `look` draws real schematic, PCB and 3D pictures and edits land in the project. Project list/open/create controls are relayed to the same tab. Results (text plus any base64 images) go back to the waiting HTTP request. Unknown, admin and out-of-scope tools are refused; a tool call that isn't answered in time returns 504.
+- **Runs the editor's own project tools in the browser.** While the editor page is open, it executes the agent's tool calls with the same tools the editor uses. Project list/open/create controls are relayed to the same tab. Results (text plus any base64 images) go back to the waiting HTTP request. Unknown, admin and out-of-scope tools are refused; a tool call that isn't answered in time returns 504.
 - **Self-describing link.** `GET /agent/<token>` returns JSON (or Markdown with `Accept: text/markdown`) listing the current open project (or none), scope, expiry, endpoints and `curl` examples. `GET /agent/<token>/tools` lists the available tools and their arguments; `project_id` is filled in automatically for project-scoped tools.
 
 Session API used by the page (same origin, no auth beyond possession of the session id; the agent never sees the session id):
 
 | Method and path | Purpose |
 |---|---|
-| `POST /api/agent/sessions` | Start an independent live tab session for optional `projectId` (string or null), `project` (`{"id","name","description","readOnly"?} | null`) and `readOnly` (boolean); returns `{"id","token","path","project","readOnly","expiresAt","ttlMs"}` where `project` is null when none is open. Open tabs keep independent sessions (capped at 64, oldest replaced) |
+| `POST /api/agent/sessions` | Start a session for optional `projectId` (string or null), `project` (`{"id","name","description","readOnly"?} | null`), `readOnly` (boolean), and `persistent` (boolean, optional). `persistent: true` saves the link until revoked or replaced (`replace: true` regenerates it; a second persistent link without `replace` returns 409); returns `{"id","token","path","project","readOnly","persistent","expiresAt","ttlMs"}`. Without `persistent`, legacy temporary tab sessions still work and expire after `AGENT_SESSION_TTL_MS` (up to 64 live sessions) |
+| `GET /api/agent/links/current` | Read metadata for the active persistent link (`id`, `readOnly`, current project, `editorConnected`, activity) without returning its token; `DELETE` revokes it |
 | `POST /api/agent/sessions/:id/heartbeat` | Refresh expiry, optionally sync `projectId` (string or null), `project` and `readOnly` (boolean), and return status/activity |
 | `GET /api/agent/sessions/:id/requests?after=N` | Refresh expiry, optionally sync `projectId`/`readOnly` query parameters, and list pending tool calls after sequence `N` |
 | `POST /api/agent/sessions/:id/results/:requestId` | Answer a pending tool call or relay request with `{"result", "isError"?, "images"?, "projectId"?, "project"?, "readOnly"?}` (the project fields sync the current tab state) |
@@ -261,6 +265,9 @@ Agent API (the link token; unknown token 401, ended/revoked/expired link 410, no
 | `GET /agent/:token/project` | Read the currently open project's stored file and revision; 409 when none is open |
 | `PUT /agent/:token/project` | Replace the currently open project from `{"baseRevision"?, "content"}` or `{"baseRevision"?, "record"}`; 409 on conflict or no open project; 403 on a read-only link |
 | `GET /agent/:token/changes?after=N` | Poll changes to the currently open project after revision `N`; 409 when none is open |
+| `GET /agent/:token/views` | List the named 3D camera views and preview examples |
+| `GET /agent/:token/look` | See the design directly with query arguments (`target=schematic|pcb|3d`, `view=<named 3D view>`, `side`, `refs`, `layers`, `detail`, `sheet`); returns the same result and base64 images as the `look` tool |
+| `POST /agent/:token/look` | Same as `GET /look` with the `look` tool's JSON arguments |
 | `GET /agent/:token/tools` | List the allowed tools with schemas |
 | `POST /agent/:token/tools/:name` | Run a project tool (waits for the open editor's answer and returns `{"result", "isError"?, "images"?}`), or relay `list_projects`, `create_project` or `open_project` to the tab |
 | `GET /agent/:token/parts` | List the shared parts repository |
@@ -296,8 +303,10 @@ curl -s -X POST http://127.0.0.1:7095/agent/<token>/tools/look \
   -H 'content-type: application/json' --data-binary '{"target":"schematic"}'
 curl -s -X POST http://127.0.0.1:7095/agent/<token>/tools/look \
   -H 'content-type: application/json' --data-binary '{"target":"pcb","side":"top"}'
-curl -s -X POST http://127.0.0.1:7095/agent/<token>/tools/look \
-  -H 'content-type: application/json' --data-binary '{"target":"3d"}'
+curl -s http://127.0.0.1:7095/agent/<token>/views
+curl -s 'http://127.0.0.1:7095/agent/<token>/look?target=3d&view=front-right&detail=high'
+curl -s -X POST http://127.0.0.1:7095/agent/<token>/look \
+  -H 'content-type: application/json' --data-binary '{"target":"3d","view":"back-left","detail":"high"}'
 
 # read the design guide or a topic guide
 curl -s -X POST http://127.0.0.1:7095/agent/<token>/tools/read_guide \
@@ -329,11 +338,11 @@ curl -s -X PUT http://127.0.0.1:7095/agent/<token>/project \
   -H 'content-type: application/json' --data-binary @replace-body.json
 ```
 
-`POST /api/agent/sessions` is same-origin page API, not an agent endpoint; an agent only needs the `/agent/<token>` link. The link reaches only the project currently open in the editor tab; there is no hidden background access to other projects, and switching projects in the tab keeps the same link until the panel closes, sharing stops, the page is left, the link is revoked or the editor stops checking in. The `/agent/<token>/*` endpoints support cross-origin browser agents through CORS and `OPTIONS` preflight; `/api/*` stays same-origin with no CORS. The older `/mcp` endpoint is separate and off by default; set `MCP_ENABLED=true` to enable it without affecting temporary agent links.
+`POST /api/agent/sessions` is same-origin page API, not an agent endpoint; an agent only needs the `/agent/<token>` link. The link reaches only the project currently open in the editor tab; there is no hidden background access to other projects. A persistent link stays valid across tab close, page reload and server restarts until it is regenerated or revoked, and switching projects in the tab keeps the same link. The `/agent/<token>/*` endpoints support cross-origin browser agents through CORS and `OPTIONS` preflight; `/api/*` stays same-origin with no CORS. The older `/mcp` endpoint is separate and off by default; set `MCP_ENABLED=true` to enable it without affecting persistent agent links.
 
 ### What is intentionally omitted
 
-This fork is only the editor and its project store. There is no built-in or managed agent sign-in, no external part data or web access, no cloud account or sharing/history, no updates or telemetry, and no always-on server-side tool runner. The legacy `/mcp` endpoint only manages project files (list/create/replace/delete); the temporary agent link runs the editor's project design tools in the open browser only while sharing is enabled. The desktop app remains in `desktop/` for upstream use and is not needed by this stack.
+This fork is only the editor and its project store. There is no built-in or managed agent sign-in, no external part data or web access, no cloud account or sharing/history, no updates or telemetry, and no always-on server-side tool runner. The legacy `/mcp` endpoint only manages project files (list/create/replace/delete); the persistent agent link runs the editor's project design tools in the open browser tab, so the tab must be open when a project tool call runs. The desktop app remains in `desktop/` for upstream use and is not needed by this stack.
 
 <p align="center">
   <a href="#download">Download</a> ·
@@ -390,7 +399,7 @@ Project File… opens one from elsewhere, and the app follows changes other
 programs make to the folder, so it can live in Dropbox or iCloud Drive, or in git.
 
 > [!NOTE]
-> **Not in this self-hosted fork.** The sections below describe upstream desktop and hosted Cherry Blossom: desktop Electron packaging, the in-app coding-agent panel, hosted Sakura, managed AI sign-in, accounts/credits, cloud sharing and supplier LCSC data are not wired in the self-hosted stack from [Self-hosting (web)](#self-hosting-web). On the self-hosted web host, use the [Temporary agent link](#temporary-agent-link) with an agent you run yourself.
+> **Not in this self-hosted fork.** The sections below describe upstream desktop and hosted Cherry Blossom: desktop Electron packaging, the in-app coding-agent panel, hosted Sakura, managed AI sign-in, accounts/credits, cloud sharing and supplier LCSC data are not wired in the self-hosted stack from [Self-hosting (web)](#self-hosting-web). On the self-hosted web host, use the [Persistent agent link](#persistent-agent-link) with an agent you run yourself.
 
 ## Design with your own AI
 
@@ -500,7 +509,7 @@ the part is marked unverified; before a big rework, it copies the project.
   nothing it makes is a black box you have to accept or throw away.
 
 > [!NOTE]
-> **Not in this self-hosted fork.** The browser app described below is the hosted upstream service. The self-hosted stack in [Self-hosting (web)](#self-hosting-web) has no hosted Sakura, managed AI, accounts, cloud sharing, version history or supplier LCSC lookups; its temporary agent link works with an agent you run yourself.
+> **Not in this self-hosted fork.** The browser app described below is the hosted upstream service. The self-hosted stack in [Self-hosting (web)](#self-hosting-web) has no hosted Sakura, managed AI, accounts, cloud sharing, version history or supplier LCSC lookups; its persistent agent link works with an agent you run yourself.
 
 ## Cherry Blossom in your browser, with Sakura
 
@@ -537,7 +546,7 @@ on its own:
 ### Desktop or browser?
 
 > [!NOTE]
-> **Not in this self-hosted fork.** The comparison below is upstream desktop vs hosted browser. This fork self-hosts the editor in a browser without hosted Sakura, accounts, cloud sharing, version history or supplier data; projects live on the server under `DATA_DIR` and agents use the temporary link.
+> **Not in this self-hosted fork.** The comparison below is upstream desktop vs hosted browser. This fork self-hosts the editor in a browser without hosted Sakura, accounts, cloud sharing, version history or supplier data; projects live on the server under `DATA_DIR` and agents use the persistent link.
 
 | | Upstream desktop app | Upstream hosted browser |
 |---|---|---|

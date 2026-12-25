@@ -25,6 +25,7 @@ const sessionFor = (_projectId: string, link: string, readOnly: boolean): AgentB
   token: link.split("/").pop() ?? "tok",
   link,
   readOnly,
+  persistent: true,
   expiresAt: Date.now() + 40_000,
   ttlMs: 40_000,
   startedAt: Date.now(),
@@ -73,7 +74,7 @@ describe("the Agents panel", () => {
     mount(<AgentsPanel />)
     expect(text()).toContain("View only:")
     expect(text()).toContain("cannot edit it or open/create another project")
-    expect(button("Stop sharing")).toBeTruthy()
+    expect(button("Revoke link")).toBeTruthy()
     expect(button("Copy link")).toBeTruthy()
   })
 
@@ -220,7 +221,7 @@ describe("the Agents panel", () => {
     expect(document.querySelector('button[aria-label="Close Agents"]')).toBeTruthy()
     expect(button("Copy link")).toBeTruthy()
     expect(button("Copy prompt")).toBeTruthy()
-    expect(button("Stop sharing")).toBeTruthy()
+    expect(button("Revoke link")).toBeTruthy()
     expect(document.querySelector('button[aria-label="Agents, sharing"]')?.getAttribute("data-sharing")).toBe("true")
     expect(document.querySelector('[data-testid="agent-topbar-state"]')).toBeTruthy()
   })
@@ -273,10 +274,10 @@ describe("the Agents panel", () => {
     const project = openProject("owner")
     const base = activeState(project.id, project.name, sessionFor(project.id, `${window.location.origin}/agent/tok`, false))
     const cases: Array<[string, string]> = [
-      ["expired", "The temporary link expired."],
-      ["revoked", "The temporary link was revoked."],
-      ["replaced", "Sharing was replaced by a newer link."],
-      ["restarted", "The server restarted, so the temporary link ended."],
+      ["expired", "The link expired."],
+      ["revoked", "The link was revoked."],
+      ["replaced", "The link was replaced by a newer link."],
+      ["restarted", "The server restarted."],
       ["stopped", "Sharing was stopped."],
     ]
     for (const [endReason, expected] of cases) {

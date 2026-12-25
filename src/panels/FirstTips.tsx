@@ -30,7 +30,7 @@ const AGENT_TIP: Tip = {
   title: AGENT_UI.enable,
   body: (
     <>
-      Open a temporary link for an agent to work in this editor tab on whichever project is open here. The Agents button is in the
+      Open a persistent link for an agent to work in this editor on whichever project is open here. The Agents button is in the
       top bar; the link can list, open or create projects visibly and ends when the popover closes or the page leaves. <Kbd>⌃L</Kbd> opens it.
     </>
   ),

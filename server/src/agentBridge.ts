@@ -1,19 +1,22 @@
 import { createHash, randomBytes, timingSafeEqual } from "node:crypto"
+import { mkdir, readFile, rename, writeFile } from "node:fs/promises"
 import type http from "node:http"
+import path from "node:path"
 import { fileVersion, type ProjectFolder } from "../../desktop/main/projects"
 import { AGENT_BRIDGE_TOOLS, READ_ONLY_TOOLS, type McpTool } from "../../desktop/mcp/tools"
 import { parseProjectFile, summarizeProject } from "../../src/model/projectFile"
 import type { ProjectRecord, SaveOutcome } from "../../src/store/storage"
 import { isJsonContentType } from "./requestGuard"
 import type { PartsRepository } from "./repository"
+import { CAMERA_VIEW_NAMES } from "../../src/editor/three/home"
 
-// The ephemeral agent bridge: a temporary capability link to the browser editor tab. Everything
-// here lives in memory beside the running server. A browser panel creates a session, polls for
-// relayed calls and posts back what the tab answered; an outside agent reads the link's
+// The agent bridge: a capability link to the browser editor tab. A browser panel creates a session,
+// polls for relayed calls and posts back what the tab answered; an outside agent reads the link's
 // instructions and calls its endpoints. One project is open in the tab at a time: the browser is
 // authoritative for which project that is, and every project content operation is relayed to it.
-// Access ends when the panel closes, the user stops sharing, the page goes away, the link is
-// revoked, the client stops checking in or the server restarts.
+// Legacy temporary sessions live in memory and end when the tab stops checking in; persistent links
+// are saved to DATA_DIR/agent-links.json and stay valid across tab close, reload and server restart
+// until the owner regenerates or revokes them. Project tools still run in an open editor tab.
 
 const DEFAULT_TTL_MS = 40_000
 const MIN_TTL_MS = 250
@@ -23,6 +26,8 @@ const MAX_TOOL_TIMEOUT_MS = 300_000
 const MAX_JSON = 64 * 1024 * 1024
 const MAX_ENDED = 2_000
 const MAX_LIVE_SESSIONS = 64
+const PRESENCE_MS = 15_000
+const PERSISTENT_FILE = "agent-links.json"
 const ENDED_KEEP_MS = 60 * 60 * 1_000
 const TOKEN_RE = /^[A-Za-z0-9_-]{20,128}$/
 const SESSION_ID_RE = /^[A-Za-z0-9_-]{8,128}$/
@@ -218,6 +223,8 @@ interface ActiveProject {
 interface Session {
   id: string
   tokenHash: Buffer
+  /** Persistent links are saved on disk and never expire until regenerated or revoked. */
+  persistent: boolean
   /** Link-level permission fixed when the session starts: a read-only link stays read-only. */
   readOnly: boolean
   /** The browser-reported project currently open in the editor tab, or null. */
@@ -242,14 +249,32 @@ interface EndedToken {
   at: number
 }
 
+interface StoredPersistentLink {
+  id: string
+  tokenHash: string
+  readOnly: boolean
+  activeProject: ActiveProject | null
+  createdAt: number
+  lastClientSeen: number
+  activity: Session["activity"]
+}
+
+interface PersistentFile {
+  version: 1
+  links: StoredPersistentLink[]
+  ended: Array<{ hash: string; reason: string; at: number }>
+}
+
 interface AgentInstructions {
   name: string
   instructions: string
   project: { id: string; name: string; description: string } | null
   readOnly: boolean
   scope: { activeProjectId: string | null; projectId: string | null; readOnly: boolean; summary: string }
-  expiresAt: string
-  expiresInSeconds: number
+  expiresAt: string | null
+  expiresInSeconds: number | null
+  persistent: boolean
+  editorConnected: boolean
   ttlMs: number
   basePath: string
   origin: string
@@ -345,6 +370,10 @@ export class AgentBridge {
   private readonly tokens = new Map<string, Session>()
   private readonly endedTokens = new Map<string, EndedToken>()
   private readonly endedSessions = new Map<string, EndedToken>()
+  private readonly persistentEnded = new Map<string, EndedToken>()
+  private readonly persistentPath: string | null
+  private readonly ready: Promise<void>
+  private persistChain: Promise<void> = Promise.resolve()
   private readonly ttlMs = envMs("AGENT_SESSION_TTL_MS", DEFAULT_TTL_MS, MIN_TTL_MS, MAX_TTL_MS)
   private readonly toolTimeoutMs = envMs("AGENT_TOOL_TIMEOUT_MS", DEFAULT_TOOL_TIMEOUT_MS, 50, MAX_TOOL_TIMEOUT_MS)
   private readonly sweepTimer: ReturnType<typeof setInterval>
@@ -353,21 +382,134 @@ export class AgentBridge {
   constructor(
     private readonly folder: ProjectFolder,
     private readonly repository?: PartsRepository,
+    dataDir?: string,
   ) {
+    this.persistentPath = dataDir ? path.join(dataDir, PERSISTENT_FILE) : null
+    this.ready = this.loadPersistent()
     const sweepMs = Math.max(25, Math.min(Math.floor(this.ttlMs / 4), 1000))
     this.sweepTimer = setInterval(() => this.sweep(), sweepMs)
     this.sweepTimer.unref?.()
+  }
+
+  private async loadPersistent(): Promise<void> {
+    if (!this.persistentPath) return
+    let raw: string
+    try {
+      raw = await readFile(this.persistentPath, "utf8")
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "ENOENT") console.error("Could not read persistent agent links", error)
+      return
+    }
+    let parsed: unknown
+    try {
+      parsed = JSON.parse(raw)
+    } catch {
+      console.error("Persistent agent links file is not valid JSON; ignoring it")
+      return
+    }
+    if (!isObject(parsed)) return
+    const ended = Array.isArray(parsed.ended) ? parsed.ended : []
+    for (const item of ended) {
+      if (!isObject(item) || typeof item.hash !== "string" || !/^[a-f0-9]{64}$/.test(item.hash)) continue
+      this.persistentEnded.set(item.hash, { reason: typeof item.reason === "string" ? item.reason : "revoked", at: typeof item.at === "number" ? item.at : Date.now() })
+    }
+    const links = Array.isArray(parsed.links) ? parsed.links : []
+    for (const item of links) {
+      if (!isObject(item)) continue
+      const id = typeof item.id === "string" ? item.id : ""
+      const tokenHash = typeof item.tokenHash === "string" ? item.tokenHash : ""
+      if (!SESSION_ID_RE.test(id) || !/^[a-f0-9]{64}$/.test(tokenHash)) continue
+      if (this.persistentEnded.has(tokenHash)) continue
+      let activeProject: ActiveProject | null = null
+      try {
+        activeProject = parseActiveProject(item.activeProject)
+      } catch {
+        activeProject = null
+      }
+      const activity = isObject(item.activity)
+        ? {
+            agentCalls: typeof item.activity.agentCalls === "number" ? item.activity.agentCalls : 0,
+            lastAgentCallAt: typeof item.activity.lastAgentCallAt === "number" ? item.activity.lastAgentCallAt : null,
+            lastClientPollAt: typeof item.activity.lastClientPollAt === "number" ? item.activity.lastClientPollAt : null,
+            lastHeartbeatAt: typeof item.activity.lastHeartbeatAt === "number" ? item.activity.lastHeartbeatAt : null,
+            lastToolAt: typeof item.activity.lastToolAt === "number" ? item.activity.lastToolAt : null,
+          }
+        : { agentCalls: 0, lastAgentCallAt: null, lastClientPollAt: null, lastHeartbeatAt: null, lastToolAt: null }
+      const session: Session = {
+        id,
+        tokenHash: Buffer.from(tokenHash, "hex"),
+        persistent: true,
+        readOnly: item.readOnly === true,
+        activeProject,
+        createdAt: typeof item.createdAt === "number" ? item.createdAt : Date.now(),
+        expiresAt: Number.MAX_SAFE_INTEGER,
+        ttlMs: 0,
+        lastClientSeen: typeof item.lastClientSeen === "number" ? item.lastClientSeen : 0,
+        activity,
+        requests: new Map(),
+        seq: 0,
+      }
+      this.sessions.set(id, session)
+      this.tokens.set(tokenHash, session)
+    }
+  }
+
+  /** Save the current persistent links atomically, one write at a time. */
+  private persist(): Promise<void> {
+    if (!this.persistentPath) return Promise.resolve()
+    const target = this.persistentPath
+    const data: PersistentFile = {
+      version: 1,
+      links: [...this.sessions.values()]
+        .filter((s) => s.persistent)
+        .map((s) => ({
+          id: s.id,
+          tokenHash: s.tokenHash.toString("hex"),
+          readOnly: s.readOnly,
+          activeProject: s.activeProject,
+          createdAt: s.createdAt,
+          lastClientSeen: s.lastClientSeen,
+          activity: { ...s.activity },
+        })),
+      ended: [...this.persistentEnded.entries()].map(([hash, ended]) => ({ hash, reason: ended.reason, at: ended.at })),
+    }
+    const write = async () => {
+      try {
+        await mkdir(path.dirname(target), { recursive: true })
+        const temp = `${target}.${process.pid}.tmp`
+        await writeFile(temp, JSON.stringify(data), { mode: 0o600 })
+        await rename(temp, target)
+      } catch (error) {
+        console.error("Could not save persistent agent links", error)
+      }
+    }
+    this.persistChain = this.persistChain.then(write, write)
+    return this.persistChain
   }
 
   close() {
     if (this.closed) return
     this.closed = true
     clearInterval(this.sweepTimer)
-    for (const session of [...this.sessions.values()]) this.endSession(session, "Server stopped")
+    for (const session of [...this.sessions.values()]) {
+      if (session.persistent) {
+        // Keep the link valid for the next server start; only in-flight calls end now.
+        for (const request of session.requests.values()) {
+          if (request.settled) continue
+          request.settled = true
+          clearTimeout(request.timer)
+          request.reject(new AgentError(503, "The server stopped before the editor answered. The link is still valid; retry after it restarts.", "restarted"))
+        }
+        session.requests.clear()
+      } else {
+        this.endSession(session, "Server stopped")
+      }
+    }
   }
 
   /** Handle the bridge's session API and agent endpoints; false for every other route. */
   async handle(req: http.IncomingMessage, res: http.ServerResponse, url: URL): Promise<boolean> {
+    await this.ready
     const pathname = url.pathname
     if (pathname === "/agent" || pathname.startsWith("/agent/")) {
       await this.handleAgent(req, res, url, pathname)
@@ -382,14 +524,14 @@ export class AgentBridge {
 
   private touch(session: Session, now = Date.now()) {
     session.lastClientSeen = now
-    session.expiresAt = now + session.ttlMs
+    if (!session.persistent) session.expiresAt = now + session.ttlMs
   }
 
   private sweep() {
     if (this.closed) return
     const now = Date.now()
     for (const session of [...this.sessions.values()]) {
-      if (now > session.expiresAt) this.endSession(session, "expired")
+      if (!session.persistent && now > session.expiresAt) this.endSession(session, "expired")
     }
     for (const [key, ended] of this.endedTokens) if (now - ended.at > ENDED_KEEP_MS) this.endedTokens.delete(key)
     for (const [key, ended] of this.endedSessions) if (now - ended.at > ENDED_KEEP_MS) this.endedSessions.delete(key)
@@ -408,13 +550,18 @@ export class AgentBridge {
   private endSession(session: Session, reason: string, status = 410) {
     if (!this.sessions.has(session.id)) return
     this.sessions.delete(session.id)
-    this.tokens.delete(session.tokenHash.toString("hex"))
+    const hex = session.tokenHash.toString("hex")
+    this.tokens.delete(hex)
     const code = endReasonOf(reason)
     const ended = { reason: code, at: Date.now() }
-    this.endedTokens.set(session.tokenHash.toString("hex"), ended)
+    this.endedTokens.set(hex, ended)
     this.endedSessions.set(session.id, ended)
     this.cap(this.endedTokens)
     this.cap(this.endedSessions)
+    if (session.persistent) {
+      this.persistentEnded.set(hex, ended)
+      void this.persist()
+    }
     for (const request of session.requests.values()) {
       if (request.settled) continue
       request.settled = true
@@ -431,7 +578,7 @@ export class AgentBridge {
       if (ended) throw new AgentError(410, endedMessage(ended.reason), ended.reason)
       throw new AgentError(404, "Session not found.", "restarted")
     }
-    if (Date.now() > session.expiresAt) {
+    if (!session.persistent && Date.now() > session.expiresAt) {
       this.endSession(session, "expired")
       throw new AgentError(410, "This session has expired.", "expired")
     }
@@ -444,12 +591,12 @@ export class AgentBridge {
     const hex = hash.toString("hex")
     const session = this.tokens.get(hex)
     if (!session) {
-      const ended = this.endedTokens.get(hex)
+      const ended = this.endedTokens.get(hex) ?? this.persistentEnded.get(hex)
       if (ended) throw new AgentError(410, endedMessage(ended.reason), ended.reason)
       throw new AgentError(401, "This agent link is not valid.")
     }
     if (!timingSafeEqual(hash, session.tokenHash)) throw new AgentError(401, "This agent link is not valid.")
-    if (Date.now() > session.expiresAt) {
+    if (!session.persistent && Date.now() > session.expiresAt) {
       this.endSession(session, "expired")
       throw new AgentError(410, "This agent link has expired.", "expired")
     }
@@ -491,10 +638,11 @@ export class AgentBridge {
     }
     if ("readOnly" in state) {
       if (typeof state.readOnly !== "boolean") throw new AgentError(400, "readOnly must be a boolean.")
-      session.readOnly = state.readOnly
+      if (!session.persistent) session.readOnly = state.readOnly
     } else if (explicitReadOnly !== undefined) {
-      session.readOnly = explicitReadOnly
+      if (!session.persistent) session.readOnly = explicitReadOnly
     }
+    if (session.persistent) void this.persist()
   }
 
   private queryState(url: URL): Record<string, unknown> {
@@ -519,11 +667,52 @@ export class AgentBridge {
 
   private async handleSessionApi(req: http.IncomingMessage, res: http.ServerResponse, url: URL, pathname: string) {
     try {
+      if (pathname === "/api/agent/links/current") {
+        if (req.method === "GET") {
+          const now = Date.now()
+          const link = [...this.sessions.values()]
+            .filter((s) => s.persistent)
+            .sort((a, b) => b.createdAt - a.createdAt)[0]
+          sendJson(res, 200, {
+            link: link
+              ? {
+                  id: link.id,
+                  readOnly: effectiveReadOnly(link),
+                  project: projectSummaryOf(link.activeProject),
+                  createdAt: link.createdAt,
+                  lastClientSeen: link.lastClientSeen,
+                  editorConnected: now - link.lastClientSeen < PRESENCE_MS,
+                  activity: { ...link.activity, pendingRequests: link.requests.size },
+                }
+              : null,
+          })
+          return
+        }
+        if (req.method === "DELETE") {
+          for (const session of [...this.sessions.values()]) {
+            if (session.persistent) this.endSession(session, "revoked")
+          }
+          await this.persist()
+          sendJson(res, 200, { ok: true })
+          return
+        }
+        return sendJson(res, 405, { error: "Method not allowed." })
+      }
       if (pathname === "/api/agent/sessions") {
         if (req.method !== "POST") return sendJson(res, 405, { error: "Method not allowed." })
         const body = await readJson(req, true)
         if (!isObject(body)) throw new AgentError(400, "The request body must be an object.")
         if (body.readOnly !== undefined && typeof body.readOnly !== "boolean") throw new AgentError(400, "readOnly must be a boolean.")
+        if (body.persistent !== undefined && typeof body.persistent !== "boolean") throw new AgentError(400, "persistent must be a boolean.")
+        if (body.replace !== undefined && typeof body.replace !== "boolean") throw new AgentError(400, "replace must be a boolean.")
+        const persistent = body.persistent === true
+        if (persistent) {
+          const existing = [...this.sessions.values()].filter((s) => s.persistent)
+          if (existing.length && body.replace !== true) {
+            throw new AgentError(409, "A persistent link already exists. Open the Agents panel in the browser that created it, or POST again with replace true to regenerate it.")
+          }
+          for (const old of existing) this.endSession(old, "replaced")
+        }
         let activeProject: ActiveProject | null = null
         if (body.project !== undefined) activeProject = parseActiveProject(body.project)
         else if (body.activeProject !== undefined) activeProject = parseActiveProject(body.activeProject)
@@ -536,7 +725,9 @@ export class AgentBridge {
         const readOnly = body.readOnly === true || activeProject?.readOnly === true
         // Each open tab keeps its own live session; only the total count is capped.
         if (this.sessions.size >= MAX_LIVE_SESSIONS) {
-          const oldest = [...this.sessions.values()].sort((a, b) => a.createdAt - b.createdAt)[0]
+          const oldest = [...this.sessions.values()]
+            .filter((s) => s.persistent === persistent)
+            .sort((a, b) => a.createdAt - b.createdAt)[0]
           if (oldest) this.endSession(oldest, "replaced")
         }
         const now = Date.now()
@@ -546,11 +737,12 @@ export class AgentBridge {
         const session: Session = {
           id,
           tokenHash,
-          readOnly,
+          persistent,
+          readOnly: persistent ? body.readOnly === true || activeProject?.readOnly === true : readOnly,
           activeProject,
           createdAt: now,
-          expiresAt: now + this.ttlMs,
-          ttlMs: this.ttlMs,
+          expiresAt: persistent ? Number.MAX_SAFE_INTEGER : now + this.ttlMs,
+          ttlMs: persistent ? 0 : this.ttlMs,
           lastClientSeen: now,
           activity: { agentCalls: 0, lastAgentCallAt: null, lastClientPollAt: null, lastHeartbeatAt: null, lastToolAt: null },
           requests: new Map(),
@@ -558,6 +750,7 @@ export class AgentBridge {
         }
         this.sessions.set(id, session)
         this.tokens.set(tokenHash.toString("hex"), session)
+        if (persistent) await this.persist()
         sendJson(res, 200, {
           id,
           token,
@@ -565,8 +758,9 @@ export class AgentBridge {
           project: projectSummaryOf(session.activeProject),
           projectId: session.activeProject?.id ?? null,
           readOnly: effectiveReadOnly(session),
-          expiresAt: session.expiresAt,
-          ttlMs: this.ttlMs,
+          persistent,
+          expiresAt: session.persistent ? Number.MAX_SAFE_INTEGER : session.expiresAt,
+          ttlMs: session.ttlMs,
         })
         return
       }
@@ -581,7 +775,11 @@ export class AgentBridge {
       if (action === "revoke" && !tail) {
         if (req.method !== "POST" && req.method !== "DELETE") return sendJson(res, 405, { error: "Method not allowed." })
         const session = this.sessions.get(id)
-        if (session) this.endSession(session, "revoked")
+        if (session) {
+          const persistent = session.persistent
+          this.endSession(session, "revoked")
+          if (persistent) await this.persist()
+        }
         sendJson(res, 200, { ok: true })
         return
       }
@@ -868,6 +1066,47 @@ export class AgentBridge {
             response: "{ result: string, isError?: boolean, images?: [{ mediaType, base64, width?, height? }] }",
           },
         })
+        return
+      }
+
+      if (rest === "views") {
+        if (req.method !== "GET") return sendJson(res, 405, { error: "Method not allowed." })
+        sendJson(res, 200, {
+          views: [...CAMERA_VIEW_NAMES],
+          endpoint: `/agent/${token}/look`,
+          examples: [
+            { method: "GET", path: `/agent/${token}/look?target=3d&view=top&detail=high`, description: "3D board from directly above" },
+            { method: "GET", path: `/agent/${token}/look?target=3d&view=front-left`, description: "3D board from the front-left corner" },
+            { method: "POST", path: `/agent/${token}/look`, body: { target: "3d", view: "three-quarter", detail: "high" }, description: "Any named 3D view, PCB side or schematic sheet" },
+          ],
+        })
+        return
+      }
+
+      if (rest === "look") {
+        if (req.method !== "GET" && req.method !== "POST") return sendJson(res, 405, { error: "Method not allowed." })
+        if (!session.activeProject) throw new AgentError(409, "No project is open in the editor tab. Open one with open_project or create_project.")
+        let raw: Record<string, unknown> = {}
+        if (req.method === "POST") {
+          const body = await readJson(req)
+          if (!isObject(body)) throw new AgentError(400, "The request body must be an object.")
+          raw = { ...body }
+        } else {
+          for (const key of ["target", "view", "side", "detail", "sheet", "selection"]) {
+            const value = url.searchParams.get(key)
+            if (value !== null) raw[key] = key === "selection" ? value === "true" || value === "1" : value
+          }
+          const refs = url.searchParams.get("refs")
+          if (refs) raw.refs = refs.split(",").map((s) => s.trim()).filter(Boolean)
+          const layers = url.searchParams.get("layers")
+          if (layers) raw.layers = layers.split(",").map((s) => s.trim()).filter(Boolean)
+        }
+        if (typeof raw.target !== "string" || !raw.target) throw new AgentError(400, "look requires target: schematic, pcb or 3d.")
+        if (raw.view !== undefined && (typeof raw.view !== "string" || !(CAMERA_VIEW_NAMES as string[]).includes(raw.view))) {
+          throw new AgentError(400, `Unknown 3D view "${String(raw.view)}". Use one of: ${CAMERA_VIEW_NAMES.join(", ")}.`)
+        }
+        const args = toolArgsFor(raw, session.activeProject.id)
+        await this.callTool(res, session, "look", args)
         return
       }
 
@@ -1163,7 +1402,9 @@ export class AgentBridge {
       "",
       `Scope: ${body.scope.summary}`,
       "",
-      `Link expires: ${body.expiresAt} (about ${body.expiresInSeconds}s after the last editor check-in)`,
+      body.persistent
+        ? `Link: persistent, does not expire until regenerated or revoked. Editor tab connected: ${body.editorConnected ? "yes" : "no"}.`
+        : `Link expires: ${body.expiresAt} (about ${body.expiresInSeconds}s after the last editor check-in)`,
       "",
       "## Endpoints",
       "",
@@ -1197,9 +1438,11 @@ export class AgentBridge {
     const origin = `${proto}://${host}`
     const base = `${origin}/agent/${linkToken}`
     const now = Date.now()
-    const expiresInSeconds = Math.max(0, Math.ceil((session.expiresAt - now) / 1000))
+    const expiresInSeconds = session.persistent ? null : Math.max(0, Math.ceil((session.expiresAt - now) / 1000))
     const readOnly = effectiveReadOnly(session)
     const project = session.activeProject
+    const editorConnected = now - session.lastClientSeen < PRESENCE_MS
+    const persistent = session.persistent
     const endpoints = [
       { method: "GET", path: `/agent/${linkToken}`, description: "These instructions and the current editor tab metadata." },
       { method: "GET", path: `/agent/${linkToken}/projects`, description: "List the projects from the open editor tab (id, name, description, part count and dates)." },
@@ -1222,6 +1465,8 @@ export class AgentBridge {
       { method: "GET", path: `/agent/${linkToken}/models/<sha256>`, description: "Download a model file from the server's model store by the SHA-256 of its bytes." },
       ...(readOnly ? [] : [{ method: "PUT", path: `/agent/${linkToken}/models/<sha256>`, description: "Upload raw model file bytes (GLB/STEP/STL/OBJ/WRL) named by their lowercase hex SHA-256, before saving a repository part that references the file." }]),
       { method: "GET", path: `/agent/${linkToken}/tools`, description: "The tools available through this link and their input schemas." },
+      { method: "GET", path: `/agent/${linkToken}/views`, description: `The named 3D camera views: ${CAMERA_VIEW_NAMES.join(", ")}.` },
+      { method: "GET|POST", path: `/agent/${linkToken}/look`, description: "See the design: target schematic, pcb or 3d; optional view (named 3D camera), side, refs, region, sheet, detail. Returns the same result and base64 images as the look tool. Example: GET /look?target=3d&view=front-right&detail=high." },
       { method: "POST", path: `/agent/${linkToken}/tools/<name>`, description: "Run one tool on the project open in the editor tab, or relay list_projects, create_project and open_project to the open editor tab. Waits for the open editor's answer." },
     ]
     const examples = [
@@ -1258,9 +1503,11 @@ export class AgentBridge {
       `# Look at the schematic (returns text plus a base64 PNG/JPEG in images[])`,
       `curl -s -X POST ${base}/tools/look -H 'content-type: application/json' --data-binary '{"target":"schematic"}'`,
       ``,
-      `# Look at the PCB or the 3D board`,
+      `# Look at the PCB or the 3D board from a named view`,
       `curl -s -X POST ${base}/tools/look -H 'content-type: application/json' --data-binary '{"target":"pcb","side":"top"}'`,
-      `curl -s -X POST ${base}/tools/look -H 'content-type: application/json' --data-binary '{"target":"3d"}'`,
+      `curl -s -X POST ${base}/look -H 'content-type: application/json' --data-binary '{"target":"3d","view":"three-quarter","detail":"high"}'`,
+      `curl -s '${base}/look?target=3d&view=front-left&detail=high'`,
+      `curl -s ${base}/views`,
       ``,
       `# Read the design and its wiring coordinates`,
       `curl -s -X POST ${base}/tools/get_design -H 'content-type: application/json' --data-binary '{}'`,
@@ -1284,19 +1531,22 @@ export class AgentBridge {
     const guideExample = 'POST /tools/read_guide with {"topic":"design"} (or a topic name) for the design guide and topic guides: the same rules the editor tools follow.'
     const current = project ? `currently "${project.name}" (${project.id})` : "none (no project is open in the editor tab)"
     const onlyCurrent = "Only the project currently open in the editor tab is reachable: project-scoped endpoints return 409 when no project is open, and no endpoint reads or writes a project that is not open there (there is no hidden background access)."
-    const ends = "The link is temporary: it works while the user's Agents panel stays open and ends on Stop sharing, panel close, page unload, revoke, a missed check-in, or server restart; switching projects does not end it."
+    const ends = persistent
+      ? "The link is persistent: it is saved on the server and survives closing or reloading the editor tab and server restarts until the owner regenerates or revokes it in the Agents panel. Project tools still run in the open editor tab; if the tab is closed, a tool call waits about a minute for it to reconnect."
+      : "The link is temporary: it works while the user's Agents panel stays open and ends on Stop sharing, panel close, page unload, revoke, a missed check-in, or server restart; switching projects does not end it."
+    const editorState = editorConnected ? "An editor tab is connected now." : "No editor tab has checked in recently; open the Cherry Blossom editor tab to let project tools run."
     const common = readOnly
       ? `The link belongs to the Cherry Blossom editor tab open in the browser; the active project is ${current}. Use GET /projects or POST /tools/list_projects to list projects. This read-only link cannot open or create projects; the active project is whichever one is open in the tab. ${onlyCurrent} ${ends}`
       : `The link belongs to the Cherry Blossom editor tab open in the browser, where one project is open at a time; the active project is ${current}. Use GET /projects or POST /tools/list_projects to list projects in the tab. Use POST /projects with {"name":"..."} (aliases /projects/create, /projects/new, /new; or POST /tools/create_project) to create a new blank project and open it live, and POST /projects/open with {"id":"<project id>"} (alias /open; or POST /tools/open_project) to open an existing project visibly in the live tab. The editor switches to the opened project without refreshing and this link stays active. All project tools act on the project currently open in the tab, not a fixed project_id. ${onlyCurrent} ${ends}`
     const kind = readOnly
-      ? "temporary read-only access"
-      : "temporary access"
+      ? persistent ? "persistent read-only access" : "temporary read-only access"
+      : persistent ? "persistent access" : "temporary access"
     const access = readOnly
       ? `You have ${kind} to this Cherry Blossom editor tab. Use GET /tools to learn the available read-only tools and their arguments, then POST arguments as JSON to /tools/<name>. Call get_design before reviewing a design; use look for pictures of the schematic, PCB or 3D board, get_wiring for coordinates, search_parts for available parts, run_checks for checks, simulate for simulation. Read the design guide or a topic guide with POST /tools/read_guide {"topic":"design"} (or another topic name). GET /parts reads the shared parts repository. This link is read-only: it can list projects, read the active project, its changes and the repository, and run read-only tools, but opening or creating projects, edits, renames, project replacement, repository changes and project deletion are refused.`
       : `You have ${kind} to this Cherry Blossom editor tab. Use GET /tools to learn the available tools and their arguments, then POST arguments as JSON to /tools/<name>. Call get_design before editing an existing design; use look for pictures of the schematic, PCB or 3D board, get_wiring for coordinates, search_parts for available parts, run_checks for checks, simulate for simulation. Read the design guide or a topic guide with POST /tools/read_guide {"topic":"design"} (or another topic name). Use the edit tools to change the project open in the tab. A shared parts repository is available at /parts (GET list, POST/PUT add or update, DELETE remove); upload a part's model file bytes to PUT /models/<sha256> first when it is not on the server yet. Repository parts are visible to every project on this server.`
     return {
-      name: "Cherry Blossom temporary agent access",
-      instructions: `${access} ${common}`,
+      name: persistent ? "Cherry Blossom agent access" : "Cherry Blossom temporary agent access",
+      instructions: `${access} ${common} ${editorState}`,
       project: projectSummaryOf(project),
       readOnly,
       scope: {
@@ -1307,8 +1557,10 @@ export class AgentBridge {
           ? `This read-only link belongs to the editor tab and can list projects, read the active project and its changes, and run only read-only project tools (read_guide, list_projects, get_design, get_wiring, search_parts, run_checks, simulate, look) on whichever project is open in the tab. Opening or creating projects, edits, renames, project replacement, repository changes, project deletion, exports and server files are not reachable.`
           : `This link belongs to the editor tab and acts on the project currently open in it. It can list projects, open an existing project, create and open a new blank project, and read, edit and run project tools on the active project. Other projects are not reachable unless opened visibly in the tab first; project deletion, exports and server files are not reachable.`,
       },
-      expiresAt: new Date(session.expiresAt).toISOString(),
+      expiresAt: persistent ? null : new Date(session.expiresAt).toISOString(),
       expiresInSeconds,
+      persistent,
+      editorConnected,
       ttlMs: session.ttlMs,
       basePath: `/agent/${linkToken}`,
       origin,
@@ -1317,7 +1569,7 @@ export class AgentBridge {
       guides: {
         guide: guideExample,
         projects: "GET /projects lists projects in the open editor tab; POST /projects creates a blank project live; POST /projects/open opens an existing project live (writable links only). Tools list_projects, create_project and open_project relay the same requests.",
-        look: "POST /tools/look with {\"target\":\"schematic\"|\"pcb\"|\"3d\", \"side\"?: \"top\"|\"bottom\"|\"both\", \"refs\"?: [\"U1\"], \"detail\"?: \"normal\"|\"high\"}. The response JSON has result (text numbers) and images (mediaType/base64/width/height).",
+        look: `POST /tools/look or GET|POST /look with {"target":"schematic"|"pcb"|"3d", "view"?: one of ${CAMERA_VIEW_NAMES.join("|")}, "side"?: "top"|"bottom"|"both", "refs"?: ["U1"], "detail"?: "normal"|"high"}. GET /views lists the named 3D views. The response JSON has result (text numbers) and images (mediaType/base64/width/height).`,
         data: "POST /tools/get_design (design, parts, nets, board, checks) and /tools/get_wiring (pin ends, wires, labels, ports by coordinates). Both act on the project open in the editor tab.",
         parts: "POST /tools/search_parts with {\"query\": \"10k 0603\"} lists library and project parts with ids and pin lists.",
         checks: "POST /tools/run_checks for ERC/DRC; POST /tools/simulate for SPICE simulation.",
@@ -1333,8 +1585,15 @@ export class AgentBridge {
         "GET/POST /projects, /projects/open and the list_projects, create_project and open_project tools are relayed to the open editor tab, which lists, opens or creates projects in its own storage.",
         "No project content is read or written outside the open editor tab; an agent cannot access a project that is not open there.",
         "Project-scoped endpoints return 409 when no project is open; no endpoint reads or writes a project that is not open in the tab.",
-        "Access is ephemeral and kept in memory only; it is not saved to disk and does not survive a server restart.",
-        "Each tool call waits for the open editor to answer (up to about a minute). If the editor is closed or the link expires, the call fails.",
+        ...(persistent
+          ? [
+              "This is a persistent link saved on the server; it survives closing or reloading the editor tab and server restarts until regenerated or revoked.",
+              "Each tool call waits for an open editor tab to answer (up to about a minute). If the editor tab is closed, open it and retry; the link itself stays valid.",
+            ]
+          : [
+              "Access is ephemeral and kept in memory only; it is not saved to disk and does not survive a server restart.",
+              "Each tool call waits for the open editor to answer (up to about a minute). If the editor is closed or the link expires, the call fails.",
+            ]),
         "The link contains a secret token: share it only with the agent you intend to use it with.",
       ],
     }

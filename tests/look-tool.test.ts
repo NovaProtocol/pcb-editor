@@ -144,6 +144,19 @@ describe("the look tool", () => {
     expect(out.result).toContain("always shows the whole board")
     expect((await look(p, { target: "3d" })).result).toContain("three-quarter")
     expect(drawn[1].view).toBe("home")
+
+    const corner = await look(p, { target: "3d", view: "front-left", detail: "high" })
+    expect(corner.isError).toBe(false)
+    expect(drawn[2].view).toBe("front-left")
+    expect(corner.result).toContain("front-left corner")
+    const sideView = await look(p, { target: "3d", view: "back" })
+    expect(sideView.isError).toBe(false)
+    expect(drawn[3].view).toBe("back")
+    expect(sideView.result).toContain("back (+Y side)")
+    const badView = await look(p, { target: "3d", view: "upside-down" })
+    expect(badView.isError).toBe(true)
+    expect(badView.result).toMatch(/Invalid input|Unknown 3D view/)
+    expect(badView.result).toContain("front-left")
   })
 
   it("makes a bigger picture only when asked, and still inside the cap", async () => {

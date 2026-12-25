@@ -12,6 +12,7 @@ import {
   bridgeStateOnProjectChanged,
   bridgeStateOnStart,
   bridgeStatusLabel,
+  closeAgents,
   disableAgents,
   enableAgents,
   executeAgentTool,
@@ -21,7 +22,9 @@ import {
   normalizeCallToolResult,
   openAgents,
   panelMounted,
+  regenerateAgents,
   resetAgentBridgeForTests,
+  restorePersistentLink,
   scopeAgentToolArgs,
   toggleAgents,
   useAgentBridge,
@@ -349,6 +352,7 @@ describe("temporary agent session state", () => {
         readOnly: true,
         projectId: project.id,
         project: { id: project.id, name: project.name, description: "", readOnly: true },
+        persistent: true,
       })
       expect(useAgentBridge.getState().session?.readOnly).toBe(true)
       await vi.waitFor(() => expect(useAgentBridge.getState().activity.lastClientPollAt).not.toBeNull())
@@ -662,13 +666,144 @@ describe("temporary agent session state", () => {
     }
   })
 
-  it("builds the link and a short prompt naming the project and temporary scope", () => {
+  it("saves a persistent link, survives popover close and reattaches after pagehide without a new session", async () => {
+    resetAgentBridgeForTests()
+    const project = createProject("Persistent board")
+    projectApi().open(project, { revision: 1, role: "owner" })
+    let creates = 0
+    const revoked: string[] = []
+    const polls: string[] = []
+    vi.stubGlobal("fetch", async (url: string, init?: RequestInit) => {
+      const href = String(url)
+      if (href === "/api/agent/sessions" && init?.method === "POST") {
+        creates += 1
+        const body = JSON.parse(String(init.body ?? "{}"))
+        expect(body.persistent).toBe(true)
+        return Response.json({
+          id: "s-persist",
+          token: "tok-persist",
+          path: "/agent/tok-persist",
+          project: { id: project.id, name: project.name, description: "" },
+          persistent: true,
+          readOnly: false,
+          expiresAt: Number.MAX_SAFE_INTEGER,
+          ttlMs: 0,
+        })
+      }
+      if (href.includes("/requests")) {
+        polls.push(href)
+        return Response.json({
+          status: "active",
+          requests: [],
+          readOnly: false,
+          expiresAt: Number.MAX_SAFE_INTEGER,
+          ttlMs: 0,
+          activity: { agentCalls: 0, lastAgentCallAt: null, lastClientPollAt: Date.now(), lastHeartbeatAt: null, lastToolAt: null, pendingRequests: 0 },
+        })
+      }
+      if (href.includes("/heartbeat")) return Response.json({ status: "active", readOnly: false, expiresAt: Number.MAX_SAFE_INTEGER, ttlMs: 0, activity: {} })
+      if (href.includes("/revoke")) {
+        revoked.push(href)
+        return Response.json({ ok: true })
+      }
+      return Response.json({})
+    })
+    try {
+      openAgents()
+      await vi.waitFor(() => expect(useAgentBridge.getState().phase).toBe("active"))
+      expect(creates).toBe(1)
+      expect(useAgentBridge.getState().session).toMatchObject({ id: "s-persist", persistent: true, link: `${window.location.origin}/agent/tok-persist` })
+      expect(window.localStorage.getItem("pcb-editor.persistent-agent-link")).toContain("tok-persist")
+
+      // Closing the popover leaves the persistent link attached and valid.
+      closeAgents()
+      expect(useUi.getState().agentsOpen).toBe(false)
+      expect(useAgentBridge.getState()).toMatchObject({ phase: "active", session: { id: "s-persist" } })
+      expect(revoked).toEqual([])
+
+      // A page unload ends in-memory timers only; the saved link reattaches on the next page or pageshow.
+      window.dispatchEvent(new Event("pagehide"))
+      const restored = await restorePersistentLink()
+      expect(restored).toBe(true)
+      await vi.waitFor(() => expect(polls.length).toBeGreaterThan(0))
+      expect(creates).toBe(1)
+      expect(useAgentBridge.getState()).toMatchObject({ phase: "active", session: { id: "s-persist", persistent: true } })
+      expect(revoked).toEqual([])
+    } finally {
+      resetAgentBridgeForTests()
+      vi.unstubAllGlobals()
+      projectApi().close()
+    }
+  })
+
+  it("revokes a persistent link explicitly and regenerates it with replace true", async () => {
+    resetAgentBridgeForTests()
+    const project = createProject("Link lifecycle board")
+    projectApi().open(project, { revision: 1, role: "owner" })
+    const creates: Record<string, unknown>[] = []
+    const revoked: string[] = []
+    vi.stubGlobal("fetch", async (url: string, init?: RequestInit) => {
+      const href = String(url)
+      if (href === "/api/agent/sessions" && init?.method === "POST") {
+        creates.push(JSON.parse(String(init.body ?? "{}")))
+        const n = creates.length
+        return Response.json({
+          id: `s-${n}`,
+          token: `tok-${n}`,
+          path: `/agent/tok-${n}`,
+          project: { id: project.id, name: project.name, description: "" },
+          persistent: true,
+          readOnly: false,
+          expiresAt: Number.MAX_SAFE_INTEGER,
+          ttlMs: 0,
+        })
+      }
+      if (href.includes("/requests")) {
+        return Response.json({
+          status: "active",
+          requests: [],
+          readOnly: false,
+          expiresAt: Number.MAX_SAFE_INTEGER,
+          ttlMs: 0,
+          activity: { agentCalls: 0, lastAgentCallAt: null, lastClientPollAt: Date.now(), lastHeartbeatAt: null, lastToolAt: null, pendingRequests: 0 },
+        })
+      }
+      if (href.includes("/heartbeat")) return Response.json({ status: "active", readOnly: false, expiresAt: Number.MAX_SAFE_INTEGER, ttlMs: 0, activity: {} })
+      if (href.includes("/revoke")) {
+        revoked.push(href)
+        return Response.json({ ok: true })
+      }
+      if (href === "/api/agent/links/current" && init?.method === "DELETE") return Response.json({ ok: true })
+      return Response.json({})
+    })
+    try {
+      openAgents()
+      await vi.waitFor(() => expect(useAgentBridge.getState().phase).toBe("active"))
+      expect(useAgentBridge.getState().session?.id).toBe("s-1")
+      disableAgents()
+      expect(useAgentBridge.getState()).toMatchObject({ phase: "ended", endReason: "stopped", session: null })
+      await vi.waitFor(() => expect(revoked.some((url) => url.includes("/s-1/revoke"))).toBe(true))
+      expect(window.localStorage.getItem("pcb-editor.persistent-agent-link")).toBeNull()
+
+      regenerateAgents()
+      await vi.waitFor(() => expect(useAgentBridge.getState().phase).toBe("active"))
+      expect(useAgentBridge.getState().session?.id).toBe("s-2")
+      expect(creates[1]).toMatchObject({ persistent: true, replace: true })
+      expect(window.localStorage.getItem("pcb-editor.persistent-agent-link")).toContain("tok-2")
+    } finally {
+      resetAgentBridgeForTests()
+      vi.unstubAllGlobals()
+      projectApi().close()
+    }
+  })
+
+  it("builds the link and a short prompt naming the project and persistent scope", () => {
     expect(agentLink("https://example.test/", "tok")).toBe("https://example.test/agent/tok")
     expect(agentLink("https://example.test", "tok")).toBe("https://example.test/agent/tok")
     const prompt = agentPrompt("Agent Board", "https://example.test/agent/tok")
     expect(prompt).toContain("https://example.test/agent/tok")
     expect(prompt).toContain('"Agent Board"')
-    expect(prompt).toMatch(/temporary/)
+    expect(prompt).toMatch(/persistent/)
   })
 })
 

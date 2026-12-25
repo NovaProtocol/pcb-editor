@@ -42,13 +42,12 @@ import { partBox, setContactShadowBoard } from "./contactShadow"
 import { modelLibrary } from "./files/library"
 import { placeModel } from "./files/place"
 import { frameBox } from "./framing"
-import { BACKDROP, FIT_MARGIN, FIT_MIN_RADIUS, FOV, HOME_DIR } from "./home"
+import { BACKDROP, CAMERA_VIEW_DIRS, FIT_MARGIN, FIT_MIN_RADIUS, FOV, type CameraPreset } from "./home"
 import { StudioFloor } from "./studio"
 import { createStudioEnvironment, type EnvironmentPreset } from "./studioEnvironment"
 import { ViewCube } from "./viewCube"
 
-export type CameraPreset = "home" | "top" | "bottom"
-
+export type { CameraPreset } from "./home"
 /** How the parts' model files are doing, for the 3D view's status line. */
 export interface ModelStatus {
   /** Model files the board uses. */
@@ -928,9 +927,8 @@ export class BoardScene {
   }
 
   view(preset: CameraPreset, animate = true) {
-    if (preset === "top") this.viewDirection(new THREE.Vector3(0, 0, 1), animate, true)
-    else if (preset === "bottom") this.viewDirection(new THREE.Vector3(0, 0, -1), animate, true)
-    else this.viewDirection(new THREE.Vector3(...HOME_DIR), animate, true)
+    const dir = CAMERA_VIEW_DIRS[preset] ?? CAMERA_VIEW_DIRS.home
+    this.viewDirection(new THREE.Vector3(...dir), animate, true)
   }
 
   /**

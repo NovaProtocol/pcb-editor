@@ -493,11 +493,11 @@ async function main() {
         headers: { "content-type": "application/json" },
         body: JSON.stringify(args ?? {}),
       })
-    const waitForRequests = async (sessionId, after, count = 1, timeoutMs = 2000) => {
+    const waitForRequests = async (sessionId, after, count = 1, timeoutMs = 2000, serverBase = base) => {
       const deadline = Date.now() + timeoutMs
       let last
       while (Date.now() < deadline) {
-        last = await agentGet(`/api/agent/sessions/${sessionId}/requests?after=${after}`)
+        last = await jsonRequest(`${serverBase}/api/agent/sessions/${sessionId}/requests?after=${after}`)
         if (last.status === 200 && last.body.requests.length >= count) return last
         await sleep(10)
       }
@@ -1353,6 +1353,108 @@ async function main() {
     await server.stop()
     server = null
     check("ALLOWED_HOSTS and ALLOWED_ORIGINS allowlists work")
+
+    // Persistent agent link: survives tab close and server restart, named 3D views, revoke.
+    const persistData = await mkdtemp(path.join(os.tmpdir(), "pcb-editor-persistent-agent-"))
+    try {
+      const persistPort = await freePort()
+      server = await startServer({ dataDir: persistData, port: persistPort, mcpEnabled: "true" })
+      const persistBase = server.base
+      const persistProject = await callTool(persistBase, "create_project", { name: "Persistent Board" })
+      const persisted = await jsonRequest(`${persistBase}/api/agent/sessions`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ persistent: true, projectId: persistProject.id }),
+      })
+      assert.equal(persisted.status, 200)
+      const persistentSession = persisted.body
+      assert.equal(persistentSession.persistent, true)
+      assert.equal(persistentSession.ttlMs, 0)
+      assert.ok(persistentSession.expiresAt > Date.now())
+      const duplicate = await jsonRequest(`${persistBase}/api/agent/sessions`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ persistent: true }),
+      })
+      assert.equal(duplicate.status, 409)
+      const currentLink = await jsonRequest(`${persistBase}/api/agent/links/current`)
+      assert.equal(currentLink.status, 200)
+      assert.equal(currentLink.body.link.id, persistentSession.id)
+      const persistentRoot = await jsonRequest(`${persistBase}${persistentSession.path}`)
+      assert.equal(persistentRoot.status, 200)
+      assert.equal(persistentRoot.body.name, "Cherry Blossom agent access")
+      assert.equal(persistentRoot.body.persistent, true)
+      assert.equal(persistentRoot.body.expiresAt, null)
+      assert.equal(persistentRoot.body.scope.activeProjectId, persistProject.id)
+      assert.ok(!/temporary/i.test(persistentRoot.body.instructions))
+      const views = await jsonRequest(`${persistBase}${persistentSession.path}/views`)
+      assert.equal(views.status, 200)
+      assert.ok(views.body.views.includes("front-left"))
+      assert.ok(views.body.views.includes("three-quarter"))
+      const lookPending = jsonRequest(`${persistBase}${persistentSession.path}/look?target=3d&view=front-left&detail=high`)
+      const lookPoll = await waitForRequests(persistentSession.id, 0, 1, 2000, persistBase)
+      assert.equal(lookPoll.status, 200)
+      const lookReq = lookPoll.body.requests.find((r) => r.name === "look")
+      assert.ok(lookReq, "named 3D look should relay to the editor tab")
+      assert.equal(lookReq.args.view, "front-left")
+      assert.equal(lookReq.args.target, "3d")
+      const lookPosted = await jsonRequest(`${persistBase}/api/agent/sessions/${persistentSession.id}/results/${lookReq.id}`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          result: "A 3D render from the front-left corner",
+          images: [{ mediaType: "image/png", base64: Buffer.from("view").toString("base64"), width: 4, height: 3 }],
+        }),
+      })
+      assert.equal(lookPosted.status, 200)
+      const lookResponse = await lookPending
+      assert.equal(lookResponse.status, 200)
+      assert.equal(lookResponse.body.images[0].width, 4)
+      await server.stop()
+      server = null
+      check("persistent link create, current status, named 3D look view and relay")
+
+      const restartPort = await freePort()
+      server = await startServer({ dataDir: persistData, port: restartPort, mcpEnabled: "true" })
+      const restartedBase = server.base
+      const afterRestart = await jsonRequest(`${restartedBase}${persistentSession.path}`)
+      assert.equal(afterRestart.status, 200)
+      assert.equal(afterRestart.body.persistent, true)
+      assert.equal(afterRestart.body.project.id, persistProject.id)
+      const restartHeartbeat = await jsonRequest(`${restartedBase}/api/agent/sessions/${persistentSession.id}/heartbeat`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ projectId: persistProject.id }),
+      })
+      assert.equal(restartHeartbeat.status, 200)
+      const revokedPersistent = await jsonRequest(`${restartedBase}/api/agent/sessions/${persistentSession.id}/revoke`, { method: "POST" })
+      assert.equal(revokedPersistent.status, 200)
+      const revokedRoot = await jsonRequest(`${restartedBase}${persistentSession.path}`)
+      assert.equal(revokedRoot.status, 410)
+      assert.equal(revokedRoot.body.reason, "revoked")
+      await server.stop()
+      server = null
+      const revokedPort = await freePort()
+      server = await startServer({ dataDir: persistData, port: revokedPort, mcpEnabled: "true" })
+      const stillRevoked = await jsonRequest(`${server.base}${persistentSession.path}`)
+      assert.equal(stillRevoked.status, 410)
+      assert.equal(stillRevoked.body.reason, "revoked")
+      const replacement = await jsonRequest(`${server.base}/api/agent/sessions`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ persistent: true, replace: true, projectId: persistProject.id }),
+      })
+      assert.equal(replacement.status, 200)
+      assert.equal(replacement.body.persistent, true)
+      assert.notEqual(replacement.body.token, persistentSession.token)
+      await server.stop()
+      server = null
+      check("persistent link survives server restart, stays revoked after restart, and regenerates")
+    } finally {
+      if (server) await server.stop().catch(() => {})
+      server = null
+      await rm(persistData, { recursive: true, force: true })
+    }
 
     // Short TTL and tool timeout behaviour, on a dedicated server.
     const shortData = await mkdtemp(path.join(os.tmpdir(), "pcb-editor-agent-test-"))

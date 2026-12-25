@@ -6,13 +6,13 @@ import type { ComponentType } from "react"
  * controls unchanged. The browser host passes this through `AppProps.agentBridge`.
  */
 export interface AgentBridgeCapability {
-  /** The top-bar Agents control and its anchored popover, showing the temporary link and its state. */
+  /** The top-bar Agents control and its anchored popover, showing the persistent link and its state. */
   TopBar: ComponentType
   /** The Agents panel content mounted inside the top-bar popover. */
   Panel: ComponentType
-  /** Open the panel and start a temporary link for this editor tab, if one isn't running. */
+  /** Open the panel and attach or create the persistent link for this editor tab. */
   open: () => void
-  /** Close the panel (ending its link) if open; otherwise open it and start a link. */
+  /** Close the panel (the persistent link stays valid) or open it. */
   toggle: () => void
 }
 
@@ -51,19 +51,20 @@ export const agentBridgeCapability = () => current
 /** Whether this host presents the temporary agent bridge instead of the assistant panel. */
 export const agentBridgeEnabled = () => current !== null
 
-/** One vocabulary for the temporary Agents panel and the controls that open it. */
+/** One vocabulary for the Agents panel and the controls that open it. */
 export const AGENT_UI = {
   panel: "Agents",
   enable: "Enable agents",
-  stop: "Stop sharing",
+  stop: "Revoke link",
+  regenerate: "Regenerate link",
   copyLink: "Copy link",
   copyPrompt: "Copy prompt",
   copied: "Copied",
   close: "Close Agents",
   sharing: "Sharing",
   shortcut: "Open or close Agents",
-  hint: "Temporary link for an agent in this editor tab",
-  linkLabel: "Temporary link",
-  linkAria: "Temporary agent link",
+  hint: "Persistent link for an agent in this editor tab",
+  linkLabel: "Persistent link",
+  linkAria: "Agent link",
   promptPreview: "What will be copied",
 } as const

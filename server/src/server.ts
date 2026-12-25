@@ -506,7 +506,7 @@ async function main() {
   const repository = new PartsRepository(DATA_DIR, MODELS_DIR, path.resolve(process.env.PARTS_SEED_DIR ?? path.join(HERE, "../seed")))
   await repository.open()
   const folder = await ProjectFolder.open(PROJECTS_DIR, { indexFile: INDEX_FILE })
-  const agents = new AgentBridge(folder, repository)
+  const agents = new AgentBridge(folder, repository, DATA_DIR)
   const syncInterval = Number(process.env.KICAD_MODELS_SYNC_INTERVAL_MS)
   const kicadModels = new KicadModelCache({
     dataDir: DATA_DIR,

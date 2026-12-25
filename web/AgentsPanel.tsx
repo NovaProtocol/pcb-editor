@@ -13,6 +13,7 @@ import {
   disableAgents,
   enableAgents,
   panelMounted,
+  regenerateAgents,
   toggleAgents,
   useAgentBridge,
   type AgentBridgeState,
@@ -73,26 +74,26 @@ function endedMessage(state: AgentBridgeState): string {
     case "stopped":
       return "Sharing was stopped."
     case "expired":
-      return "The temporary link expired."
+      return "The link expired."
     case "project-changed":
       return "The project changed, so the old link ended."
     case "pagehide":
       return "The page was left, so the temporary link ended."
     case "revoked":
-      return "The temporary link was revoked."
+      return "The link was revoked."
     case "replaced":
-      return "Sharing was replaced by a newer link."
+      return "The link was replaced by a newer link."
     case "restarted":
-      return "The server restarted, so the temporary link ended."
+      return "The server restarted."
     default:
-      return "The temporary link ended."
+      return "The link ended."
   }
 }
 
 /**
- * The web host's Agents panel: a quiet, human-first control that creates one temporary link for
- * the open editor tab while the popover stays open. No model, credits or plan wording; just the
- * link, its scope and how to stop it.
+ * The web host's Agents panel: a quiet, human-first control for one persistent link saved on the
+ * server. It stays valid across tab close, reload and server restarts until regenerated or revoked;
+ * project tools run while an editor tab is open. No model, credits or plan wording.
  */
 export function AgentsPanel() {
   const state = useAgentBridge()
@@ -147,7 +148,7 @@ export function AgentsPanel() {
         {state.phase === "idle" && (
           <div className="mt-3">
             <p className="break-words [overflow-wrap:anywhere]">
-              Give an agent temporary access in this editor tab. The link can list projects, open an existing project or create
+              Give an agent a persistent link to Cherry Blossom. The link can list projects, open an existing project or create
               a new blank project live; switching projects keeps it active and only the currently open project is shared.
             </p>
             {viewer && (
@@ -160,8 +161,8 @@ export function AgentsPanel() {
               {AGENT_UI.enable}
             </Button>
             <p className="mt-2.5 text-[11.5px] leading-snug text-ink-3">
-              Kept in memory only. Closing this popover, stopping sharing or leaving the page ends the link. Switching projects
-              keeps it alive.
+              Saved on the server and valid across tab close, reload and restarts until you regenerate or revoke it. Project tools
+              run while an editor tab is open.
             </p>
           </div>
         )}
@@ -169,7 +170,7 @@ export function AgentsPanel() {
         {state.phase === "starting" && (
           <div className="mt-3 flex items-center gap-2 text-ink-2">
             <LoaderCircle size={14} className="animate-spin" />
-            <span>Creating a temporary link…</span>
+            <span>Creating a persistent link…</span>
           </div>
         )}
 
@@ -244,14 +245,24 @@ export function AgentsPanel() {
                 {state.requestsHandled === 0 ? "No agent requests yet" : `${state.requestsHandled} request${state.requestsHandled === 1 ? "" : "s"} handled`}
                 {lastActivity > 0 && ` · Last activity ${ago(lastActivity)}`}
               </p>
-              <button
-                type="button"
-                onClick={disableAgents}
-                className="mt-2 inline-flex h-7 items-center gap-1.5 rounded-[var(--radius-ctl)] border border-line px-2.5 text-[12px] font-medium text-ink-2 transition-colors hover:bg-chrome hover:text-ink"
-              >
-                <Unplug size={13} />
-                {AGENT_UI.stop}
-              </button>
+              <div className="mt-2 flex flex-wrap items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={disableAgents}
+                  className="inline-flex h-7 items-center gap-1.5 rounded-[var(--radius-ctl)] border border-line px-2.5 text-[12px] font-medium text-ink-2 transition-colors hover:bg-chrome hover:text-ink"
+                >
+                  <Unplug size={13} />
+                  {AGENT_UI.stop}
+                </button>
+                <button
+                  type="button"
+                  onClick={regenerateAgents}
+                  className="inline-flex h-7 items-center gap-1.5 rounded-[var(--radius-ctl)] border border-line px-2.5 text-[12px] font-medium text-ink-2 transition-colors hover:bg-chrome hover:text-ink"
+                >
+                  <Link2 size={13} />
+                  {AGENT_UI.regenerate}
+                </button>
+              </div>
             </div>
             <p className="mt-2.5 text-[11px] leading-snug text-ink-3">
               Ends when you stop sharing, close this popover, leave the page, or the editor stops checking in. Switching projects
@@ -267,7 +278,7 @@ export function AgentsPanel() {
               {AGENT_UI.enable}
             </Button>
             <p className="mt-2.5 break-words [overflow-wrap:anywhere] text-[11.5px] leading-snug text-ink-3">
-              A new link will work across projects in this editor tab
+              A new persistent link will work across projects in this editor tab
               {project ? (
                 <>
                   ;{" "}
@@ -284,7 +295,7 @@ export function AgentsPanel() {
         {state.phase === "error" && (
           <div className="mt-3">
             <p role="alert" className="break-words [overflow-wrap:anywhere] text-danger">
-              {state.error ?? "The temporary link couldn't be created."}
+              {state.error ?? "The link couldn't be created."}
             </p>
             {state.errorDetail && (
               <p className="mt-1 break-words [overflow-wrap:anywhere] text-[11px] leading-snug text-ink-3">{state.errorDetail}</p>
@@ -310,7 +321,7 @@ function PanelHeader() {
   )
 }
 
-/** The top bar's Agents control and its anchored popover, shown only on the web host's temporary agent bridge. */
+/** The top bar's Agents control and its anchored popover, shown only on the web host's agent bridge. */
 export function AgentsTopBar() {
   const state = useAgentBridge()
   const open = useUi((s) => s.agentsOpen)
@@ -321,7 +332,7 @@ export function AgentsTopBar() {
     <div className="relative shrink-0">
       <Tooltip
         label={active ? `${AGENT_UI.panel}, ${AGENT_UI.sharing.toLowerCase()}` : AGENT_UI.panel}
-        hint={active ? "A temporary link is active in this editor tab" : AGENT_UI.hint}
+        hint={active ? "A persistent link is active; it stays valid until revoked" : AGENT_UI.hint}
         shortcut="⌃L"
       >
         <button

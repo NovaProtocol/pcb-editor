@@ -9,6 +9,25 @@ import type { BoardDef, Vec2 } from "../../model/types"
 export const FOV = 30
 /** Default three-quarter view: from the front right, fairly high. */
 export const HOME_DIR: readonly [number, number, number] = [0.5, -1.05, 1.15]
+
+/** The named camera views the 3D board and `look` can use (direction from the board toward the camera). */
+export const CAMERA_VIEW_DIRS = {
+  home: HOME_DIR,
+  "three-quarter": HOME_DIR,
+  top: [0, 0, 1],
+  bottom: [0, 0, -1],
+  front: [0, -1, 0],
+  back: [0, 1, 0],
+  left: [-1, 0, 0],
+  right: [1, 0, 0],
+  "front-left": [-1, -1, 1],
+  "front-right": [1, -1, 1],
+  "back-left": [-1, 1, 1],
+  "back-right": [1, 1, 1],
+} as const satisfies Record<string, readonly [number, number, number]>
+
+export type CameraPreset = keyof typeof CAMERA_VIEW_DIRS
+export const CAMERA_VIEW_NAMES = Object.keys(CAMERA_VIEW_DIRS) as CameraPreset[]
 /** The room left round what the camera frames. */
 export const FIT_MARGIN = 1.06
 /** The smallest radius the camera frames, mm. */

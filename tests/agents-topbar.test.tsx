@@ -207,7 +207,7 @@ describe("Agents in the top bar", () => {
     // Reopen and stop sharing: the popover stays open, the link ends.
     click(byLabel("Agents"))
     await vi.waitFor(() => expect(useAgentBridge.getState().phase).toBe("active"))
-    click(buttons().find((b) => b.textContent?.trim() === "Stop sharing"))
+    click(buttons().find((b) => b.textContent?.trim() === "Revoke link"))
     expect(useUi.getState().agentsOpen).toBe(true)
     expect(useAgentBridge.getState()).toMatchObject({ phase: "ended", endReason: "stopped", session: null })
     expect(document.body.textContent).toContain("Sharing was stopped.")

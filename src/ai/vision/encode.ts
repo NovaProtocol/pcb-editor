@@ -1,5 +1,6 @@
 import type { Project } from "../../model/types"
 import type { PixelSize } from "./limits"
+import type { CameraPreset } from "../../editor/three/home"
 
 // Turning a drawing into a picture the model can be sent. The only browser-dependent part is the
 // `LookRenderer` (an SVG drawn on a canvas, the 3D scene drawn with WebGL); the byte cap and the
@@ -21,7 +22,7 @@ export interface DrawnCanvas {
   toDataURL(type?: string, quality?: number): string
 }
 
-export type Board3dView = "home" | "top" | "bottom"
+export type Board3dView = CameraPreset
 
 export interface LookRenderer {
   /** Draw an SVG at `size` pixels and encode it under `maxBytes`. */

@@ -12,12 +12,12 @@ import { useUi } from "../src/store/uiStore"
 import { serverProjectStorage } from "./storage"
 import { usePartsRepository } from "../src/store/partsRepository"
 
-// The web host's temporary agent bridge, client side. The link belongs to the open editor tab, not
-// to one project. While the Agents popover is open, the tab creates a short-lived server session,
-// polls for relayed calls, runs project tools on the project currently open in this tab (so look
-// draws the live schematic/PCB/3D board), relays project file reads/writes and reports the active
-// project and role. The session token lives in memory only and is revoked when sharing stops, the
-// panel closes, the page goes away, or the tab stops checking in.
+// The web host's agent bridge, client side. The link belongs to the editor, not to one project.
+// The page creates or restores a persistent server session, polls for relayed calls, runs project
+// tools on the project currently open in this tab (so look draws the live schematic/PCB/3D board),
+// relays project file reads/writes and reports the active project and role. The token is saved in
+// this browser's local storage for reconnects and stays valid on the server until the owner
+// regenerates or revokes it; one tab holds the polling lease at a time.
 
 export interface AgentBridgeImage {
   mediaType: string
@@ -54,6 +54,7 @@ export interface AgentBridgeSessionResponse {
   path: string
   project: AgentBridgeProjectInfo | null
   readOnly?: boolean
+  persistent?: boolean
   expiresAt: number
   ttlMs: number
 }
@@ -75,6 +76,7 @@ export interface AgentBridgeSession {
   token: string
   link: string
   readOnly: boolean
+  persistent: boolean
   expiresAt: number
   ttlMs: number
   startedAt: number
@@ -151,6 +153,7 @@ export function bridgeStateOnCreated(
       token,
       link,
       readOnly: response.readOnly === true,
+      persistent: response.persistent === true,
       expiresAt: response.expiresAt,
       ttlMs: response.ttlMs,
       startedAt: now,
@@ -235,8 +238,8 @@ export const agentLink = (origin: string, token: string) => `${origin.replace(/\
 
 export const agentPrompt = (projectName: string | null | undefined, link: string) =>
   projectName
-    ? `Read the instructions at ${link} and follow the Cherry Blossom editor tab that is open in the browser. The project "${projectName}" is open there now. The link can list projects, open an existing project or create a new blank project live, follows project switches in the tab, and is temporary: it ends when the Agents panel closes, sharing stops, the page is left or the editor stops checking in.`
-    : `Read the instructions at ${link} and follow the Cherry Blossom editor tab that is open in the browser. The link can list projects, open an existing project or create a new blank project live, follows project switches in the tab, and is temporary: it ends when the Agents panel closes, sharing stops, the page is left or the editor stops checking in.`
+    ? `Read the instructions at ${link} and follow the Cherry Blossom editor tab that is open in the browser. The project "${projectName}" is open there now. The link can list projects, open an existing project or create a new blank project live, follows project switches in the tab, and is persistent: it stays valid when the editor tab is closed or reloaded and across server restarts until it is regenerated or revoked. Use look (or /look) with target 3d and a named view to inspect the 3D board.`
+    : `Read the instructions at ${link} and follow the Cherry Blossom editor tab that is open in the browser. The link can list projects, open an existing project or create a new blank project live, follows project switches in the tab, and is persistent: it stays valid when the editor tab is closed or reloaded and across server restarts until it is regenerated or revoked. Use look (or /look) with target 3d and a named view to inspect the 3D board.`
 
 /** Turn a browser fetch failure into a sentence someone can act on, keeping the raw text only as a detail. */
 export function networkFailure(error: unknown): { message: string; detail: string | null } {
@@ -704,6 +707,7 @@ interface ActiveRun {
   expiresAt: number
   ttlMs: number
   readOnly: boolean
+  persistent: boolean
   stopped: boolean
   pollTimer: ReturnType<typeof setTimeout> | null
   heartbeatTimer: ReturnType<typeof setTimeout> | null
@@ -818,21 +822,135 @@ async function readFailure(response: Response): Promise<FailureBody> {
 
 type SessionEndReason = "expired" | "revoked" | "replaced" | "restarted"
 
-function sessionEndReason(status: number, bodyReason: string | null): SessionEndReason {
-  if (bodyReason === "expired" || bodyReason === "revoked" || bodyReason === "replaced" || bodyReason === "restarted") return bodyReason
-  return status === 410 ? "expired" : "restarted"
+const SAVED_LINK_KEY = "pcb-editor.persistent-agent-link"
+const TAB_LEASE_KEY = "pcb-editor.persistent-agent-tab"
+const TAB_LEASE_MS = 4_000
+
+interface SavedPersistentLink {
+  id: string
+  token: string
+  readOnly: boolean
+  startedAt: number
 }
 
-function sessionEndedMessage(reason: SessionEndReason): string {
+function storageOrNull(): Storage | null {
+  try {
+    return typeof window !== "undefined" ? window.localStorage : null
+  } catch {
+    return null
+  }
+}
+
+function readSavedLink(): SavedPersistentLink | null {
+  const store = storageOrNull()
+  if (!store) return null
+  try {
+    const raw = store.getItem(SAVED_LINK_KEY)
+    if (!raw) return null
+    const parsed = JSON.parse(raw) as Partial<SavedPersistentLink>
+    if (typeof parsed.id !== "string" || typeof parsed.token !== "string" || !parsed.id || !parsed.token) return null
+    return {
+      id: parsed.id,
+      token: parsed.token,
+      readOnly: parsed.readOnly === true,
+      startedAt: typeof parsed.startedAt === "number" ? parsed.startedAt : Date.now(),
+    }
+  } catch {
+    return null
+  }
+}
+
+function writeSavedLink(link: SavedPersistentLink) {
+  const store = storageOrNull()
+  if (!store) return
+  try {
+    store.setItem(SAVED_LINK_KEY, JSON.stringify(link))
+  } catch {
+    // private mode or full storage: the link still works until this tab closes
+  }
+}
+
+let cachedTabId: string | null = null
+function thisTabId(): string {
+  if (cachedTabId) return cachedTabId
+  try {
+    const existing = typeof window !== "undefined" ? window.sessionStorage.getItem("pcb-editor.tab-id") : null
+    if (existing) {
+      cachedTabId = existing
+      return existing
+    }
+  } catch {
+    // sessionStorage unavailable
+  }
+  const id = typeof crypto !== "undefined" && typeof crypto.randomUUID === "function" ? crypto.randomUUID() : `t-${Date.now()}-${Math.random().toString(36).slice(2)}`
+  cachedTabId = id
+  try {
+    if (typeof window !== "undefined") window.sessionStorage.setItem("pcb-editor.tab-id", id)
+  } catch {
+    // ignore
+  }
+  return id
+}
+
+/** Only one open tab polls a persistent link, so two tabs never run the same tool call twice. */
+function holdTabLease(): boolean {
+  const store = storageOrNull()
+  if (!store) return true
+  const id = thisTabId()
+  const now = Date.now()
+  try {
+    const raw = store.getItem(TAB_LEASE_KEY)
+    const lease = raw ? (JSON.parse(raw) as { id?: unknown; at?: unknown }) : null
+    const owner = typeof lease?.id === "string" ? lease.id : null
+    const at = typeof lease?.at === "number" ? lease.at : 0
+    if (!owner || owner === id || now - at > TAB_LEASE_MS) {
+      store.setItem(TAB_LEASE_KEY, JSON.stringify({ id, at: now }))
+      return true
+    }
+    return false
+  } catch {
+    return true
+  }
+}
+
+function releaseTabLease() {
+  const store = storageOrNull()
+  if (!store) return
+  try {
+    const raw = store.getItem(TAB_LEASE_KEY)
+    const lease = raw ? (JSON.parse(raw) as { id?: unknown }) : null
+    if (lease?.id === thisTabId()) store.removeItem(TAB_LEASE_KEY)
+  } catch {
+    // ignore
+  }
+}
+
+function clearSavedLink(id?: string | null) {
+  const store = storageOrNull()
+  if (!store) return
+  try {
+    const saved = readSavedLink()
+    if (!id || !saved || saved.id === id) store.removeItem(SAVED_LINK_KEY)
+  } catch {
+    // ignore
+  }
+}
+
+function sessionEndReason(status: number, bodyReason: string | null): SessionEndReason {
+  if (bodyReason === "expired" || bodyReason === "revoked" || bodyReason === "replaced" || bodyReason === "restarted") return bodyReason
+  return status === 410 ? "revoked" : "restarted"
+}
+
+function sessionEndedMessage(reason: SessionEndReason, persistent = false): string {
   switch (reason) {
     case "expired":
-      return "The temporary link expired."
+      return persistent ? "The link expired." : "The temporary link expired."
     case "revoked":
-      return "The temporary link was revoked."
+      return persistent ? "The persistent link was revoked." : "The temporary link was revoked."
     case "replaced":
-      return "Sharing was replaced by a newer link."
+      return persistent ? "The link was replaced by a newer link." : "Sharing was replaced by a newer link."
     case "restarted":
-      return "The server restarted, so the temporary link ended."
+      return persistent ? "The server restarted." : "The server restarted, so the temporary link ended."
   }
 }
 
@@ -868,6 +986,10 @@ function stopActiveRun(reason: Exclude<AgentBridgeEndReason, null>, mode: "ended
     run.stopped = true
     clearRunTimers(run)
     run.controller.abort()
+    if (run.persistent) {
+      clearSavedLink(run.sessionId)
+      releaseTabLease()
+    }
     if (run.sessionId) {
       if (beacon) revokeBeacon(run.sessionId)
       else void revokeRemote(run.sessionId, reason === "pagehide")
@@ -881,7 +1003,7 @@ function stopActiveRun(reason: Exclude<AgentBridgeEndReason, null>, mode: "ended
       setState({ ...bridgeStateOnEnded(state, "pagehide"), session: null })
     }
   } else if (run) {
-    setState((state) => bridgeStateOnEnded(state, reason, reason === "expired" ? "The temporary link expired." : "Sharing was stopped."))
+    setState((state) => bridgeStateOnEnded(state, reason, reason === "expired" ? "The link expired." : "Sharing was stopped."))
   }
   return run
 }
@@ -892,8 +1014,12 @@ function finishRunEnded(run: ActiveRun, reason: SessionEndReason | "error", mess
   run.stopped = true
   clearRunTimers(run)
   run.controller.abort()
+  if (run.persistent) {
+    clearSavedLink(run.sessionId)
+    releaseTabLease()
+  }
   if (run.sessionId && reason === "error") void revokeRemote(run.sessionId)
-  setState((state) => bridgeStateOnEnded(state, reason, message ?? (reason === "error" ? "Sharing ended." : sessionEndedMessage(reason))))
+  setState((state) => bridgeStateOnEnded(state, reason, message ?? (reason === "error" ? "Sharing ended." : sessionEndedMessage(reason, run.persistent))))
 }
 
 function clientProjectSync() {
@@ -902,7 +1028,12 @@ function clientProjectSync() {
   return { project, projectId: project?.id ?? null, readOnly: project ? project.readOnly === true : roleViewer }
 }
 
-async function createSessionFor() {
+interface CreateSessionOptions {
+  persistent?: boolean
+  replace?: boolean
+}
+
+async function createSessionFor({ persistent = true, replace = false }: CreateSessionOptions = {}) {
   if (active) return
   const project = currentProject()
   const { readOnly } = clientProjectSync()
@@ -915,6 +1046,7 @@ async function createSessionFor() {
     expiresAt: 0,
     ttlMs: 40_000,
     readOnly,
+    persistent,
     stopped: false,
     pollTimer: null,
     heartbeatTimer: null,
@@ -926,7 +1058,7 @@ async function createSessionFor() {
     response = await fetch("/api/agent/sessions", {
       method: "POST",
       headers: { "content-type": "application/json" },
-      body: JSON.stringify(clientProjectSync()),
+      body: JSON.stringify({ ...clientProjectSync(), persistent, ...(replace ? { replace: true } : {}) }),
       signal: run.controller.signal,
       cache: "no-store",
     })
@@ -970,7 +1102,11 @@ async function createSessionFor() {
   run.sessionId = created.id
   run.expiresAt = created.expiresAt
   run.ttlMs = created.ttlMs
+  run.persistent = created.persistent === true
   run.readOnly = created.readOnly === true || readOnly
+  if (run.persistent) {
+    writeSavedLink({ id: created.id, token: created.token, readOnly: run.readOnly, startedAt: Date.now() })
+  }
   const origin = currentOrigin()
   setState((state) => bridgeStateOnCreated(state, created, origin))
   installLifecycleListeners()
@@ -980,13 +1116,66 @@ async function createSessionFor() {
   scheduleHeartbeat(run, heartbeatDelay(run))
 }
 
+/** Attach this page to the saved persistent link, if one exists, without creating a new one. */
+export async function restorePersistentLink(): Promise<boolean> {
+  if (active) return true
+  const saved = readSavedLink()
+  if (!saved) return false
+  const project = currentProject()
+  const run: ActiveRun = {
+    generation: ++generation,
+    controller: new AbortController(),
+    sessionId: saved.id,
+    start: Date.now(),
+    after: 0,
+    expiresAt: Number.MAX_SAFE_INTEGER,
+    ttlMs: 0,
+    readOnly: saved.readOnly,
+    persistent: true,
+    stopped: false,
+    pollTimer: null,
+    heartbeatTimer: null,
+  }
+  active = run
+  const link = agentLink(currentOrigin(), saved.token)
+  setState({
+    ...initialAgentBridgeState(),
+    phase: "active",
+    ...projectFields(project),
+    session: {
+      id: saved.id,
+      token: saved.token,
+      link,
+      readOnly: saved.readOnly,
+      persistent: true,
+      expiresAt: Number.MAX_SAFE_INTEGER,
+      ttlMs: 0,
+      startedAt: saved.startedAt,
+    },
+    lastSeenAt: Date.now(),
+  })
+  installLifecycleListeners()
+  agentBridgeProjectChanged(project?.id ?? null)
+  schedulePoll(run, 0)
+  scheduleHeartbeat(run, heartbeatDelay(run))
+  return true
+}
+
 function heartbeatDelay(run: ActiveRun): number {
+  if (run.persistent) return 5_000
   return Math.max(2000, Math.min(8000, Math.floor((run.ttlMs || 40_000) / 4)))
 }
 
 function schedulePoll(run: ActiveRun, delay = 600) {
   if (run.stopped) return
   if (run.pollTimer) clearTimeout(run.pollTimer)
+  if (run.persistent && !holdTabLease()) {
+    run.pollTimer = setTimeout(() => {
+      run.pollTimer = null
+      schedulePoll(run, 0)
+    }, 1_500)
+    return
+  }
   run.pollTimer = setTimeout(() => {
     run.pollTimer = null
     void pollOnce(run)
@@ -1034,7 +1223,7 @@ async function pollOnce(run: ActiveRun) {
       return
     }
     if (!response.ok) {
-      if (Date.now() > run.expiresAt + 5_000) finishRunEnded(run, "expired")
+      if (!run.persistent && Date.now() > run.expiresAt + 5_000) finishRunEnded(run, "expired")
       else schedulePoll(run, 1_000)
       return
     }
@@ -1102,7 +1291,7 @@ async function pollOnce(run: ActiveRun) {
     if (!run.stopped) schedulePoll(run, 600)
   } catch {
     if (run.stopped || active !== run) return
-    if (Date.now() > run.expiresAt + 5_000) finishRunEnded(run, "expired")
+    if (!run.persistent && Date.now() > run.expiresAt + 5_000) finishRunEnded(run, "expired")
     else schedulePoll(run, 1_000)
   }
 }
@@ -1156,14 +1345,21 @@ function installLifecycleListeners() {
     window.addEventListener("pagehide", () => {
       const run = active
       if (!run) return
-      const sessionId = run.sessionId
       active = null
       run.stopped = true
       clearRunTimers(run)
       run.controller.abort()
+      if (run.persistent) {
+        releaseTabLease() // another open tab can take over at once; the link itself stays valid
+        return
+      }
+      const sessionId = run.sessionId
       if (sessionId) revokeBeacon(sessionId)
       const state = stateOf()
       setState(bridgeStateOnEnded(state, "pagehide", "The page was left, so the temporary link ended."))
+    })
+    window.addEventListener("pageshow", () => {
+      if (!active) void restorePersistentLink()
     })
   }
   if (!visibilityInstalled && typeof document !== "undefined") {
@@ -1178,7 +1374,7 @@ function installLifecycleListeners() {
   }
 }
 
-/** Open the Agents top-bar popover and start a temporary link for this editor tab, if one isn't running. */
+/** Open the Agents top-bar popover and attach or create the persistent link for this editor. */
 export function openAgents() {
   useUi.getState().setAgentsOpen(true)
   const run = active
@@ -1186,39 +1382,58 @@ export function openAgents() {
     agentBridgeProjectChanged()
     return
   }
-  void createSessionFor()
+  void restorePersistentLink().then((restored) => {
+    if (!restored && !active) void createSessionFor({ persistent: true })
+  })
 }
 
-/** Close the top-bar popover when open (ending its link), otherwise open it and start a link. */
+/** Close the popover (the persistent link stays valid), or open it when closed. */
 export function toggleAgents() {
   if (useUi.getState().agentsOpen) closeAgents()
   else openAgents()
 }
 
-/** Explicitly close the top-bar popover and end its temporary link. */
+/** Close the top-bar popover; a persistent link remains attached and valid. */
 export function closeAgents() {
   useUi.getState().setAgentsOpen(false)
   panelClosedNow()
 }
 
-/** Start (or restart) sharing for this editor tab from the panel's Enable agents button. */
+/** Enable the persistent link from the panel button, reusing a saved link if there is one. */
 export function enableAgents() {
   const run = active
   if (run) {
     agentBridgeProjectChanged()
     return
   }
-  void createSessionFor()
+  void restorePersistentLink().then((restored) => {
+    if (!restored && !active) void createSessionFor({ persistent: true })
+  })
 }
 
-/** Stop sharing from the panel's Stop sharing button; the panel stays open with Enable agents. */
+/** Revoke the persistent link: ends it on the server and clears the saved browser link. */
 export function disableAgents() {
   const run = active
   if (run) {
     stopActiveRun("stopped", "ended")
     return
   }
+  clearSavedLink()
+  void fetch("/api/agent/links/current", { method: "DELETE", cache: "no-store" }).catch(() => {})
   setState((state) => ({ ...bridgeStateOnEnded(state, "stopped"), session: null }))
+}
+
+/** Replace the persistent link with a new one, revoking the old token. */
+export function regenerateAgents() {
+  const run = active
+  if (run) {
+    const sessionId = run.sessionId
+    stopActiveRun("replaced", "idle")
+    if (sessionId) void revokeRemote(sessionId)
+  } else {
+    clearSavedLink()
+  }
+  void createSessionFor({ persistent: true, replace: true })
 }
 
 /**
@@ -1233,13 +1448,14 @@ export function agentBridgeProjectChanged(_projectId?: string | null) {
 }
 
 function closePanelRun() {
+  if (active?.persistent) return // persistent links are only ended by Revoke or Regenerate
   if (active) stopActiveRun("stopped", "idle")
   else resetStateForProject()
 }
 
 /**
- * Panel mount lifecycle: closing/unmounting the panel while it is closed revokes its link. The
- * link survives the panel unmounting briefly during a project switch because the panel stays open.
+ * Panel mount lifecycle: a legacy temporary link ends if its panel closes; a persistent link stays
+ * attached and valid whether or not the popover is mounted.
  */
 export function panelMounted(): () => void {
   panelMounts++
@@ -1265,6 +1481,8 @@ export function resetAgentBridgeForTests() {
     clearRunTimers(run)
     run.controller.abort()
   }
+  clearSavedLink()
+  releaseTabLease()
   generation++
   panelMounts = 0
   useAgentBridge.getState().setState(initialAgentBridgeState())
@@ -1274,6 +1492,7 @@ export function resetAgentBridgeForTests() {
 /** Build the App capability object for the web host. */
 export function createWebAgentBridge(ui: { Panel: ComponentType; TopBar: ComponentType }): AgentBridgeCapability {
   installLifecycleListeners()
+  void restorePersistentLink()
   return {
     Panel: ui.Panel,
     TopBar: ui.TopBar,

@@ -6,6 +6,7 @@ import path from "node:path"
 import { afterEach, beforeAll, beforeEach, describe, expect, test } from "vitest"
 import { DigiKeyService, type DigiKeyFetch } from "../server/src/digikey"
 import { handleDigiKeyRequest } from "../server/src/digikeyRoutes"
+import { normalizeDimensions, normalizeDigiKeyProduct, normalizeDigiKeySearch } from "../server/src/digikeyNormalize"
 import { PartsRepository } from "../server/src/repository"
 
 const NOW = 1_700_000_000_000
@@ -305,6 +306,128 @@ describe("DigiKey service", () => {
     expect(failed.product.fetchedAt).not.toBe(oldFetchedAt)
     expect(failed.product.datasheet.status).toBe("cached")
     expect(await svc.getDatasheetBytes(failed.product.datasheet.sha256!)).not.toBeNull()
+  })
+
+  test("datasheet download follows a wrapper URL query hint to the final PDF bytes", async () => {
+    const wrapper = "https://www.ti.com/general/docs/suppproductinfo.tsp?distId=10&gotoUrl=https%3A%2F%2Fwww.ti.com%2Flit%2Fgpn%2Fads1113"
+    const finalUrl = "https://www.ti.com/lit/gpn/ads1113"
+    const { fetch, calls } = makeFetch((url) => {
+      if (url.includes("/productdetails")) return jsonResponse(productRaw({ datasheetUrl: wrapper }))
+      if (url === wrapper) return new Response("<html><body>cookie wrapper</body></html>", { status: 200, headers: { "content-type": "text/html" } })
+      if (url === finalUrl) return new Response(new Uint8Array(pdfBytes), { status: 200, headers: { "content-type": "application/pdf" } })
+      return undefined
+    })
+    const svc = service({ fetch })
+    const result = await svc.getProduct(PN)
+    const datasheet = result.product.datasheet
+    expect(datasheet.status).toBe("cached")
+    expect(datasheet.sourceUrl).toBe(wrapper)
+    expect(datasheet.sha256).toBe(createHash("sha256").update(pdfBytes).digest("hex"))
+    expect(datasheet.bytes).toBe(pdfBytes.byteLength)
+    expect(datasheet.contentType).toBe("application/pdf")
+    expect(datasheet.cachePath).toBe(`digikey/datasheets/${datasheet.sha256}.pdf`)
+    expect(await svc.getDatasheetBytes(datasheet.sha256!)).toEqual(pdfBytes)
+    expect(calls.filter((c) => c.url === wrapper)).toHaveLength(1)
+    expect(calls.filter((c) => c.url === finalUrl)).toHaveLength(1)
+    expect(calls.find((c) => c.url === wrapper)!.headers.authorization).toBeUndefined()
+    expect(calls.find((c) => c.url === finalUrl)!.headers.authorization).toBeUndefined()
+  })
+
+  test("datasheet download follows an HTML redirect hint and fails cleanly for non-PDF with no hint", async () => {
+    const page = "https://www.ti.com/general/docs/suppproductinfo.tsp?distId=10"
+    const target = "https://www.ti.com/lit/gpn/ads1113"
+    const noHint = "https://www.ti.com/general/docs/nohint.tsp"
+    const { fetch, calls } = makeFetch((url) => {
+      if (url.includes("/productdetails")) {
+        const decoded = decodeURIComponent(url.split("/search/")[1].split("/productdetails")[0])
+        return jsonResponse(productRaw({ partNumber: decoded, datasheetUrl: decoded === "296-NOHINT-ND" ? noHint : page }))
+      }
+      if (url === page) return new Response(`<html><script>var reqUrl='${target}'; window.location = reqUrl;</script></html>`, { status: 200, headers: { "content-type": "text/html" } })
+      if (url === target) return new Response(new Uint8Array(pdfBytes), { status: 200, headers: { "content-type": "application/pdf" } })
+      if (url === noHint) return new Response("<html><body>not a pdf</body></html>", { status: 200, headers: { "content-type": "text/html" } })
+      return undefined
+    })
+    const svc = service({ fetch })
+    const ok = await svc.getProduct(PN)
+    expect(ok.product.datasheet.status).toBe("cached")
+    expect(ok.product.datasheet.sourceUrl).toBe(page)
+    expect(ok.product.datasheet.sha256).toBe(createHash("sha256").update(pdfBytes).digest("hex"))
+    expect(calls.filter((c) => c.url === page)).toHaveLength(1)
+    expect(calls.filter((c) => c.url === target)).toHaveLength(1)
+    const failed = await svc.getProduct("296-NOHINT-ND")
+    expect(failed.product.datasheet.status).toBe("failed")
+    expect(failed.product.datasheet.error).toBe("Datasheet download wasn't a PDF.")
+    expect(failed.product.datasheet.sha256).toBeNull()
+    expect(failed.product.datasheet.cachePath).toBeNull()
+  })
+
+  test("dimensions parse package width, dual units and single-height text", () => {
+    expect(normalizeDimensions([], '10-TFSOP, 10-MSOP (0.118", 3.00mm Width)')).toEqual({
+      lengthMm: null,
+      widthMm: 3,
+      heightMm: null,
+      raw: '10-TFSOP, 10-MSOP (0.118", 3.00mm Width)',
+    })
+    expect(normalizeDimensions([{ name: "Size / Dimension", value: "0.193 x 0.193 in (4.90mm x 4.90mm)" }], null)).toEqual({
+      lengthMm: 4.9,
+      widthMm: 4.9,
+      heightMm: null,
+      raw: "0.193 x 0.193 in (4.90mm x 4.90mm)",
+    })
+    expect(normalizeDimensions([], "1.6mm Height")).toEqual({ lengthMm: null, widthMm: null, heightMm: 1.6, raw: "1.6mm Height" })
+    expect(normalizeDimensions([], '0.039" Thick')).toEqual({ lengthMm: null, widthMm: null, heightMm: 0.9906, raw: '0.039" Thick' })
+    expect(normalizeDimensions([], "No dimensions")).toEqual({ lengthMm: null, widthMm: null, heightMm: null, raw: "No dimensions" })
+  })
+
+  test("search prefers Package / Case, derives pin count and product reads Description.DetailedDescription", () => {
+    const product = {
+      ManufacturerProductNumber: MPN,
+      Manufacturer: { Name: "Texas Instruments" },
+      Description: { ProductDescription: "IC ADC 16BIT SIGMA-DELTA 10VSSOP", DetailedDescription: "16-bit delta-sigma ADC, 10-VSSOP" },
+      ProductUrl: "https://www.digikey.com/en/products/detail/texas-instruments/ADS1115IDGSR/296-34936-1-ND",
+      DatasheetUrl: PDF_URL,
+      Parameters: [
+        { ParameterText: "Package / Case", ValueText: '10-TFSOP, 10-MSOP (0.118", 3.00mm Width)' },
+        { ParameterText: "Supplier Device Package", ValueText: "10-VSSOP" },
+      ],
+      ProductVariations: [{ DigiKeyProductNumber: PN, PackageType: { Name: "Tape & Reel (TR)" }, QuantityAvailable: 4821, StandardPricing: [{ BreakQuantity: 1, UnitPrice: 2.31 }] }],
+    }
+    const results = normalizeDigiKeySearch({ ProductSearch: { Products: [product] } }, "ADS1115", "ADS1115", 10)
+    expect(results).toHaveLength(1)
+    expect(results[0].package).toContain("10-TFSOP")
+    expect(results[0].pinCount).toBe(10)
+    expect(results[0].description).toBe("IC ADC 16BIT SIGMA-DELTA 10VSSOP")
+    const normalized = normalizeDigiKeyProduct(product)
+    expect(normalized.package).toContain("10-TFSOP")
+    expect(normalized.pinCount).toBe(10)
+    expect(normalized.description).toBe("IC ADC 16BIT SIGMA-DELTA 10VSSOP")
+    expect(normalized.detailedDescription).toBe("16-bit delta-sigma ADC, 10-VSSOP")
+    expect(normalized.dimensions).toMatchObject({ lengthMm: null, widthMm: 3, heightMm: null })
+
+    const fallbackPackage = normalizeDigiKeyProduct({
+      ManufacturerProductNumber: "X",
+      Parameters: [{ ParameterText: "Package / Case", ValueText: "8-SOIC (0.154\", 3.90mm Width)" }],
+      ProductVariations: [{ DigiKeyProductNumber: "X-ND", PackageType: { Name: "Tube" } }],
+    })
+    expect(fallbackPackage.pinCount).toBe(8)
+    const noDigits = normalizeDigiKeySearch(
+      { Products: [{ ManufacturerProductNumber: "Y", Parameters: [], ProductVariations: [{ DigiKeyProductNumber: "Y-ND", PackageType: { Name: "Tape & Reel (TR)" } }] }] },
+      "Y",
+      "Y",
+      10,
+    )
+    expect(noDigits[0].package).toBe("Tape & Reel (TR)")
+    expect(noDigits[0].pinCount).toBeNull()
+    const parameterWins = normalizeDigiKeyProduct({
+      ManufacturerProductNumber: "Z",
+      Parameters: [
+        { ParameterText: "Package / Case", ValueText: "10-MSOP" },
+        { ParameterText: "Supplier Device Package", ValueText: "10-VSSOP" },
+        { ParameterText: "Number of Pins", ValueText: "14" },
+      ],
+      ProductVariations: [{ DigiKeyProductNumber: "Z-ND", PackageType: { Name: "Cut Tape" } }],
+    })
+    expect(parameterWins.pinCount).toBe(14)
   })
 
   test("a failed datasheet download keeps the old cached PDF and marks the datasheet failed", async () => {

@@ -172,6 +172,85 @@ function isPdfBytes(bytes: Uint8Array): boolean {
   return bytes.byteLength >= 5 && Buffer.from(bytes.subarray(0, 5)).toString("latin1") === "%PDF-"
 }
 
+const WRAPPER_QUERY_PARAMS = ["gotoUrl", "url", "redirect", "redirect_uri"]
+const MAX_DATASHEET_WRAPPER_HOPS = 2
+
+function decodeWrapperHint(value: string): string {
+  return value
+    .replace(/\\u0026/gi, "&")
+    .replace(/\\u003d/gi, "=")
+    .replace(/\\\//g, "/")
+    .replace(/&amp;/gi, "&")
+    .replace(/&quot;/gi, '"')
+    .replace(/&#39;/g, "'")
+    .trim()
+}
+
+function resolveWrapperUrl(candidate: string, baseUrl: string): URL | null {
+  const trimmed = decodeWrapperHint(candidate).replace(/^['"]|['"]$/g, "")
+  if (!trimmed || /^(?:javascript|mailto|data):/i.test(trimmed)) return null
+  try {
+    const resolved = new URL(trimmed, baseUrl)
+    return resolved.protocol === "http:" || resolved.protocol === "https:" ? resolved : null
+  } catch {
+    return null
+  }
+}
+
+function queryWrapperUrl(rawUrl: string): URL | null {
+  let parsed: URL
+  try {
+    parsed = new URL(rawUrl)
+  } catch {
+    return null
+  }
+  for (const key of WRAPPER_QUERY_PARAMS) {
+    const value = parsed.searchParams.get(key)?.trim()
+    if (!value || !/^https?:\/\//i.test(value)) continue
+    try {
+      return new URL(value)
+    } catch {
+      // Try the next parameter or the HTML hints.
+    }
+  }
+  return null
+}
+
+/** Resolve one wrapper hint from a non-PDF datasheet response, if it has one. */
+function datasheetWrapperHint(rawUrl: string, html: string): URL | null {
+  const fromQuery = queryWrapperUrl(rawUrl)
+  if (fromQuery) return fromQuery
+  for (const match of html.matchAll(/<meta\b[^>]*>/gi)) {
+    const tag = match[0]
+    if (!/http-equiv\s*=\s*["']?refresh/i.test(tag)) continue
+    const contentMatch = /content\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/i.exec(tag)
+    const content = contentMatch?.[1] ?? contentMatch?.[2] ?? contentMatch?.[3] ?? ""
+    const urlMatch = /url\s*=\s*["']?([^"';\s>]+)/i.exec(content)
+    if (urlMatch) {
+      const resolved = resolveWrapperUrl(urlMatch[1], rawUrl)
+      if (resolved) return resolved
+    }
+  }
+  const jsPatterns = [
+    /\b(?:reqUrl|redirectUrl|targetUrl|nextUrl)\s*=\s*(['"`])([^'"`]+)\1/i,
+    /\b(?:(?:window|document|top|self)\.)?location(?:\.href)?\s*=\s*(['"`])([^'"`]+)\1/i,
+    /\b(?:(?:window|document|top|self)\.)?location\s*\.\s*(?:assign|replace)\s*\(\s*(['"`])([^'"`]+)\1/i,
+  ]
+  for (const pattern of jsPatterns) {
+    const match = pattern.exec(html)
+    if (!match) continue
+    const resolved = resolveWrapperUrl(match[2], rawUrl)
+    if (resolved) return resolved
+  }
+  for (const match of html.matchAll(/<a\b[^>]*?\bhref\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))[^>]*>/gi)) {
+    const href = decodeWrapperHint(match[1] ?? match[2] ?? match[3] ?? "")
+    if (!/\.pdf(?:[?#]|$)/i.test(href) && !/application\/pdf/i.test(href)) continue
+    const resolved = resolveWrapperUrl(href, rawUrl)
+    if (resolved) return resolved
+  }
+  return null
+}
+
 export class DigiKeyService {
   readonly dataDir: string
   readonly cacheDir: string
@@ -648,47 +727,63 @@ export class DigiKeyService {
       const valid = await this.datasheetFileValid(previous.sha256!)
       if (valid) return { ...previous, status: "cached" }
     }
-    const headers: Record<string, string> = { accept: "application/pdf,*/*" }
+    const conditionalHeaders: Record<string, string> = {}
     if (previous && previous.sourceUrl === url && previousValid) {
-      if (previous.etag) headers["if-none-match"] = previous.etag
-      if (previous.lastModified) headers["if-modified-since"] = previous.lastModified
+      if (previous.etag) conditionalHeaders["if-none-match"] = previous.etag
+      if (previous.lastModified) conditionalHeaders["if-modified-since"] = previous.lastModified
     }
     try {
       const target = new URL(url)
-      if (isDigiKeyHost(target) && this.configured) {
-        try {
-          const token = await this.ensureToken()
-          headers.authorization = `${token.tokenType} ${token.accessToken}`
-        } catch {
-          // A missing token leaves the public datasheet request unauthenticated.
+      let currentUrl = url
+      let finalResponse: Response | null = null
+      let buffer: Buffer | null = null
+      let contentType: string | null = null
+      for (let hop = 0; hop <= MAX_DATASHEET_WRAPPER_HOPS; hop++) {
+        const headers: Record<string, string> = { accept: "application/pdf,*/*", ...(hop === 0 ? conditionalHeaders : {}) }
+        const targetUrl = new URL(currentUrl)
+        if (isDigiKeyHost(targetUrl) && this.configured) {
+          try {
+            const token = await this.ensureToken()
+            headers.authorization = `${token.tokenType} ${token.accessToken}`
+          } catch {
+            // A missing token leaves the public datasheet request unauthenticated.
+          }
         }
-      }
-      const response = await this.fetchImpl(url, { method: "GET", headers, signal: AbortSignal.timeout(this.datasheetTimeoutMs) })
-      if (response.status === 304 && previous && previousValid) {
-        const contentType = response.headers.get("content-type") ?? previous.contentType ?? "application/pdf"
-        return {
-          ...previous,
-          contentType,
-          etag: response.headers.get("etag") ?? previous.etag ?? null,
-          lastModified: response.headers.get("last-modified") ?? previous.lastModified ?? null,
-          fetchedAt: now,
-          status: "cached",
-          error: undefined,
+        const response = await this.fetchImpl(currentUrl, { method: "GET", headers, signal: AbortSignal.timeout(this.datasheetTimeoutMs) })
+        if (response.status === 304 && previous && previousValid) {
+          const contentType = response.headers.get("content-type") ?? previous.contentType ?? "application/pdf"
+          return {
+            ...previous,
+            contentType,
+            etag: response.headers.get("etag") ?? previous.etag ?? null,
+            lastModified: response.headers.get("last-modified") ?? previous.lastModified ?? null,
+            fetchedAt: now,
+            status: "cached",
+            error: undefined,
+          }
         }
+        if (response.status !== 200) throw new Error(`Datasheet download failed (HTTP ${response.status}).`)
+        const length = Number(response.headers.get("content-length"))
+        if (Number.isFinite(length) && length > MAX_DATASHEET_BYTES) throw new Error("Datasheet is larger than 50 MB.")
+        const bytes = Buffer.from(await response.arrayBuffer())
+        if (bytes.byteLength > MAX_DATASHEET_BYTES) throw new Error("Datasheet is larger than 50 MB.")
+        const type = response.headers.get("content-type")
+        if (isPdfBytes(bytes) || (type ?? "").toLowerCase().includes("application/pdf")) {
+          finalResponse = response
+          buffer = bytes
+          contentType = type
+          break
+        }
+        if (hop === MAX_DATASHEET_WRAPPER_HOPS) throw new Error("Datasheet download wasn't a PDF.")
+        const hint = datasheetWrapperHint(response.url || currentUrl, bytes.toString("utf8"))
+        if (!hint) throw new Error("Datasheet download wasn't a PDF.")
+        currentUrl = hint.toString()
       }
-      if (response.status !== 200) throw new Error(`Datasheet download failed (HTTP ${response.status}).`)
-      const length = Number(response.headers.get("content-length"))
-      if (Number.isFinite(length) && length > MAX_DATASHEET_BYTES) throw new Error("Datasheet is larger than 50 MB.")
-      const buffer = Buffer.from(await response.arrayBuffer())
-      if (buffer.byteLength > MAX_DATASHEET_BYTES) throw new Error("Datasheet is larger than 50 MB.")
-      const contentType = response.headers.get("content-type")
-      if (!isPdfBytes(buffer) && !(contentType ?? "").toLowerCase().includes("application/pdf")) {
-        throw new Error("Datasheet download wasn't a PDF.")
-      }
+      if (!finalResponse || !buffer) throw new Error("Datasheet download wasn't a PDF.")
       const sha256 = sha256Hex(buffer)
       if (!(await this.datasheetFileValid(sha256))) await atomicWrite(this.datasheetFile(sha256), buffer)
       const urlName = decodeURIComponent(target.pathname.split("/").filter(Boolean).pop() ?? "").trim()
-      const fileName = urlName && /\.[A-Za-z0-9]+$/.test(urlName) ? urlName.slice(0, 120) : `${product.partNumber.replace(/[^A-Za-z0-9._+-]/g, "_")}-datasheet.pdf`
+      const fileName = urlName && /\.pdf$/i.test(urlName) ? urlName.slice(0, 120) : `${product.partNumber.replace(/[^A-Za-z0-9._+-]/g, "_")}-datasheet.pdf`
       return {
         sourceUrl: url,
         sha256,
@@ -697,8 +792,8 @@ export class DigiKeyService {
         fileName,
         cachePath: `digikey/datasheets/${sha256}.pdf`,
         fetchedAt: now,
-        etag: response.headers.get("etag"),
-        lastModified: response.headers.get("last-modified"),
+        etag: finalResponse.headers.get("etag"),
+        lastModified: finalResponse.headers.get("last-modified"),
         status: "cached",
       }
     } catch (error) {

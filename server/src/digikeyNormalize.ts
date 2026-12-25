@@ -38,6 +38,11 @@ const parseNumericPrefix = (value: string | null): number | null => {
   const match = /\d+/.exec(value)
   return match ? Number(match[0]) : null
 }
+const leadingDigits = (value: string | null): number | null => {
+  if (!value) return null
+  const match = /^\s*(\d+)/.exec(value)
+  return match ? Number(match[1]) : null
+}
 
 export function normalizeParameters(raw: unknown): { name: string; value: string }[] {
   const out: { name: string; value: string }[] = []
@@ -83,25 +88,35 @@ export function normalizeDimensions(parameters: { name: string; value: string }[
   const raw = source && source.trim() ? source.trim() : null
   if (!raw) return { lengthMm: null, widthMm: null, heightMm: null, raw: null }
   const round = (n: number) => Math.round(n * 10000) / 10000
-  const mmValues = [...raw.matchAll(/(\d+(?:\.\d+)?)\s*mm\b/gi)].map((m) => Number(m[1]))
-  if (mmValues.length >= 2) {
-    return {
-      lengthMm: round(mmValues[0]),
-      widthMm: round(mmValues[1]),
-      heightMm: mmValues.length >= 3 ? round(mmValues[2]) : null,
-      raw,
+  const values: { mm: number; metric: boolean }[] = []
+  for (const match of raw.matchAll(/(\d+(?:\.\d+)?)\s*(mm\b|in\b|")/gi)) {
+    const original = Number(match[1])
+    if (!Number.isFinite(original)) continue
+    const unit = match[2].toLowerCase()
+    const metric = unit === "mm"
+    const mm = metric ? original : original * 25.4
+    // A dual-unit dimension repeats the same size in mm and inches: keep one value, preferring mm.
+    const duplicate = values.find((value) => value.metric !== metric && Math.abs(value.mm - mm) <= Math.max(value.mm, mm) * 0.02)
+    if (duplicate) {
+      if (metric) {
+        duplicate.mm = mm
+        duplicate.metric = true
+      }
+      continue
     }
+    values.push({ mm, metric })
   }
-  const inchValues = [...raw.matchAll(/(\d+(?:\.\d+)?)\s*(?:in\b|")/gi)].map((m) => Number(m[1]) * 25.4)
-  if (inchValues.length >= 2) {
-    return {
-      lengthMm: round(inchValues[0]),
-      widthMm: round(inchValues[1]),
-      heightMm: inchValues.length >= 3 ? round(inchValues[2]) : null,
-      raw,
-    }
+  if (!values.length) return { lengthMm: null, widthMm: null, heightMm: null, raw }
+  const mmValues = values.map((value) => round(value.mm))
+  if (mmValues.length === 1) {
+    if (/width/i.test(raw)) return { lengthMm: null, widthMm: mmValues[0], heightMm: null, raw }
+    if (/height|thick/i.test(raw)) return { lengthMm: null, widthMm: null, heightMm: mmValues[0], raw }
+    return { lengthMm: mmValues[0], widthMm: null, heightMm: null, raw }
   }
-  return { lengthMm: null, widthMm: null, heightMm: null, raw }
+  if (mmValues.length === 2) {
+    return { lengthMm: mmValues[0], widthMm: mmValues[1], heightMm: null, raw }
+  }
+  return { lengthMm: mmValues[0], widthMm: mmValues[1], heightMm: mmValues[2], raw }
 }
 
 function findDatasheetUrl(product: Json, variation: Json): string | null {
@@ -172,7 +187,11 @@ function variationPartNumber(product: Json, variation: Json, fallback: string): 
 }
 
 function descriptionOf(product: Json): string {
-  return text(product.Description ?? product.ProductDescription ?? product.DetailedDescription) ?? ""
+  return (
+    text(product.Description ?? product.ProductDescription ?? product.DetailedDescription) ??
+    (isRecord(product.Description) ? text(product.Description.DetailedDescription) : null) ??
+    ""
+  )
 }
 
 function stockOf(product: Json, variation: Json): number | null {
@@ -192,22 +211,45 @@ function datasheetRef(sourceUrl: string | null): DigiKeyDatasheetRef {
   }
 }
 
+function pinCountOf(
+  parameters: { name: string; value: string }[],
+  supplierDevicePackage: string | null,
+  packageName: string | null,
+): number | null {
+  const fromParameters = parseNumericPrefix(parameterOf(parameters, "Number of Pins", "Pin Count"))
+  if (fromParameters !== null) return fromParameters
+  return leadingDigits(supplierDevicePackage) ?? leadingDigits(packageName)
+}
+
 export interface NormalizeProductContext {
   requestedPartNumber?: string
   fallbackPartNumber?: string
   now?: number
 }
 
+function parametersOf(product: Json, variation: Json): { name: string; value: string }[] {
+  const productParameters = normalizeParameters(product.Parameters)
+  const variationParameters = normalizeParameters(variation.Parameters)
+  if (!productParameters.length) return variationParameters
+  const seen = new Set(productParameters.map((p) => p.name.toLowerCase()))
+  return [...productParameters, ...variationParameters.filter((p) => !seen.has(p.name.toLowerCase()))]
+}
+
 export function normalizeDigiKeyProduct(raw: unknown, context: NormalizeProductContext = {}): CachedDigiKeyProduct {
   const product = productRecord(raw)
   const variation = pickVariation(product, context.requestedPartNumber)
-  const parameters = normalizeParameters(product.Parameters ?? variation.Parameters)
+  const parameters = parametersOf(product, variation)
   const packageName = parameterOf(parameters, "Package / Case", "Package/Case", "Package") ?? text(variation.PackageType ?? product.PackageType)
   const supplierDevicePackage = parameterOf(parameters, "Supplier Device Package") ?? null
   const datasheetUrl = findDatasheetUrl(product, variation)
   const now = context.now ?? Date.now()
   const productUrl = text(product.ProductUrl ?? variation.ProductUrl ?? variation.ProductLandingPageUrl)
-  const detailedDescription = text(product.DetailedDescription ?? product.DescriptionDetail)
+  const detailedDescription = text(
+    product.DetailedDescription ??
+      product.DescriptionDetail ??
+      (isRecord(product.Description) ? product.Description.DetailedDescription : undefined) ??
+      (isRecord(variation.Description) ? variation.Description.DetailedDescription : undefined),
+  )
   const lifecycleStatus = text(product.ProductStatus ?? product.LifecycleStatus ?? variation.ProductStatus)
   const photoUrls = mediaUrls(product, variation, "photo")
   const videoUrls = mediaUrls(product, variation, "video")
@@ -224,7 +266,7 @@ export function normalizeDigiKeyProduct(raw: unknown, context: NormalizeProductC
     package: packageName,
     supplierDevicePackage,
     footprint: supplierDevicePackage ?? packageName,
-    pinCount: parseNumericPrefix(parameterOf(parameters, "Number of Pins", "Pin Count")),
+    pinCount: pinCountOf(parameters, supplierDevicePackage, packageName),
     mountingType: text(variation.MountingType ?? product.MountingType) ?? parameterOf(parameters, "Mounting Type"),
     dimensions: normalizeDimensions(parameters, packageName),
     parameters,
@@ -255,12 +297,13 @@ export function normalizeDigiKeySearch(raw: unknown, _query: string, _normalized
     const product = isRecord(item.Product) ? item.Product : item
     const variations = variationsOf(product)
     for (const variation of variations) {
-      const variationParams = normalizeParameters(product.Parameters ?? variation.Parameters)
+      const variationParams = parametersOf(product, variation)
       const mpn = text(product.ManufacturerProductNumber ?? product.ManufacturerPartNumber ?? product.MPN ?? variation.ManufacturerProductNumber) ?? ""
       const partNumber = variationPartNumber(product, variation, "")
       if (!partNumber || seen.has(partNumber)) continue
       seen.add(partNumber)
-      const packageName = text(variation.PackageType ?? product.PackageType) ?? parameterOf(variationParams, "Package / Case", "Package/Case", "Package")
+      const packageName = parameterOf(variationParams, "Package / Case", "Package/Case", "Package") ?? text(variation.PackageType ?? product.PackageType)
+      const supplierDevicePackage = parameterOf(variationParams, "Supplier Device Package") ?? null
       const priceBreaks = normalizePriceBreaks(variation.StandardPricing ?? product.StandardPricing ?? variation.PriceBreaks)
       const unit = priceBreaks[0]?.unitPriceUsd ?? null
       const datasheetUrl = findDatasheetUrl(product, variation)
@@ -271,7 +314,7 @@ export function normalizeDigiKeySearch(raw: unknown, _query: string, _normalized
         manufacturer: text(product.Manufacturer ?? product.ManufacturerName) ?? "",
         description: descriptionOf(product),
         package: packageName,
-        pinCount: parseNumericPrefix(parameterOf(variationParams, "Number of Pins", "Pin Count")),
+        pinCount: pinCountOf(variationParams, supplierDevicePackage, packageName),
         stock: stockOf(product, variation),
         unitPriceUsd: unit,
         priceBreaks,

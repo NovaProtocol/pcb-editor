@@ -303,6 +303,9 @@ export function AgentsPanel() {
             <Button variant="plain" className="mt-2.5 w-full justify-center" onClick={enableAgents}>
               {AGENT_UI.enable}
             </Button>
+            <Button variant="plain" className="mt-1.5 w-full justify-center" onClick={regenerateAgents}>
+              {AGENT_UI.regenerate}
+            </Button>
           </div>
         )}
       </div>

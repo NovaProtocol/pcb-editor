@@ -10,6 +10,7 @@ import {
   type Attachment,
   type AttachmentInfo,
 } from "../ai/attachments"
+import { agentBridgeCapability } from "../store/agentBridge"
 import { Tooltip } from "../ui/Tooltip"
 import { ModelPicker } from "./ModelPicker"
 
@@ -129,6 +130,7 @@ interface ComposerProps {
 
 export function Composer({ draft, onDraft, inputRef, pickerRef, files, placeholder, disabled, dragging, running, runningHere, onSubmit, onStop, models, picker: agentPicker }: ComposerProps) {
   const own = useRef<HTMLInputElement>(null)
+  if (agentBridgeCapability()) return null
   const picker = pickerRef ?? own
   const canSend = (!!draft.trim() || files.ready.length > 0) && !files.reading && !running && !disabled
 

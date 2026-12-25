@@ -2,6 +2,7 @@ import { LayoutGrid, Loader2, LogOut, UserRound } from "lucide-react"
 import { useRef, useState, type ReactNode } from "react"
 import { goHome, leaveFor } from "../App"
 import { useEditorAccount } from "../store/account"
+import { agentBridgeCapability } from "../store/agentBridge"
 import { Avatar } from "../ui/Avatar"
 import { useDismiss } from "../ui/controls"
 import { Tooltip } from "../ui/Tooltip"
@@ -61,7 +62,7 @@ export function AccountMenu() {
   const [open, setOpen] = useState(false)
   const ref = useRef<HTMLDivElement>(null)
   useDismiss(ref, open, () => setOpen(false))
-  if (!account) return null
+  if (!account || agentBridgeCapability()) return null
   if (account.signIn) {
     return (
       <Tooltip label={account.signingIn ? "Finish signing in in your browser" : "Sign in to Cherry Blossom"} hint={account.signingIn ? "Click to open the sign-in page again" : undefined}>

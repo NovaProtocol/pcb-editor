@@ -1,7 +1,7 @@
 import { createHash, randomBytes, timingSafeEqual } from "node:crypto"
 import type http from "node:http"
 import { fileVersion, summaryOf, type ProjectFolder } from "../../desktop/main/projects"
-import { MCP_TOOLS, type McpTool } from "../../desktop/mcp/tools"
+import { MCP_TOOLS, READ_ONLY_TOOLS, type McpTool } from "../../desktop/mcp/tools"
 import { parseProjectFile, summarizeProject } from "../../src/model/projectFile"
 import type { ProjectRecord, SaveOutcome } from "../../src/store/storage"
 
@@ -23,17 +23,20 @@ const TOKEN_RE = /^[A-Za-z0-9_-]{20,128}$/
 const SESSION_ID_RE = /^[A-Za-z0-9_-]{8,128}$/
 const TOOL_NAME_RE = /^[a-z0-9_]+$/
 
-// Project administration and standalone reference tools are not part of a one-project capability
-// link. Every other MCP tool works on the bound project (search_parts too, so it includes that
-// project's own parts).
-const EXCLUDED_TOOLS = new Set(["list_projects", "create_project", "delete_project", "update_project", "export_files", "read_guide"])
-// update_project only renames/describes the bound project: allowed, with project_id forced.
+// Project administration and export tools are not part of a one-project capability link. Every
+// other MCP tool works on the bound project; update_project only renames or describes the bound
+// project, with project_id forced. The safe projectless lookups read_guide and search_parts are
+// allowed too (search_parts includes the bound project's own parts).
+const EXCLUDED_TOOLS = new Set(["list_projects", "create_project", "delete_project", "export_files"])
+const PROJECTLESS_ALLOWED = new Set(["search_parts", "read_guide"])
 const ALLOWED_TOOLS = new Map<string, McpTool>()
 for (const t of MCP_TOOLS) {
-  if (EXCLUDED_TOOLS.has(t.name) && t.name !== "update_project") continue
-  if (t.name !== "search_parts" && t.inputSchema.properties?.project_id === undefined) continue
+  if (EXCLUDED_TOOLS.has(t.name)) continue
+  if (!PROJECTLESS_ALLOWED.has(t.name) && t.inputSchema.properties?.project_id === undefined) continue
   ALLOWED_TOOLS.set(t.name, t)
 }
+// A read-only session lists and runs only the project's read tools plus the design/topic guide.
+const READ_ONLY_BRIDGE_TOOLS = new Set<string>([...READ_ONLY_TOOLS, "read_guide"])
 const KNOWN_TOOLS = new Set([...MCP_TOOLS.map((t) => t.name), "delete_project", "get_project", "replace_project"])
 
 class AgentError extends Error {
@@ -169,6 +172,7 @@ interface Session {
   tokenHash: Buffer
   projectId: string
   project: { id: string; name: string; description: string }
+  readOnly: boolean
   createdAt: number
   expiresAt: number
   ttlMs: number
@@ -193,7 +197,8 @@ interface AgentInstructions {
   name: string
   instructions: string
   project: { id: string; name: string; description: string }
-  scope: { projectId: string; onlyProject: boolean; summary: string }
+  readOnly: boolean
+  scope: { projectId: string; onlyProject: boolean; readOnly: boolean; summary: string }
   expiresAt: string
   expiresInSeconds: number
   ttlMs: number
@@ -205,19 +210,21 @@ interface AgentInstructions {
   notes: string[]
 }
 
-const toolList = (): Array<{ name: string; title: string; description: string; inputSchema: unknown; annotations: McpTool["annotations"] }> =>
-  [...ALLOWED_TOOLS.values()].map((t) => {
-    const properties = { ...(t.inputSchema.properties ?? {}) }
-    delete properties.project_id
-    const required = (t.inputSchema.required ?? []).filter((key) => key !== "project_id")
-    return {
-      name: t.name,
-      title: t.title,
-      description: t.description,
-      inputSchema: { type: "object" as const, properties, ...(required.length ? { required } : {}) },
-      annotations: t.annotations,
-    }
-  })
+const toolList = (readOnly = false): Array<{ name: string; title: string; description: string; inputSchema: unknown; annotations: McpTool["annotations"] }> =>
+  [...ALLOWED_TOOLS.values()]
+    .filter((t) => !readOnly || READ_ONLY_BRIDGE_TOOLS.has(t.name))
+    .map((t) => {
+      const properties = { ...(t.inputSchema.properties ?? {}) }
+      delete properties.project_id
+      const required = (t.inputSchema.required ?? []).filter((key) => key !== "project_id")
+      return {
+        name: t.name,
+        title: t.title,
+        description: t.description,
+        inputSchema: { type: "object" as const, properties, ...(required.length ? { required } : {}) },
+        annotations: t.annotations,
+      }
+    })
 
 function toolArgsFor(raw: unknown, projectId: string): Record<string, unknown> {
   if (raw === undefined || raw === null) raw = {}
@@ -396,6 +403,8 @@ export class AgentBridge {
         if (!isObject(body) || typeof body.projectId !== "string" || !body.projectId.trim()) throw new AgentError(400, "projectId is required.")
         const projectId = body.projectId.trim()
         if (!/^[A-Za-z0-9_-]+$/.test(projectId)) throw new AgentError(400, "Invalid project id.")
+        if (body.readOnly !== undefined && typeof body.readOnly !== "boolean") throw new AgentError(400, "readOnly must be a boolean.")
+        const readOnly = body.readOnly === true
         const project = await this.projectSummary(projectId)
         if (!project) throw new AgentError(404, "Project not found.")
         // One temporary link is live at a time: a new session replaces any earlier one.
@@ -409,6 +418,7 @@ export class AgentBridge {
           tokenHash,
           projectId,
           project,
+          readOnly,
           createdAt: now,
           expiresAt: now + this.ttlMs,
           ttlMs: this.ttlMs,
@@ -424,6 +434,7 @@ export class AgentBridge {
           token,
           path: `/agent/${token}`,
           project,
+          readOnly: session.readOnly,
           expiresAt: session.expiresAt,
           ttlMs: this.ttlMs,
         })
@@ -454,6 +465,7 @@ export class AgentBridge {
         sendJson(res, 200, {
           status: "active",
           project: session.project,
+          readOnly: session.readOnly,
           expiresAt: session.expiresAt,
           ttlMs: session.ttlMs,
           activity: { ...session.activity, pendingRequests: session.requests.size, lastClientSeen: session.lastClientSeen },
@@ -480,6 +492,7 @@ export class AgentBridge {
         sendJson(res, 200, {
           status: "active",
           requests,
+          readOnly: session.readOnly,
           expiresAt: session.expiresAt,
           ttlMs: session.ttlMs,
           activity: { ...session.activity, pendingRequests: session.requests.size, lastClientSeen: session.lastClientSeen },
@@ -556,7 +569,8 @@ export class AgentBridge {
         sendJson(res, 200, {
           project: session.project,
           boundProjectId: session.projectId,
-          tools: toolList(),
+          readOnly: session.readOnly,
+          tools: toolList(session.readOnly),
           call: {
             method: "POST",
             path: `/agent/${token}/tools/<name>`,
@@ -578,6 +592,7 @@ export class AgentBridge {
         if (req.method !== "POST") return sendJson(res, 405, { error: "Method not allowed." })
         if (!KNOWN_TOOLS.has(name)) throw new AgentError(404, `Unknown tool ${name}.`)
         if (!ALLOWED_TOOLS.has(name)) throw new AgentError(403, `Tool ${name} is not available on this link.`)
+        if (session.readOnly && !READ_ONLY_BRIDGE_TOOLS.has(name)) throw new AgentError(403, `Tool ${name} is not available on a read-only link.`)
         const body = await readJson(req, true)
         const args = toolArgsFor(body, session.projectId)
         await this.callTool(res, session, name, args)
@@ -609,6 +624,7 @@ export class AgentBridge {
   }
 
   private async replaceProject(req: http.IncomingMessage, res: http.ServerResponse, session: Session) {
+    if (session.readOnly) throw new AgentError(403, "This link is read-only and cannot change the project.")
     const body = await readJson(req)
     if (!isObject(body)) throw new AgentError(400, "The request body must be an object.")
     this.checkProjectId(body, session)
@@ -757,10 +773,11 @@ export class AgentBridge {
     const now = Date.now()
     const expiresInSeconds = Math.max(0, Math.ceil((session.expiresAt - now) / 1000))
     const field = "project_id"
+    const readOnly = session.readOnly
     const endpoints = [
       { method: "GET", path: `/agent/${linkToken}`, description: "These instructions and the current project metadata." },
       { method: "GET", path: `/agent/${linkToken}/project`, description: "The bound project's full stored file and metadata." },
-      { method: "PUT", path: `/agent/${linkToken}/project`, description: "Replace the bound project's file (record or content plus optional baseRevision)." },
+      ...(readOnly ? [] : [{ method: "PUT", path: `/agent/${linkToken}/project`, description: "Replace the bound project's file (record or content plus optional baseRevision)." }]),
       { method: "GET", path: `/agent/${linkToken}/changes?after=N`, description: "Changes applied to the bound project after revision N." },
       { method: "GET", path: `/agent/${linkToken}/tools`, description: "The project tools available through this link, with input schemas." },
       { method: "POST", path: `/agent/${linkToken}/tools/<name>`, description: `Run one project tool with JSON arguments. ${field} is filled in and bound to this project.` },
@@ -774,6 +791,9 @@ export class AgentBridge {
       ``,
       `# List the available project tools and their arguments`,
       `curl -s ${base}/tools`,
+      ``,
+      `# Read the design guide, or a topic guide`,
+      `curl -s -X POST ${base}/tools/read_guide -H 'content-type: application/json' --data-binary '{"topic":"design"}'`,
       ``,
       `# Look at the schematic (returns text plus a base64 PNG/JPEG in images[])`,
       `curl -s -X POST ${base}/tools/look -H 'content-type: application/json' --data-binary '{"target":"schematic"}'`,
@@ -791,25 +811,33 @@ export class AgentBridge {
       ``,
       `# Run rule checks`,
       `curl -s -X POST ${base}/tools/run_checks -H 'content-type: application/json' --data-binary '{}'`,
-      ``,
-      `# Edit: add a part, connect pins, or rename the project`,
-      `curl -s -X POST ${base}/tools/add_component -H 'content-type: application/json' --data-binary '{"part_id":"resistor","ref":"R1","props":{"value":"10k"}}'`,
-      `curl -s -X POST ${base}/tools/connect -H 'content-type: application/json' --data-binary '{"pins":["R1.1","#PWR1.1"],"net_name":"VCC"}'`,
-      `curl -s -X POST ${base}/tools/update_project -H 'content-type: application/json' --data-binary '{"name":"New name"}'`,
+      ...(readOnly
+        ? []
+        : [
+            ``,
+            `# Edit: add a part, connect pins, or rename the project`,
+            `curl -s -X POST ${base}/tools/add_component -H 'content-type: application/json' --data-binary '{"part_id":"resistor","ref":"R1","props":{"value":"10k"}}'`,
+            `curl -s -X POST ${base}/tools/connect -H 'content-type: application/json' --data-binary '{"pins":["R1.1","#PWR1.1"],"net_name":"VCC"}'`,
+            `curl -s -X POST ${base}/tools/update_project -H 'content-type: application/json' --data-binary '{"name":"New name"}'`,
+          ]),
     ]
+    const guideExample = 'POST /tools/read_guide with {"topic":"design"} (or a topic name) for the design guide and topic guides: the same rules the editor tools follow.'
+    const access = readOnly ? "temporary read-only access" : "temporary access"
+    const instructions = readOnly
+      ? `You have ${access} to one Cherry Blossom project: "${session.project.name}" (${session.projectId}). Work only on this project. Use GET /tools to learn the available read-only tools and their arguments, then POST arguments as JSON to /tools/<name>. Call get_design before reviewing a design; use look for pictures of the schematic, PCB or 3D board, get_wiring for coordinates, search_parts for available parts, run_checks for checks, simulate for simulation. Read the design guide or a topic guide with POST /tools/read_guide {"topic":"design"} (or another topic name). This link is read-only: it can read the project and its changes, but edits, renames and project replacement are refused. Do not try to read, create, list or delete other projects; this link cannot reach them. The link is temporary: it works only while the user's editor panel stays open on this project. It ends on panel close, project switch, page unload, revoke, or when the editor stops checking in.`
+      : `You have ${access} to one Cherry Blossom project: "${session.project.name}" (${session.projectId}). Work only on this project. Use GET /tools to learn the available project-scoped tools and their arguments, then POST arguments as JSON to /tools/<name>. Call get_design before editing an existing design; use look for pictures of the schematic, PCB or 3D board, get_wiring for coordinates, search_parts for available parts, run_checks for checks, simulate for simulation. Read the design guide or a topic guide with POST /tools/read_guide {"topic":"design"} (or another topic name). Use the edit tools to change the project. The open editor applies edits live. Do not try to read, create, list or delete other projects; this link cannot reach them. The link is temporary: it works only while the user's editor panel stays open on this project. It ends on panel close, project switch, page unload, revoke, or when the editor stops checking in.`
     return {
       name: "Cherry Blossom temporary agent access",
-      instructions: [
-        `You have temporary access to one Cherry Blossom project: "${session.project.name}" (${session.projectId}).`,
-        "Work only on this project. Use GET /tools to learn the available project-scoped tools and their arguments, then POST arguments as JSON to /tools/<name>. Call get_design before editing an existing design; use look for pictures of the schematic, PCB or 3D board, get_wiring for coordinates, search_parts for available parts, run_checks for checks, simulate for simulation, and the edit tools to change the project.",
-        "The open editor applies edits live. Do not try to read, create, list or delete other projects; this link cannot reach them.",
-        "The link is temporary: it works only while the user's editor panel stays open on this project. It ends on panel close, project switch, page unload, revoke, or when the editor stops checking in.",
-      ].join(" "),
+      instructions,
       project: session.project,
+      readOnly,
       scope: {
         projectId: session.projectId,
         onlyProject: true,
-        summary: `This link can read, edit and run project tools ONLY on project ${session.projectId} ("${session.project.name}"). Other projects, project list/create/delete, exports and server files are not reachable.`,
+        readOnly,
+        summary: readOnly
+          ? `This read-only link can read project ${session.projectId} ("${session.project.name}"), read its changes and guides, and run only read-only project tools (read_guide, get_design, get_wiring, search_parts, run_checks, simulate, look) on it. Edits, renames, project replacement, other projects, project list/create/delete, exports and server files are not reachable.`
+          : `This link can read, edit and run project tools ONLY on project ${session.projectId} ("${session.project.name}"). Other projects, project list/create/delete, exports and server files are not reachable.`,
       },
       expiresAt: new Date(session.expiresAt).toISOString(),
       expiresInSeconds,
@@ -819,13 +847,19 @@ export class AgentBridge {
       endpoints,
       examples,
       guides: {
+        guide: guideExample,
         look: "POST /tools/look with {\"target\":\"schematic\"|\"pcb\"|\"3d\", \"side\"?: \"top\"|\"bottom\"|\"both\", \"refs\"?: [\"U1\"], \"detail\"?: \"normal\"|\"high\"}. The response JSON has result (text numbers) and images (mediaType/base64/width/height).",
         data: "POST /tools/get_design (design, parts, nets, board, checks) and /tools/get_wiring (pin ends, wires, labels, ports by coordinates).",
         parts: "POST /tools/search_parts with {\"query\": \"10k 0603\"} lists library and project parts with ids and pin lists.",
         checks: "POST /tools/run_checks for ERC/DRC; POST /tools/simulate for SPICE simulation.",
-        edit: "POST /tools/add_component, /tools/update_component, /tools/remove_component, /tools/connect, /tools/edit_net, /tools/layout_pcb, /tools/route_pcb and the rest of GET /tools. Edits show in the open editor immediately. POST /tools/update_project renames or describes only this bound project.",
+        ...(readOnly
+          ? {}
+          : {
+              edit: "POST /tools/add_component, /tools/update_component, /tools/remove_component, /tools/connect, /tools/edit_net, /tools/layout_pcb, /tools/route_pcb and the rest of GET /tools. Edits show in the open editor immediately. POST /tools/update_project renames or describes only this bound project.",
+            }),
       },
       notes: [
+        ...(readOnly ? ["This is a read-only link: edit, rename and project replacement calls return 403."] : []),
         "Access is ephemeral and kept in memory only; it is not saved to disk and does not survive a server restart.",
         "Each tool call waits for the open editor to answer (up to about a minute). If the editor is closed or the link expires, the call fails.",
         "The link contains a secret token: share it only with the agent you intend to use it with.",

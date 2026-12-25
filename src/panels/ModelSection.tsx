@@ -314,6 +314,16 @@ export function ModelControls({
           <Field label="Mounting">
             <Select value={currentMount} options={mountOptions} onValueChange={chooseMount} aria-label="Mounting" />
           </Field>
+          {(!femaleOk || !dipOk) && (
+            <p className="text-[11px] leading-snug text-ink-3">
+              {[
+                !femaleOk ? "On female socket needs a footprint with plated through-hole pads." : "",
+                !dipOk ? "On IC socket needs a DIP footprint." : "",
+              ]
+                .filter(Boolean)
+                .join(" ")}
+            </p>
+          )}
           <p className="text-[11.5px] text-ink-3">
             {currentMount === "pins_over"
               ? "Flipped about the board's x axis and seated on the board top, pins pointing up."

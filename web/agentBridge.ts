@@ -1,7 +1,7 @@
 import { create } from "zustand"
 import type { AgentBridgeCapability } from "../src/store/agentBridge"
 import type { ComponentType } from "react"
-import { mcpToolNames } from "../desktop/mcp/tools"
+import { mcpToolNames, READ_ONLY_TOOLS } from "../desktop/mcp/tools"
 import { callTool, type CallHost, type McpToolResult } from "../desktop/mcp/calls"
 import { useScopeStorage, type Scope } from "../src/model/scope"
 import type { ProjectRecord, ProjectStorage, PushOutcome, SaveOutcome, StoredProject } from "../src/store/storage"
@@ -41,6 +41,7 @@ export interface AgentBridgeSessionResponse {
   token: string
   path: string
   project: { id: string; name: string; description: string }
+  readOnly?: boolean
   expiresAt: number
   ttlMs: number
 }
@@ -62,6 +63,7 @@ export interface AgentBridgeSession {
   token: string
   link: string
   projectId: string
+  readOnly: boolean
   expiresAt: number
   ttlMs: number
   startedAt: number
@@ -136,6 +138,7 @@ export function bridgeStateOnCreated(
       token,
       link,
       projectId: response.project.id,
+      readOnly: response.readOnly === true,
       expiresAt: response.expiresAt,
       ttlMs: response.ttlMs,
       startedAt: now,
@@ -153,8 +156,12 @@ export function bridgeStateOnActivity(
   activity: Partial<AgentBridgeActivity> | undefined,
   expiresAt?: number,
   now = Date.now(),
+  readOnly?: boolean,
 ): AgentBridgeState {
-  const session = state.session && expiresAt !== undefined ? { ...state.session, expiresAt } : state.session
+  const session =
+    state.session && (expiresAt !== undefined || readOnly !== undefined)
+      ? { ...state.session, ...(expiresAt !== undefined && { expiresAt }), ...(readOnly !== undefined && { readOnly }) }
+      : state.session
   return {
     ...state,
     session,
@@ -211,24 +218,33 @@ export const agentLink = (origin: string, token: string) => `${origin.replace(/\
 export const agentPrompt = (projectName: string, link: string) =>
   `Read the instructions at ${link} and work only on the Cherry Blossom project "${projectName}" that is currently open. The link is temporary and only reaches that one project.`
 
-/** Tools a temporary agent link may run. Admin/projectless/export tools are not part of a one-project capability. */
-const AGENT_BRIDGE_EXCLUDED_TOOLS = new Set(["list_projects", "create_project", "delete_project", "export_files", "read_guide"])
+/** Tools a temporary agent link may run. Admin/export tools are not part of a one-project capability; the safe projectless lookups read_guide and search_parts are. */
+const AGENT_BRIDGE_EXCLUDED_TOOLS = new Set(["list_projects", "create_project", "delete_project", "export_files"])
+/** Tools a read-only temporary link may run (the guide plus project read tools). */
+const AGENT_BRIDGE_READ_ONLY_TOOLS = new Set<string>([...READ_ONLY_TOOLS, "read_guide"])
 
 export function agentBridgeToolAllowed(name: string): boolean {
   return typeof name === "string" && mcpToolNames.has(name) && !AGENT_BRIDGE_EXCLUDED_TOOLS.has(name)
+}
+
+export function agentBridgeToolReadOnly(name: string): boolean {
+  return AGENT_BRIDGE_READ_ONLY_TOOLS.has(name)
 }
 
 export type ScopedAgentToolArgs =
   | { ok: true; args: Record<string, unknown> }
   | { ok: false; status: 400 | 403 | 404; error: string }
 
-export function scopeAgentToolArgs(name: string, rawArgs: unknown, boundProjectId: string): ScopedAgentToolArgs {
+export function scopeAgentToolArgs(name: string, rawArgs: unknown, boundProjectId: string, readOnly = false): ScopedAgentToolArgs {
   if (!agentBridgeToolAllowed(name)) {
     return {
       ok: false,
       status: mcpToolNames.has(name) ? 403 : 404,
       error: mcpToolNames.has(name) ? `Tool ${name} is not available on this link.` : `Unknown tool ${name}.`,
     }
+  }
+  if (readOnly && !AGENT_BRIDGE_READ_ONLY_TOOLS.has(name)) {
+    return { ok: false, status: 403, error: `Tool ${name} is not available on a read-only link.` }
   }
   const raw = rawArgs === undefined || rawArgs === null ? {} : rawArgs
   if (typeof raw !== "object" || Array.isArray(raw)) return { ok: false, status: 400, error: "Tool arguments must be a JSON object." }
@@ -243,7 +259,7 @@ export function scopeAgentToolArgs(name: string, rawArgs: unknown, boundProjectI
  * A CallHost limited to one project. The editor's own tools still run unmodified, but every read
  * and write is checked against the bound id; there is no project creation and no export sink.
  */
-export function scopedCallHost(boundProjectId: string, storage: ProjectStorage, origin = currentOrigin()): CallHost {
+export function scopedCallHost(boundProjectId: string, storage: ProjectStorage, origin = currentOrigin(), readOnly = false): CallHost {
   const wrong = (): never => {
     throw new Error("This temporary link is limited to the open project.")
   }
@@ -267,9 +283,9 @@ export function scopedCallHost(boundProjectId: string, storage: ProjectStorage, 
     load: async (id: string) => (id === boundProjectId ? storage.load(boundProjectId) : null),
     create: async (_record: ProjectRecord): Promise<{ id: string }> => wrong(),
     push: async (id: string, batch: Parameters<ProjectStorage["push"]>[1]): Promise<PushOutcome> =>
-      id === boundProjectId ? storage.push(boundProjectId, batch) : { ok: false, reason: "forbidden" },
+      id === boundProjectId && !readOnly ? storage.push(boundProjectId, batch) : { ok: false, reason: "forbidden" },
     replace: async (id: string, baseRevision: number, record: ProjectRecord): Promise<SaveOutcome> =>
-      id === boundProjectId ? storage.replace(boundProjectId, baseRevision, record) : { ok: false, reason: "forbidden" },
+      id === boundProjectId && !readOnly ? storage.replace(boundProjectId, baseRevision, record) : { ok: false, reason: "forbidden" },
   }
   return {
     projects,
@@ -332,6 +348,7 @@ export interface ExecuteAgentToolOptions {
   projectId: string
   name: string
   args: unknown
+  readOnly?: boolean
   storage?: ProjectStorage
   signal?: AbortSignal
   origin?: string
@@ -342,14 +359,15 @@ export async function executeAgentTool({
   projectId,
   name,
   args,
+  readOnly = false,
   storage = serverProjectStorage(),
   signal,
   origin = currentOrigin(),
 }: ExecuteAgentToolOptions): Promise<AgentBridgeToolResult> {
   installScope()
-  const scoped = scopeAgentToolArgs(name, args, projectId)
+  const scoped = scopeAgentToolArgs(name, args, projectId, readOnly)
   if (!scoped.ok) return { result: `Error: ${scoped.error}`, isError: true }
-  const host = scopedCallHost(projectId, storage, origin)
+  const host = scopedCallHost(projectId, storage, origin, readOnly)
   try {
     const result = await callTool(host, name, scoped.args, signal)
     return normalizeCallToolResult(result)
@@ -370,6 +388,7 @@ interface ActiveRun {
   after: number
   expiresAt: number
   ttlMs: number
+  readOnly: boolean
   stopped: boolean
   pollTimer: ReturnType<typeof setTimeout> | null
   heartbeatTimer: ReturnType<typeof setTimeout> | null
@@ -526,6 +545,7 @@ async function createSessionFor(project: { id: string; name: string; description
     if (existing.projectId === project.id && existing.sessionId === null) return
     stopActiveRun("project-changed", "idle")
   }
+  const readOnly = useProjectStore.getState().role === "viewer"
   const run: ActiveRun = {
     projectId: project.id,
     generation: ++generation,
@@ -535,6 +555,7 @@ async function createSessionFor(project: { id: string; name: string; description
     after: 0,
     expiresAt: 0,
     ttlMs: 40_000,
+    readOnly,
     stopped: false,
     pollTimer: null,
     heartbeatTimer: null,
@@ -546,7 +567,7 @@ async function createSessionFor(project: { id: string; name: string; description
     response = await fetch("/api/agent/sessions", {
       method: "POST",
       headers: { "content-type": "application/json" },
-      body: JSON.stringify({ projectId: project.id }),
+      body: JSON.stringify({ projectId: project.id, readOnly }),
       signal: run.controller.signal,
       cache: "no-store",
     })
@@ -595,6 +616,7 @@ async function createSessionFor(project: { id: string; name: string; description
   run.sessionId = created.id
   run.expiresAt = created.expiresAt
   run.ttlMs = created.ttlMs
+  run.readOnly = created.readOnly === true || readOnly
   const origin = currentOrigin()
   setState((state) => bridgeStateOnCreated(state, created, origin))
   installLifecycleListeners()
@@ -648,14 +670,16 @@ async function pollOnce(run: ActiveRun) {
     const body = (await response.json()) as {
       requests?: AgentBridgeRequest[]
       expiresAt?: number
+      readOnly?: boolean
       activity?: Partial<AgentBridgeActivity>
     }
     if (run.stopped || active !== run) return
     if (typeof body.expiresAt === "number") run.expiresAt = body.expiresAt
+    if (typeof body.readOnly === "boolean") run.readOnly = body.readOnly
     const requests = Array.isArray(body.requests) ? body.requests : []
     const pending = Math.max(requests.length, typeof body.activity?.pendingRequests === "number" ? body.activity.pendingRequests : 0)
     const activity: Partial<AgentBridgeActivity> = { ...(body.activity ?? {}), pendingRequests: pending }
-    setState((state) => bridgeStateOnActivity(state, activity, run.expiresAt))
+    setState((state) => bridgeStateOnActivity(state, activity, run.expiresAt, Date.now(), run.readOnly))
     for (const request of requests) {
       if (run.stopped || active !== run) return
       run.after = Math.max(run.after, request.seq)
@@ -671,6 +695,7 @@ async function pollOnce(run: ActiveRun) {
         projectId: run.projectId,
         name: request.name,
         args: request.args,
+        readOnly: run.readOnly || useProjectStore.getState().role === "viewer",
         signal: run.controller.signal,
       })
       if (run.stopped || active !== run) return
@@ -727,9 +752,10 @@ async function heartbeatOnce(run: ActiveRun) {
       return
     }
     if (response.ok) {
-      const body = (await response.json()) as { expiresAt?: number; activity?: Partial<AgentBridgeActivity> }
+      const body = (await response.json()) as { expiresAt?: number; readOnly?: boolean; activity?: Partial<AgentBridgeActivity> }
       if (typeof body.expiresAt === "number") run.expiresAt = body.expiresAt
-      setState((state) => bridgeStateOnActivity(state, body.activity, run.expiresAt))
+      if (typeof body.readOnly === "boolean") run.readOnly = body.readOnly
+      setState((state) => bridgeStateOnActivity(state, body.activity, run.expiresAt, Date.now(), run.readOnly))
     }
   } catch {
     // pollOnce decides when the session is past its expiry

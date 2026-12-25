@@ -6,6 +6,7 @@ import { supplierParts, type PartsIndexSource } from "../ai/supplierParts"
 import { draftFromIndexPart } from "../model/indexPart"
 import { checkPlacedPart, type PlacedPartCheck } from "../model/placedPartCheck"
 import { partNumberKey } from "../model/supplier/partNumber"
+import { agentBridgeCapability } from "../store/agentBridge"
 import { projectApi } from "../store/projectStore"
 import { addPart, indexFailureLine, isWildcardOf, matchNote, packageLabel, panelChecks, worthChecking, type Picker } from "./partSearch"
 
@@ -148,6 +149,7 @@ interface IndexResultsProps {
 }
 
 export function IndexResults({ found, offset, active, busy, error, onHover, onPlace }: IndexResultsProps) {
+  const bridge = !!agentBridgeCapability()
   return (
     <section className="mt-2" aria-label="Parts database">
       <h3 className="flex items-center gap-1 px-1.5 pb-1 pt-2 text-[12px] font-[650] text-ink-2">
@@ -193,10 +195,15 @@ export function IndexResults({ found, offset, active, busy, error, onHover, onPl
       )}
       {found.attribution.map((line) => (
         <p key={line} className="px-1.5 pt-1 text-[10.5px] leading-snug text-ink-3">
-          {line}{" "}
-          <a href="/credits" target="_blank" rel="noreferrer" className="underline hover:text-ink-2">
-            Credits
-          </a>
+          {line}
+          {!bridge && (
+            <>
+              {" "}
+              <a href="/credits" target="_blank" rel="noreferrer" className="underline hover:text-ink-2">
+                Credits
+              </a>
+            </>
+          )}
         </p>
       ))}
     </section>

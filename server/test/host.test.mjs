@@ -25,18 +25,20 @@ function freePort() {
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
 
-async function startServer({ dataDir, port, mcpEnabled = "true", extraEnv = {} }) {
+async function startServer({ dataDir, port, mcpEnabled, extraEnv = {} }) {
+  const env = {
+    ...process.env,
+    DATA_DIR: dataDir,
+    WEB_DIR,
+    PORT: String(port),
+    BIND: "127.0.0.1",
+    ...extraEnv,
+  }
+  delete env.MCP_ENABLED
+  if (mcpEnabled !== undefined) env.MCP_ENABLED = mcpEnabled
   const child = spawn(process.execPath, [SERVER], {
     cwd: ROOT,
-    env: {
-      ...process.env,
-      DATA_DIR: dataDir,
-      WEB_DIR,
-      PORT: String(port),
-      BIND: "127.0.0.1",
-      MCP_ENABLED: mcpEnabled,
-      ...extraEnv,
-    },
+    env,
     stdio: ["ignore", "pipe", "pipe"],
   })
   let logs = ""
@@ -124,6 +126,24 @@ async function main() {
   const dataDir = await mkdtemp(path.join(os.tmpdir(), "pcb-editor-test-"))
   let server
   try {
+    // Default stack: MCP is off unless explicitly enabled.
+    const defaultPort = await freePort()
+    server = await startServer({ dataDir, port: defaultPort })
+    const healthDefault = await jsonRequest(`${server.base}/api/health`)
+    assert.equal(healthDefault.status, 200)
+    assert.equal(healthDefault.body.status, "ok")
+    assert.equal(healthDefault.body.mcpEnabled, false)
+    const mcpDefault = await mcp(server.base, "initialize", {
+      protocolVersion: "2024-11-05",
+      capabilities: {},
+      clientInfo: { name: "host-test", version: "0.0.1" },
+    })
+    assert.equal(mcpDefault.status, 404)
+    assert.match(server.logs(), /MCP endpoint disabled/)
+    await server.stop()
+    server = null
+    check("MCP default off returns 404 and health mcpEnabled false")
+
     const port = await freePort()
     server = await startServer({ dataDir, port, mcpEnabled: "true" })
     const { base } = server
@@ -348,6 +368,7 @@ async function main() {
     assert.ok(agentSession.token)
     assert.equal(agentSession.path, `/agent/${agentSession.token}`)
     assert.deepEqual(agentSession.project, { id, name: "Test Board Renamed", description: "Replaced over MCP" })
+    assert.equal(agentSession.readOnly, false)
     assert.ok(agentSession.expiresAt > Date.now())
     assert.ok(agentSession.ttlMs >= 250)
     check("agent session create validation and response")
@@ -362,14 +383,17 @@ async function main() {
     const root = await agentGet(agentSession.path)
     assert.equal(root.status, 200)
     assert.equal(root.body.project.id, id)
+    assert.equal(root.body.readOnly, false)
     assert.equal(root.body.scope.onlyProject, true)
+    assert.equal(root.body.scope.readOnly, false)
     assert.match(root.body.scope.summary, new RegExp(id))
+    assert.match(root.body.instructions, /POST \/tools\/read_guide \{"topic":"design"\}/)
     assert.equal(typeof root.body.expiresAt, "string")
     assert.ok(root.body.endpoints.some((e) => e.path.endsWith("/project")))
     assert.ok(root.body.endpoints.some((e) => e.path.endsWith("/tools")))
     const examplesText = root.body.examples.join("\n")
     assert.match(examplesText, /curl/)
-    for (const name of ["look", "get_wiring", "search_parts", "run_checks", "get_design"]) assert.match(examplesText, new RegExp(name))
+    for (const name of ["look", "get_wiring", "search_parts", "run_checks", "get_design", "read_guide"]) assert.match(examplesText, new RegExp(name))
     assert.match(root.body.instructions, /project/i)
     const rootMarkdown = await agentGet(agentSession.path, { accept: "text/markdown" })
     assert.equal(rootMarkdown.status, 200)
@@ -390,8 +414,10 @@ async function main() {
     const toolsRead = await agentGet(`${agentSession.path}/tools`)
     assert.equal(toolsRead.status, 200)
     const toolNames = toolsRead.body.tools.map((t) => t.name)
-    for (const name of ["look", "get_design", "get_wiring", "search_parts", "run_checks", "simulate", "update_project"]) assert.ok(toolNames.includes(name), `tool ${name} should be listed`)
-    for (const name of ["list_projects", "create_project", "delete_project", "export_files", "read_guide"]) assert.ok(!toolNames.includes(name), `tool ${name} should not be listed`)
+    for (const name of ["look", "get_design", "get_wiring", "search_parts", "run_checks", "simulate", "update_project", "read_guide"]) assert.ok(toolNames.includes(name), `tool ${name} should be listed`)
+    for (const name of ["list_projects", "create_project", "delete_project", "export_files"]) assert.ok(!toolNames.includes(name), `tool ${name} should not be listed`)
+    const listedGuide = toolsRead.body.tools.find((t) => t.name === "read_guide")
+    assert.equal(listedGuide.annotations.readOnlyHint, true)
     for (const t of toolsRead.body.tools) assert.ok(!("project_id" in (t.inputSchema.properties ?? {})), `${t.name} should strip project_id`)
     check("agent project read, changes and tool catalogue")
 
@@ -429,7 +455,7 @@ async function main() {
     assert.equal(JSON.parse(otherRead.body.content).project.name, "Other Board")
     check("agent project replace with validation, revision and project id scope")
 
-    const adminCalls = ["list_projects", "create_project", "delete_project", "get_project", "replace_project", "export_files", "read_guide"]
+    const adminCalls = ["list_projects", "create_project", "delete_project", "get_project", "replace_project", "export_files"]
     for (const name of adminCalls) {
       const refused = await startAgentTool(agentSession.token, name, {})
       assert.equal(refused.status, 403, `${name} should be refused with 403`)
@@ -485,6 +511,20 @@ async function main() {
     assert.equal(activity.body.activity.pendingRequests, 0)
     check("agent fake client relay text and base64 image")
 
+    const pendingGuide = startAgentTool(agentSession.token, "read_guide", { topic: "design" })
+    const pollGuide = await waitForRequests(agentSession.id, lookRequest.seq)
+    assert.equal(pollGuide.body.requests.length, 1)
+    const guideRequest = pollGuide.body.requests[0]
+    assert.equal(guideRequest.name, "read_guide")
+    assert.equal(guideRequest.args.topic, "design")
+    assert.equal(guideRequest.args.project_id, id)
+    const guideResult = await agentPost(`/api/agent/sessions/${agentSession.id}/results/${guideRequest.id}`, { result: "GUIDE TEXT" })
+    assert.equal(guideResult.status, 200)
+    const guideResponse = await pendingGuide
+    assert.equal(guideResponse.status, 200)
+    assert.deepEqual(await guideResponse.json(), { result: "GUIDE TEXT" })
+    check("agent read_guide relays on the link")
+
     const pendingBeforeRevoke = startAgentTool(agentSession.token, "run_checks", {})
     const revokePoll = await waitForRequests(agentSession.id, lookRequest.seq)
     assert.equal(revokePoll.body.requests.length, 1)
@@ -499,6 +539,88 @@ async function main() {
     assert.equal((await agentGet(`/api/agent/sessions/${agentSession.id}/requests?after=0`)).status, 410)
     assert.equal((await agentPost(`/api/agent/sessions/${agentSession.id}/heartbeat`)).status, 410)
     check("agent revoke ends token and fails pending calls")
+
+    const badReadOnly = await agentPost("/api/agent/sessions", { projectId: id, readOnly: "yes" })
+    assert.equal(badReadOnly.status, 400)
+    const readOnlyResponse = await agentPost("/api/agent/sessions", { projectId: id, readOnly: true })
+    assert.equal(readOnlyResponse.status, 200)
+    const readOnlySession = readOnlyResponse.body
+    assert.equal(readOnlySession.readOnly, true)
+    const roHeartbeat = await agentPost(`/api/agent/sessions/${readOnlySession.id}/heartbeat`)
+    assert.equal(roHeartbeat.status, 200)
+    assert.equal(roHeartbeat.body.readOnly, true)
+    const roRoot = await agentGet(readOnlySession.path)
+    assert.equal(roRoot.status, 200)
+    assert.equal(roRoot.body.readOnly, true)
+    assert.equal(roRoot.body.scope.readOnly, true)
+    assert.match(roRoot.body.scope.summary, /read-only/i)
+    assert.match(roRoot.body.instructions, /read-only/i)
+    assert.match(roRoot.body.instructions, /POST \/tools\/read_guide \{"topic":"design"\}/)
+    assert.ok(!roRoot.body.endpoints.some((e) => e.method === "PUT" && e.path.endsWith("/project")))
+    assert.match(roRoot.body.examples.join("\n"), /read_guide/)
+    const roTools = await agentGet(`${readOnlySession.path}/tools`)
+    assert.equal(roTools.status, 200)
+    assert.equal(roTools.body.readOnly, true)
+    const roNames = roTools.body.tools.map((t) => t.name).sort()
+    assert.deepEqual(roNames, ["get_design", "get_wiring", "look", "read_guide", "run_checks", "search_parts", "simulate"])
+    for (const t of roTools.body.tools) assert.equal(t.annotations.readOnlyHint, true, `${t.name} should be read-only`)
+    const roProject = await agentGet(`${readOnlySession.path}/project`)
+    assert.equal(roProject.status, 200)
+    assert.equal(roProject.body.id, id)
+    const roChanges = await agentGet(`${readOnlySession.path}/changes?after=4`)
+    assert.equal(roChanges.status, 200)
+    for (const name of ["update_project", "add_component", "remove_component", "connect", "layout_pcb"]) {
+      const refused = await startAgentTool(readOnlySession.token, name, name === "update_project" ? { name: "Nope" } : {})
+      assert.equal(refused.status, 403, `${name} should be refused on a read-only link`)
+      const body = await refused.json()
+      assert.match(body.error, /read-only/i)
+    }
+    const roPut = await jsonRequest(`${base}${readOnlySession.path}/project`, {
+      method: "PUT",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ content: editedContent, name: "Nope" }),
+    })
+    assert.equal(roPut.status, 403)
+    const roPost = await jsonRequest(`${base}${readOnlySession.path}/project`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ content: editedContent, name: "Nope" }),
+    })
+    assert.equal(roPost.status, 403)
+    assert.equal((await jsonRequest(`${base}/api/projects/${id}`)).body.revision, 5)
+
+    const roDesign = startAgentTool(readOnlySession.token, "get_design", {})
+    const roPoll = await waitForRequests(readOnlySession.id, 0)
+    assert.equal(roPoll.body.requests.length, 1)
+    const roDesignRequest = roPoll.body.requests[0]
+    assert.equal(roDesignRequest.name, "get_design")
+    assert.equal(roDesignRequest.args.project_id, id)
+    assert.equal((await agentPost(`/api/agent/sessions/${readOnlySession.id}/results/${roDesignRequest.id}`, { result: "READ ONLY DESIGN" })).status, 200)
+    const roDesignResponse = await roDesign
+    assert.equal(roDesignResponse.status, 200)
+    assert.deepEqual(await roDesignResponse.json(), { result: "READ ONLY DESIGN" })
+
+    const roGuide = startAgentTool(readOnlySession.token, "read_guide", { topic: "design" })
+    const roGuidePoll = await waitForRequests(readOnlySession.id, roDesignRequest.seq)
+    assert.equal(roGuidePoll.body.requests.length, 1)
+    const roGuideRequest = roGuidePoll.body.requests[0]
+    assert.equal(roGuideRequest.name, "read_guide")
+    assert.equal(roGuideRequest.args.topic, "design")
+    assert.equal((await agentPost(`/api/agent/sessions/${readOnlySession.id}/results/${roGuideRequest.id}`, { result: "READ ONLY GUIDE" })).status, 200)
+    const roGuideResponse = await roGuide
+    assert.equal(roGuideResponse.status, 200)
+    assert.deepEqual(await roGuideResponse.json(), { result: "READ ONLY GUIDE" })
+
+    const roLook = startAgentTool(readOnlySession.token, "look", { target: "schematic" })
+    const roLookPoll = await waitForRequests(readOnlySession.id, roGuideRequest.seq)
+    assert.equal(roLookPoll.body.requests.length, 1)
+    const roLookRequest = roLookPoll.body.requests[0]
+    assert.equal(roLookRequest.name, "look")
+    assert.equal((await agentPost(`/api/agent/sessions/${readOnlySession.id}/results/${roLookRequest.id}`, { result: "READ ONLY LOOK" })).status, 200)
+    const roLookResponse = await roLook
+    assert.equal(roLookResponse.status, 200)
+    assert.deepEqual(await roLookResponse.json(), { result: "READ ONLY LOOK" })
+    check("agent read-only session lists/runs read tools and refuses edits")
 
     const sessionOne = (await agentPost("/api/agent/sessions", { projectId: id })).body
     const sessionTwo = (await agentPost("/api/agent/sessions", { projectId: otherId })).body
@@ -554,7 +676,7 @@ async function main() {
     check("REST/MCP delete")
 
     await server.stop()
-    for (const value of ["false", "0"]) {
+    for (const value of ["false", "0", "yes"]) {
       const port3 = await freePort()
       server = await startServer({ dataDir, port: port3, mcpEnabled: value })
       const healthOff = await jsonRequest(`${server.base}/api/health`)
@@ -576,6 +698,7 @@ async function main() {
       server = await startServer({
         dataDir: shortData,
         port: timeoutPort,
+        mcpEnabled: "1",
         extraEnv: { AGENT_SESSION_TTL_MS: "5000", AGENT_TOOL_TIMEOUT_MS: "150" },
       })
       const timeoutBase = server.base
@@ -600,6 +723,7 @@ async function main() {
       server = await startServer({
         dataDir: shortData,
         port: expiryPort,
+        mcpEnabled: "true",
         extraEnv: { AGENT_SESSION_TTL_MS: "300", AGENT_TOOL_TIMEOUT_MS: "5000" },
       })
       const expiryBase = server.base

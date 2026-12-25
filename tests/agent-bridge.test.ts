@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it } from "vitest"
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import {
   agentBridgeToolAllowed,
   agentLink,
@@ -12,11 +12,15 @@ import {
   executeAgentTool,
   initialAgentBridgeState,
   normalizeCallToolResult,
+  openAgents,
+  resetAgentBridgeForTests,
   scopeAgentToolArgs,
   scopedCallHost,
+  useAgentBridge,
 } from "../web/agentBridge"
 import { addComponent, createProject } from "../src/model/ops"
 import { setLookRenderer, type Board3dView, type LookImage, type LookRenderer } from "../src/ai/vision/encode"
+import { projectApi } from "../src/store/projectStore"
 import { projectRecord, type OutgoingBatch, type ProjectRecord, type ProjectStorage, type StoredProject } from "../src/store/storage"
 import { serializeProject } from "../src/model/projectFile"
 import type { Project } from "../src/model/types"
@@ -94,11 +98,11 @@ function storedBoard(id = "p-1", name = "Agent Board") {
 }
 
 describe("temporary agent capability", () => {
-  it("allows project tools and excludes admin, export and guide tools", () => {
-    for (const name of ["look", "get_design", "get_wiring", "search_parts", "run_checks", "simulate", "add_component", "update_project"]) {
+  it("allows project tools including read_guide, and excludes admin and export tools", () => {
+    for (const name of ["look", "get_design", "get_wiring", "search_parts", "run_checks", "simulate", "add_component", "update_project", "read_guide"]) {
       expect(agentBridgeToolAllowed(name), name).toBe(true)
     }
-    for (const name of ["list_projects", "create_project", "delete_project", "export_files", "read_guide"]) {
+    for (const name of ["list_projects", "create_project", "delete_project", "export_files"]) {
       expect(agentBridgeToolAllowed(name), name).toBe(false)
     }
     expect(agentBridgeToolAllowed("not_a_tool")).toBe(false)
@@ -113,6 +117,10 @@ describe("temporary agent capability", () => {
       ok: true,
       args: { name: "Renamed", project_id: "p-1" },
     })
+    expect(scopeAgentToolArgs("read_guide", { topic: "design" }, "p-1")).toEqual({
+      ok: true,
+      args: { topic: "design", project_id: "p-1" },
+    })
     expect(scopeAgentToolArgs("get_design", { project_id: "p-2" }, "p-1")).toEqual({
       ok: false,
       status: 403,
@@ -121,6 +129,15 @@ describe("temporary agent capability", () => {
     expect(scopeAgentToolArgs("get_design", [], "p-1")).toEqual({ ok: false, status: 400, error: "Tool arguments must be a JSON object." })
     expect(scopeAgentToolArgs("list_projects", {}, "p-1")).toMatchObject({ ok: false, status: 403 })
     expect(scopeAgentToolArgs("nope", {}, "p-1")).toMatchObject({ ok: false, status: 404 })
+  })
+
+  it("refuses mutating tools on a read-only link and allows the read tools and read_guide", () => {
+    for (const name of ["get_design", "get_wiring", "search_parts", "run_checks", "simulate", "look", "read_guide"]) {
+      expect(scopeAgentToolArgs(name, {}, "p-1", true), name).toMatchObject({ ok: true })
+    }
+    for (const name of ["add_component", "update_project", "connect", "layout_pcb", "remove_component"]) {
+      expect(scopeAgentToolArgs(name, {}, "p-1", true), name).toMatchObject({ ok: false, status: 403, error: expect.stringMatching(/read-only/) })
+    }
   })
 
   it("makes a host that cannot list, create or write another project, or export", () => {
@@ -135,6 +152,11 @@ describe("temporary agent capability", () => {
       await expect(host.projects.create({ name: "New", description: "", componentCount: 0, content: "{}", formatVersion: 1 })).rejects.toThrow(/limited to the open project/)
       expect(await host.projects.push("p-2", { clientId: "c", batch: 1, changes: [], formatVersion: 1, componentCount: 0 })).toEqual({ ok: false, reason: "forbidden" })
       expect(await host.projects.replace("p-2", 1, { name: "New", description: "", componentCount: 0, content: "{}", formatVersion: 1 })).toEqual({ ok: false, reason: "forbidden" })
+      expect(board.pushes).toHaveLength(0)
+      expect(board.replaces).toHaveLength(0)
+      const readOnlyHost = scopedCallHost(board.id, board.storage, "https://example.test/", true)
+      expect(await readOnlyHost.projects.push(board.id, { clientId: "c", batch: 2, changes: [], formatVersion: 1, componentCount: 0 })).toEqual({ ok: false, reason: "forbidden" })
+      expect(await readOnlyHost.projects.replace(board.id, 1, { name: "New", description: "", componentCount: 0, content: "{}", formatVersion: 1 })).toEqual({ ok: false, reason: "forbidden" })
       expect(board.pushes).toHaveLength(0)
       expect(board.replaces).toHaveLength(0)
     })()
@@ -158,17 +180,18 @@ describe("temporary agent session state", () => {
 
     const created = bridgeStateOnCreated(
       started,
-      { id: "s-1", token: "tok", path: "/agent/tok", project, expiresAt: 5_000, ttlMs: 40_000 },
+      { id: "s-1", token: "tok", path: "/agent/tok", project, readOnly: true, expiresAt: 5_000, ttlMs: 40_000 },
       "https://example.test/",
       1_000,
     )
     expect(created.phase).toBe("active")
-    expect(created.session).toMatchObject({ id: "s-1", token: "tok", link: "https://example.test/agent/tok", projectId: "p-1" })
+    expect(created.session).toMatchObject({ id: "s-1", token: "tok", link: "https://example.test/agent/tok", projectId: "p-1", readOnly: true })
     expect(created.session?.expiresAt).toBe(5_000)
     expect(bridgeStatusLabel(created)).toBe("Waiting for an agent")
 
     const working = bridgeStateOnActivity(created, { agentCalls: 3, pendingRequests: 1 }, 9_000, 2_000)
     expect(working.session?.expiresAt).toBe(9_000)
+    expect(working.session?.readOnly).toBe(true)
     expect(working.activity).toMatchObject({ agentCalls: 3, pendingRequests: 1 })
     expect(bridgeStatusLabel(working)).toBe("Agent working…")
     const connected = bridgeStateOnActivity(created, { agentCalls: 3, pendingRequests: 0 }, 9_000, 2_000)
@@ -197,6 +220,55 @@ describe("temporary agent session state", () => {
     expect(other.session).toBeNull()
     expect(bridgeStateOnProjectChanged(created, null)).toMatchObject({ phase: "idle", projectId: null, session: null })
     expect(initialAgentBridgeState().phase).toBe("idle")
+  })
+
+  it("sends readOnly for a viewer project and keeps it through polling", async () => {
+    resetAgentBridgeForTests()
+    const project = createProject("Read only board")
+    projectApi().open(project, { revision: 1, role: "viewer" })
+    const calls: { url: string; init?: RequestInit }[] = []
+    vi.stubGlobal("fetch", async (url: string, init?: RequestInit) => {
+      calls.push({ url: String(url), init })
+      const expiresAt = Date.now() + 40_000
+      if (String(url) === "/api/agent/sessions" && init?.method === "POST") {
+        return Response.json({
+          id: "s-ro",
+          token: "tok-ro",
+          path: "/agent/tok-ro",
+          project: { id: project.id, name: project.name, description: "" },
+          readOnly: true,
+          expiresAt,
+          ttlMs: 40_000,
+        })
+      }
+      if (String(url).includes("/requests")) {
+        return Response.json({
+          status: "active",
+          requests: [],
+          readOnly: true,
+          expiresAt,
+          ttlMs: 40_000,
+          activity: { agentCalls: 0, lastAgentCallAt: null, lastClientPollAt: Date.now(), lastHeartbeatAt: null, lastToolAt: null, pendingRequests: 0 },
+        })
+      }
+      if (String(url).includes("/heartbeat")) return Response.json({ status: "active", readOnly: true, expiresAt, ttlMs: 40_000, activity: {} })
+      if (String(url).includes("/revoke")) return Response.json({ ok: true })
+      return Response.json({})
+    })
+    try {
+      openAgents()
+      await vi.waitFor(() => expect(useAgentBridge.getState().phase).toBe("active"))
+      const post = calls.find((c) => c.url === "/api/agent/sessions")
+      expect(post).toBeTruthy()
+      expect(JSON.parse(String(post!.init?.body))).toEqual({ projectId: project.id, readOnly: true })
+      expect(useAgentBridge.getState().session?.readOnly).toBe(true)
+      await vi.waitFor(() => expect(useAgentBridge.getState().activity.lastClientPollAt).not.toBeNull())
+      expect(useAgentBridge.getState().session?.readOnly).toBe(true)
+    } finally {
+      resetAgentBridgeForTests()
+      vi.unstubAllGlobals()
+      projectApi().close()
+    }
   })
 
   it("builds the link and a short prompt naming the project and temporary scope", () => {
@@ -254,6 +326,25 @@ describe("the editor's tools behind the temporary link", () => {
     const checks = await executeAgentTool({ projectId: board.id, name: "run_checks", args: {}, storage: board.storage })
     expect(checks.isError).toBeUndefined()
     expect(checks.result.length).toBeGreaterThan(0)
+    const guide = await executeAgentTool({ projectId: board.id, name: "read_guide", args: { topic: "design" }, storage: board.storage })
+    expect(guide.isError).toBeUndefined()
+    expect(guide.result).toMatch(/How designs work here/)
+  })
+
+  it("runs read tools and read_guide on a read-only link, and refuses edits and mutations", async () => {
+    const board = storedBoard()
+    const design = await executeAgentTool({ projectId: board.id, name: "get_design", args: {}, readOnly: true, storage: board.storage })
+    expect(design.isError).toBeUndefined()
+    const guide = await executeAgentTool({ projectId: board.id, name: "read_guide", args: { topic: "design" }, readOnly: true, storage: board.storage })
+    expect(guide.isError).toBeUndefined()
+    const added = await executeAgentTool({ projectId: board.id, name: "add_component", args: { part_id: "resistor" }, readOnly: true, storage: board.storage })
+    expect(added.isError).toBe(true)
+    expect(added.result).toMatch(/read-only/)
+    const renamed = await executeAgentTool({ projectId: board.id, name: "update_project", args: { name: "Nope" }, readOnly: true, storage: board.storage })
+    expect(renamed.isError).toBe(true)
+    expect(renamed.result).toMatch(/read-only/)
+    expect(board.pushes).toHaveLength(0)
+    expect(board.replaces).toHaveLength(0)
   })
 
   it("edits the bound project and refuses another project or an admin tool", async () => {

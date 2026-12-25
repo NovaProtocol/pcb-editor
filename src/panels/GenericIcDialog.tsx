@@ -254,14 +254,14 @@ export function GenericIcDialog({ onClose }: { onClose: () => void }) {
               <p className="mt-1">
                 Symbol:{" "}
                 {preview.symbol
-                  ? `${preview.symbol.pinCount} pin(s), ${preview.symbol.left} left and ${preview.symbol.right} right`
+                  ? `${preview.symbol.pinCount} ${preview.symbol.pinCount === 1 ? "pin" : "pins"}, ${preview.symbol.left} left and ${preview.symbol.right} right`
                   : "not available"}
               </p>
               <p>
                 Footprint: <span className="mono">{preview.footprint || "none"}</span>
                 {preview.check
                   ? preview.check.ok
-                    ? `, ${preview.check.padNumbers.length} pad(s), pins 1..${preview.pinCount} matched`
+                    ? `, ${preview.check.padNumbers.length} ${preview.check.padNumbers.length === 1 ? "pad" : "pads"}, pins 1..${preview.pinCount} matched`
                     : ", pads do not match the pin count"
                   : ""}
               </p>

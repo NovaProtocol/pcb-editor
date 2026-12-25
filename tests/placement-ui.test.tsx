@@ -7,6 +7,7 @@ import { zoneHit } from "../src/editor/pcb/zoneEditing"
 import { defaultPlacement } from "../src/model/placementAreas"
 import { Inspector, parseClasses } from "../src/panels/Inspector"
 import { ZoneInspector } from "../src/panels/ZonePanels"
+import { connectAgentBridge } from "../src/store/agentBridge"
 import { projectApi } from "../src/store/projectStore"
 import { uiApi } from "../src/store/uiStore"
 import { choose, valueOf } from "./dropdown"
@@ -36,6 +37,7 @@ beforeEach(() => {
   root = createRoot(host)
 })
 afterEach(() => {
+  connectAgentBridge(null)
   act(() => root.unmount())
   host.remove()
   uiApi().clearSelection()
@@ -96,6 +98,17 @@ describe("the placement area", () => {
     choose("Placement target kind", "none")
     expect(zone().placement).toBeUndefined()
     expect(zone().keepout).toEqual({})
+  })
+
+  it("says Layout keeps them in on the web bridge, and Layout and Sakura keep them in on desktop", () => {
+    const p = open()
+    connectAgentBridge({ Panel: () => null, Pill: () => null, open: () => {}, toggle: () => {} })
+    mount(<ZoneInspector project={p} zone={p.zones[0]} />)
+    expect(document.body.textContent).toContain("Layout keeps them in.")
+    expect(document.body.textContent).not.toContain("Layout keep them in.")
+    connectAgentBridge(null)
+    mount(<ZoneInspector project={p} zone={p.zones[0]} />)
+    expect(document.body.textContent).toContain("Layout and Sakura keep them in.")
   })
 
   it("is picked by its edge only, so the parts and the board's edge inside it stay in reach; a keepout is also picked by its inside", () => {

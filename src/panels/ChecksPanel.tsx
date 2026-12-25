@@ -9,6 +9,7 @@ import { ignoreCheck, restoreCheck, splitIgnored, type ErcFinding } from "../mod
 import { needsCheck, partFindings } from "../model/partChecks"
 import type { DrcViolation, PcbAnalysis } from "../model/pcb"
 import type { Project } from "../model/types"
+import { agentBridgeCapability } from "../store/agentBridge"
 import { getConnectivity, getErc, getLiveAnalysis, peekPcbAnalysis, useConnectivity, useErc, useFillTick, usePcbAnalysis } from "../store/analysis"
 import { projectApi, useProjectStore } from "../store/projectStore"
 import { uiApi, useUi } from "../store/uiStore"
@@ -119,9 +120,11 @@ export function checksOf(project: Project, conn: SchematicConnectivity, pcb: Pcb
   }
   // Project parts: where their pinout and land came from, and whether a supplier contradicts
   // them. First among their severity: one unverified part outweighs its unconnected pins.
+  const bridge = !!agentBridgeCapability()
   const parts: CheckItem[] = partFindings(project).map((f) => {
+    const message = bridge ? f.message.replace(/\bSakura\b/g, "The editor") : f.message
     const ats = project.components.filter((c) => f.componentIds.includes(c.id)).map((c) => ({ x: c.sch.x, y: c.sch.y }))
-    return { id: `part:${f.partId}:${f.message}`, severity: f.severity, message: f.message, where: "schematic", at: ats[0] ?? null, ats, count: 1, ...(f.trust && { trustPart: f.partId }) }
+    return { id: `part:${f.partId}:${message}`, severity: f.severity, message, where: "schematic", at: ats[0] ?? null, ats, count: 1, ...(f.trust && { trustPart: f.partId }) }
   })
   return [...parts, ...items].sort((a, b) => (a.severity === b.severity ? 0 : a.severity === "error" ? -1 : 1))
 }

@@ -9,7 +9,7 @@ services:
       DATA_DIR: /data
       PORT: "7096"
       BIND: 0.0.0.0
-      MCP_ENABLED: ${MCP_ENABLED:-true}
+      MCP_ENABLED: ${MCP_ENABLED:-false}
       AGENT_SESSION_TTL_MS: ${AGENT_SESSION_TTL_MS:-40000}
       AGENT_TOOL_TIMEOUT_MS: ${AGENT_TOOL_TIMEOUT_MS:-60000}
     volumes:

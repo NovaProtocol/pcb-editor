@@ -1,6 +1,7 @@
 import { ArrowUpRight, Sparkles, X } from "lucide-react"
 import { useEffect, useRef } from "react"
 import { managedAiHost } from "../ai/managedAi"
+import { agentBridgeCapability } from "../store/agentBridge"
 import { OwnAiNotice } from "./OwnAiNotice"
 
 /** A shake, for each send while the offer is already open. */
@@ -24,6 +25,7 @@ export function ProOffer({ sends, onClose }: { sends: number; onClose: () => voi
     if (sends < 2 || matchMedia("(prefers-reduced-motion: reduce)").matches) return
     ref.current?.animate(SHAKE, { duration: 320, easing: "ease-out" })
   }, [sends])
+  if (agentBridgeCapability()) return null
 
   return (
     <div

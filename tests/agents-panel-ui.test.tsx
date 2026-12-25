@@ -1,0 +1,148 @@
+// @vitest-environment jsdom
+import { act, type ReactElement } from "react"
+import { createRoot, type Root } from "react-dom/client"
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
+import { createProject } from "../src/model/ops"
+import { projectApi } from "../src/store/projectStore"
+import { AgentsPanel } from "../web/AgentsPanel"
+import { initialAgentBridgeState, resetAgentBridgeForTests, useAgentBridge, type AgentBridgeSession } from "../web/agentBridge"
+
+// The temporary Agents panel: read-only scope is visible, copy feedback is announced and actionable,
+// and no link or token remains visible once sharing ends.
+
+;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
+
+let root: Root
+let host: HTMLElement
+const mount = (ui: ReactElement) => act(() => root.render(ui))
+const text = () => document.body.textContent ?? ""
+const button = (name: string | RegExp) => [...document.querySelectorAll("button")].find((b) => (typeof name === "string" ? b.textContent?.trim() === name : name.test(b.textContent ?? "")))
+const click = (el: Element | null | undefined) => act(() => void el!.dispatchEvent(new MouseEvent("click", { bubbles: true })))
+const status = (id: string) => document.getElementById(id)
+const sessionFor = (projectId: string, link: string, readOnly: boolean): AgentBridgeSession => ({
+  id: "s-1",
+  token: link.split("/").pop() ?? "tok",
+  link,
+  projectId,
+  readOnly,
+  expiresAt: Date.now() + 40_000,
+  ttlMs: 40_000,
+  startedAt: Date.now(),
+})
+
+const openProject = (role: "owner" | "viewer", name = "Shared board") => {
+  const project = createProject(name)
+  projectApi().open(project, { revision: 1, role })
+  return project
+}
+
+const activeState = (projectId: string, projectName: string, session: AgentBridgeSession) => ({
+  ...initialAgentBridgeState(),
+  phase: "active" as const,
+  projectId,
+  projectName,
+  session,
+  activity: { ...initialAgentBridgeState().activity, agentCalls: 1 },
+})
+
+beforeEach(() => {
+  host = document.createElement("div")
+  document.body.append(host)
+  root = createRoot(host)
+  resetAgentBridgeForTests()
+})
+afterEach(() => {
+  act(() => root.unmount())
+  host.remove()
+  resetAgentBridgeForTests()
+  projectApi().close()
+  vi.restoreAllMocks()
+})
+
+describe("the Agents panel", () => {
+  it("shows a view-only note before sharing and on an active read-only link", () => {
+    const project = openProject("viewer", "Viewer board")
+    mount(<AgentsPanel />)
+    expect(text()).toContain("View only:")
+    expect(text()).toContain("cannot edit it")
+    expect(button("Enable agents")).toBeTruthy()
+
+    projectApi().open(project, { revision: 1, role: "owner" })
+    const link = `${window.location.origin}/agent/secret-token`
+    useAgentBridge.getState().setState(activeState(project.id, project.name, sessionFor(project.id, link, true)))
+    mount(<AgentsPanel />)
+    expect(text()).toContain("View only:")
+    expect(text()).toContain("cannot edit, rename or replace it")
+    expect(button("Stop sharing")).toBeTruthy()
+    expect(button("Copy link")).toBeTruthy()
+  })
+
+  it("announces link and prompt copy success, then a visible actionable failure that selects the link", async () => {
+    const project = openProject("owner")
+    const link = `${window.location.origin}/agent/secret-token`
+    useAgentBridge.getState().setState(activeState(project.id, project.name, sessionFor(project.id, link, false)))
+    const writeText = vi.fn(async (_text: string) => {})
+    Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText } })
+    mount(<AgentsPanel />)
+    const line = status("agent-copy-status")
+    expect(line?.getAttribute("role")).toBe("status")
+    expect(line?.getAttribute("aria-live")).toBe("polite")
+
+    click(button("Copy link"))
+    await act(async () => {
+      await Promise.resolve()
+      await Promise.resolve()
+    })
+    expect(writeText).toHaveBeenCalledWith(link)
+    expect(line?.textContent).toBe("Link copied.")
+    expect(button("Copied")).toBeTruthy()
+
+    click(button("Copy prompt"))
+    await act(async () => {
+      await Promise.resolve()
+      await Promise.resolve()
+    })
+    expect(writeText).toHaveBeenLastCalledWith(expect.stringContaining("Read the instructions at"))
+    expect(line?.textContent).toBe("Prompt copied.")
+
+    writeText.mockRejectedValue(new Error("blocked"))
+    const execCommand = vi.fn(() => false)
+    Object.defineProperty(document, "execCommand", { configurable: true, value: execCommand })
+    click(button(/Copy link|Copied/))
+    await act(async () => {
+      await Promise.resolve()
+      await Promise.resolve()
+    })
+    const input = document.getElementById("agent-bridge-link") as HTMLInputElement
+    expect(line?.textContent).toBe("Couldn't copy. Select the link and copy it.")
+    expect(execCommand).toHaveBeenCalledWith("copy")
+    expect(document.activeElement).toBe(input)
+    expect(input.selectionStart).toBe(0)
+    expect(input.selectionEnd).toBe(link.length)
+
+    click(button(/Copy prompt|Copied/))
+    await act(async () => {
+      await Promise.resolve()
+      await Promise.resolve()
+    })
+    expect(line?.textContent).toBe("Couldn't copy the prompt. Select the link and copy it instead.")
+    expect(document.activeElement).toBe(input)
+  })
+
+  it("does not show the link or token after sharing ends", () => {
+    const project = openProject("owner")
+    const link = `${window.location.origin}/agent/secret-token`
+    useAgentBridge.getState().setState({
+      ...activeState(project.id, project.name, sessionFor(project.id, link, false)),
+      phase: "ended",
+      session: null,
+      endReason: "stopped",
+    })
+    mount(<AgentsPanel />)
+    expect(text()).toContain("Sharing was stopped.")
+    expect(text()).not.toContain("secret-token")
+    expect(text()).not.toContain("/agent/")
+    expect(document.getElementById("agent-bridge-link")).toBeNull()
+    expect(button("Enable agents")).toBeTruthy()
+  })
+})

@@ -42,7 +42,7 @@ describe("the Generic IC builder in the parts panel", () => {
     click(button("Generic IC"))
     expect(document.querySelector('[role="dialog"]')).toBeTruthy()
     expect(byLabel("Generic IC name")).toBeTruthy()
-    expect(text()).toContain("8 pin(s), 4 left and 4 right")
+    expect(text()).toContain("8 pins, 4 left and 4 right")
     // Fill optional props and custom pin names from the dialog.
     type(byLabel<HTMLInputElement>("Value")!, "NE555")
     type(byLabel<HTMLInputElement>("MPN")!, "NE555P")

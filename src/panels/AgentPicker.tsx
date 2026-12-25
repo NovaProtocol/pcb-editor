@@ -1,6 +1,7 @@
 import { Bot, Brain, Check, ChevronDown, Copy, Plus, Rabbit, RefreshCw, Search, ShieldOff, ShieldQuestionMark, Sparkles, X, type LucideIcon } from "lucide-react"
 import { useEffect, useId, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from "react"
 import { AGENT_ACCESS, agentChoice, agentModelKey, agentSource, DEFAULT_AGENT_ACCESS, SAKURA_AGENT, type AgentAccess, type AgentChoice, type AgentInfo, type AgentModel } from "../ai/agents"
+import { agentBridgeCapability } from "../store/agentBridge"
 import { useCopilot } from "../store/copilotStore"
 import { useProjectStore } from "../store/projectStore"
 import { useUi } from "../store/uiStore"
@@ -41,6 +42,7 @@ function choiceLabel(agent: AgentInfo, choice: AgentChoice): string {
 export function AgentPicker({ agents, current, disabled }: { agents: AgentInfo[]; current: AgentInfo | null; disabled: boolean }) {
   const settings = useUi((s) => s.settings)
   const choice = current ? agentChoice(current, settings) : null
+  if (agentBridgeCapability()) return null
   return (
     <>
       {current?.status === "ready" && choice ? <AccessMenu agent={current} access={choice.access} disabled={disabled} /> : null}

@@ -1,4 +1,5 @@
 import { CloudOff, Eye, Sparkles } from "lucide-react"
+import { agentBridgeCapability } from "../store/agentBridge"
 import { canFollow, distinctPeople, usePresence, type Collaborator } from "../store/presence"
 import { useProjectStore } from "../store/projectStore"
 import { Avatar } from "../ui/Avatar"
@@ -18,6 +19,7 @@ export function Collaborators() {
   const self = usePresence((s) => s.selfUserId)
   const following = usePresence((s) => s.following)
   const sessionId = useProjectStore((s) => s.sessionId)
+  const bridge = !!agentBridgeCapability()
   const people = distinctPeople(peers.filter((p) => p.userId !== self))
   if (!people.length) return null
   const shown = people.slice(0, MAX_FACES)
@@ -34,7 +36,7 @@ export function Collaborators() {
           <span className="-ml-1.5 flex size-7 items-center justify-center rounded-full bg-chrome-2 text-[11px] font-[650] text-ink-2 ring-2 ring-surface">+{more.length}</span>
         </Tooltip>
       )}
-      {working.length > 0 && <SakuraChip working={working} />}
+      {!bridge && working.length > 0 && <SakuraChip working={working} />}
     </div>
   )
 }
@@ -64,10 +66,11 @@ function SakuraChip({ working }: { working: Collaborator[] }) {
 }
 
 function Face({ peer, first, following, sessionId }: { peer: Collaborator; first: boolean; following: boolean; sessionId: string | null }) {
+  const bridge = !!agentBridgeCapability()
   const followsYou = !!sessionId && peer.state.following === sessionId
   const allowed = canFollow(peer, sessionId)
   const hint = [
-    peer.state.copilot ? `Sakura is working for them${peer.state.copilotLabel ? `: ${peer.state.copilotLabel}` : ""}` : WHERE[peer.state.view],
+    peer.state.copilot ? (bridge ? peer.state.copilotLabel || "Working" : `Sakura is working for them${peer.state.copilotLabel ? `: ${peer.state.copilotLabel}` : ""}`) : WHERE[peer.state.view],
     followsYou ? "Following you" : following ? "Click to stop following" : allowed ? "Click to follow" : "",
   ]
     .filter(Boolean)
@@ -82,7 +85,7 @@ function Face({ peer, first, following, sessionId }: { peer: Collaborator; first
         className={`relative rounded-full transition-transform hover:z-10 hover:-translate-y-px disabled:cursor-default ${first ? "" : "-ml-1.5"}`}
       >
         <Avatar person={peer} size="sm" color={peer.color} className={following ? "scale-105" : ""} />
-        {(peer.state.copilot || following) && (
+        {((peer.state.copilot && !bridge) || following) && (
           <span className="absolute -bottom-1 -right-1 flex size-4 items-center justify-center rounded-full text-white ring-2 ring-surface" style={{ backgroundColor: peer.color }}>
             {following ? <Eye size={9} /> : <Sparkles size={9} />}
           </span>

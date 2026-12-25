@@ -41,13 +41,16 @@ export function PinoutTrust({
   const me = useEditorAccount()?.user?.id
   const flagged = useUntrusted(spec.id)
   const source = pinoutSource(spec)
+  const bridge = !!agentBridgeCapability()
+  const sourceLabel = bridge && source.label === "Sakura's memory" ? "the editor's memory" : source.label
+  const sourceDetail = bridge && source.detail ? source.detail.replace(/\bSakura\b/g, "The editor") : source.detail
   const verified = spec.source?.verified
   return (
     <div className={`text-[11.5px] leading-snug text-ink-3 ${className}`} data-testid="pinout-trust">
       <p className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5">
         {/* The detail (a note, a key, the supplier's confidence) is the source line's beside it, so it is only a tooltip here. */}
-        <span title={source.detail}>
-          Pinout from <span className="font-[600] text-ink-2">{source.label}</span>
+        <span title={sourceDetail}>
+          Pinout from <span className="font-[600] text-ink-2">{sourceLabel}</span>
         </span>
         {verified ? (
           <span className="inline-flex items-center gap-0.5 rounded-[4px] bg-ok/15 px-1.5 text-[11px] font-medium text-ok">
@@ -103,13 +106,13 @@ export function TrustActions({
   const [asking, setAsking] = useState(false)
   const against = contradictedBy(spec)
   const bridge = !!agentBridgeCapability()
-  const checksAnd = bridge ? "Checks stops" : "Checks and Sakura stop"
+  const checksAnd = bridge ? "Checks won't report the difference" : "Checks and Sakura will stop reporting it"
   const button = `rounded-md bg-chrome-2 px-2 py-0.5 text-ink disabled:opacity-50 ${quiet ? "text-[11.5px] hover:bg-surface" : "text-[12px] hover:bg-chrome"}`
   if (asking && against) {
     return (
       <div className={`w-full rounded-md border border-warn/30 bg-warn/10 px-2.5 py-2 text-[11.5px] leading-snug text-ink-2 ${className}`} role="group" aria-label="Keep your pinout">
         <p>
-          {against}'s drawing disagrees with this pinout. Marked checked, your pinout is kept, and {checksAnd} reporting the difference.
+          {against}'s drawing disagrees with this pinout. Marked checked, your pinout is kept, and {checksAnd}.
         </p>
         <div className="mt-1.5 flex gap-1.5">
           <button
@@ -142,8 +145,8 @@ export function TrustActions({
         title={
           holdCheck ??
           (against
-            ? `You compared its pins and land with its datasheet, and keep them over ${against}'s drawing: ${checksAnd} reporting it`
-            : `You compared its pins and land with its datasheet: ${checksAnd} reporting it`)
+            ? `You compared its pins and land with its datasheet, and keep them over ${against}'s drawing: ${checksAnd}.`
+            : `You compared its pins and land with its datasheet: ${checksAnd}.`)
         }
         onClick={() => (against ? setAsking(true) : mark(spec.id))}
       >

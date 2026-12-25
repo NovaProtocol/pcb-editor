@@ -2,6 +2,7 @@ import { Check, Globe, Link2, Lock, Mail, RotateCw, Users, X } from "lucide-reac
 import { useEffect, useRef, useState, type ClipboardEvent, type KeyboardEvent, type ReactNode } from "react"
 import { goHome, projectLink } from "../App"
 import { dropdownOpen, isTyping } from "../ui/keys"
+import { agentBridgeCapability } from "../store/agentBridge"
 import { projectStorage, useProjectStore } from "../store/projectStore"
 import type { MemberRole, ShareInvite, ShareMember, SharingSource, SharingState } from "../store/sharing"
 import { Avatar } from "../ui/Avatar"
@@ -234,7 +235,7 @@ export function ShareDialog({ onClose }: { onClose: () => void }) {
     window.addEventListener("keydown", onKey, true)
     return () => window.removeEventListener("keydown", onKey, true)
   }, [onClose])
-  if (!project || !source) return null
+  if (!project || !source || agentBridgeCapability()) return null
   return (
     <div
       className="fixed inset-0 z-50 flex items-start justify-center overflow-y-auto bg-black/40 p-4 pt-[12vh]"

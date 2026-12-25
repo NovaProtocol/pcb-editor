@@ -23,7 +23,7 @@ const MODELS_DIR = path.join(DATA_DIR, "models")
 const BUILTIN_MODELS_DIR = path.join(WEB_DIR, "builtin-models")
 const PORT = Number(process.env.PORT ?? 7096)
 const BIND = process.env.BIND ?? "0.0.0.0"
-const MCP_ENABLED = !["0", "false", "no", "off"].includes((process.env.MCP_ENABLED ?? "true").trim().toLowerCase())
+const MCP_ENABLED = ["true", "1"].includes((process.env.MCP_ENABLED ?? "").trim().toLowerCase())
 const MAX_JSON = 64 * 1024 * 1024
 const MAX_MODEL = 45 * 1024 * 1024
 const MODEL_ID = /^[a-f0-9]{64}$/
@@ -524,7 +524,7 @@ async function main() {
   const actualPort = address && typeof address === "object" ? address.port : PORT
   console.log(`Cherry Blossom server listening on http://${BIND}:${actualPort}`)
   console.log(`DATA_DIR=${DATA_DIR} WEB_DIR=${WEB_DIR}`)
-  console.log(MCP_ENABLED ? "MCP endpoint enabled at /mcp" : `MCP endpoint disabled (MCP_ENABLED=${process.env.MCP_ENABLED ?? "false"}); /mcp returns 404`)
+  console.log(MCP_ENABLED ? "MCP endpoint enabled at /mcp" : `MCP endpoint disabled (MCP_ENABLED=${process.env.MCP_ENABLED?.trim() || "false"}); /mcp returns 404`)
   kicadModels.schedule()
   let closing = false
   const shutdown = async (signal: string) => {

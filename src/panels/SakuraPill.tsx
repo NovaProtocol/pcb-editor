@@ -1,4 +1,5 @@
 import { ArrowUp, Sparkles } from "lucide-react"
+import { agentBridgeCapability } from "../store/agentBridge"
 import { useUi, useWorkstation } from "../store/uiStore"
 
 /**
@@ -9,6 +10,7 @@ import { useUi, useWorkstation } from "../store/uiStore"
  */
 export function SakuraPill() {
   const workstation = useWorkstation()
+  if (agentBridgeCapability()) return null
   return (
     <button
       onClick={() => useUi.getState().setCopilotOpen(true)}

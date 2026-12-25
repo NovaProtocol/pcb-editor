@@ -29,6 +29,7 @@ export function LibraryPanel() {
   const startPlacing = useUi((s) => s.startPlacing)
   const projectParts = useProjectStore((s) => s.project?.parts)
   const viewer = useProjectStore((s) => s.role === "viewer")
+  const bridge = !!agentBridgeCapability()
   const projectSymbols = useProjectStore((s) => s.project?.symbols)
   const own = useMemo(() => projectPartDefs({ parts: projectParts, symbols: projectSymbols }), [projectParts, projectSymbols])
   // The parts placed in the project, as one string: a drag changes the components, not which parts they are, and must not redraw the panel.
@@ -342,7 +343,9 @@ export function LibraryPanel() {
         {dropping
           ? "Drop KiCad symbol, footprint and 3D model files, or a zip of them, to import the part."
           : searching
-            ? "We look in the basic parts first, then in our parts database (KiCad's libraries and the LCSC parts we keep), then at LCSC for a part number neither has."
+            ? bridge
+              ? 'Search finds basic parts by name or number, like "NE555", or by value and package, like "10k 0603". Use Generic IC or Import KiCad part for a part the library does not have.'
+              : "We look in the basic parts first, then in our parts database (KiCad's libraries and the LCSC parts we keep), then at LCSC for a part number neither has."
             : 'These are the basic parts. Search finds any other by name or number, like "NE555", or by value and package, like "10k 0603". Click a part, then the schematic, to place it.'}
       </p>
     </aside>

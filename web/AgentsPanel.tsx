@@ -1,5 +1,5 @@
 import { Check, Copy, Link2, LoaderCircle, Unplug, X } from "lucide-react"
-import { useEffect, useState } from "react"
+import { useEffect, useRef, useState } from "react"
 import { useProjectStore } from "../src/store/projectStore"
 import { useUi } from "../src/store/uiStore"
 import { Button, IconButton } from "../src/ui/controls"
@@ -27,28 +27,32 @@ const ago = (at: number): string => {
 
 function copyText(text: string): Promise<boolean> {
   if (typeof navigator !== "undefined" && navigator.clipboard?.writeText) {
-    return navigator.clipboard.writeText(text).then(
-      () => true,
-      () => fallbackCopy(text),
-    )
+    try {
+      return navigator.clipboard.writeText(text).then(
+        () => true,
+        () => fallbackCopy(text),
+      )
+    } catch {
+      return Promise.resolve(fallbackCopy(text))
+    }
   }
   return Promise.resolve(fallbackCopy(text))
 }
 
 function fallbackCopy(text: string): boolean {
   if (typeof document === "undefined") return false
+  const area = document.createElement("textarea")
   try {
-    const area = document.createElement("textarea")
     area.value = text
     area.setAttribute("readonly", "")
     area.style.cssText = "position:fixed;left:-9999px;top:0;opacity:0;"
     document.body.appendChild(area)
     area.select()
-    const ok = document.execCommand("copy")
-    area.remove()
-    return ok
+    return document.execCommand("copy")
   } catch {
     return false
+  } finally {
+    area.remove()
   }
 }
 
@@ -84,7 +88,9 @@ function endedMessage(state: AgentBridgeState): string {
 export function AgentsPanel() {
   const state = useAgentBridge()
   const project = useProjectStore((s) => s.project)
-  const [copied, setCopied] = useState<"link" | "prompt" | null>(null)
+  const viewer = useProjectStore((s) => s.role === "viewer")
+  const [feedback, setFeedback] = useState<{ kind: "copied" | "error"; what: "link" | "prompt" } | null>(null)
+  const linkRef = useRef<HTMLInputElement>(null)
 
   useEffect(() => panelMounted(), [])
   useEffect(() => {
@@ -92,10 +98,10 @@ export function AgentsPanel() {
   }, [project?.id])
 
   useEffect(() => {
-    if (!copied) return
-    const timer = setTimeout(() => setCopied(null), 1800)
+    if (!feedback) return
+    const timer = setTimeout(() => setFeedback(null), feedback.kind === "error" ? 5000 : 1800)
     return () => clearTimeout(timer)
-  }, [copied])
+  }, [feedback])
 
   if (!project) {
     return (
@@ -112,10 +118,21 @@ export function AgentsPanel() {
   const session = state.session
   const active = state.phase === "active" && session
   const status = bridgeStatusLabel(state)
+  const copied = feedback?.kind === "copied" ? feedback.what : null
+  const readOnly = viewer || session?.readOnly === true
   const lastActivity = Math.max(state.activity.lastAgentCallAt ?? 0, state.activity.lastToolAt ?? 0)
 
   const copy = async (what: "link" | "prompt", text: string) => {
-    if (await copyText(text)) setCopied(what)
+    if (await copyText(text)) {
+      setFeedback({ kind: "copied", what })
+      return
+    }
+    setFeedback({ kind: "error", what })
+    const field = linkRef.current
+    if (field) {
+      field.focus()
+      field.select()
+    }
   }
 
   return (
@@ -131,10 +148,16 @@ export function AgentsPanel() {
 
         {state.phase === "idle" && (
           <div className="mt-3">
-            <p>
+            <p className="break-words">
               Give an agent temporary access to <span className="font-medium text-ink">{project.name}</span>. The link works only
               on this project, and only while this panel stays open.
             </p>
+            {viewer && (
+              <p className="mt-2 break-words rounded-[8px] border border-line bg-chrome px-2.5 py-2 text-[11.5px] leading-snug text-ink-2">
+                <span className="font-medium text-ink">View only:</span> this project is read-only, so the link can read it, look at
+                boards and run checks, but cannot edit it.
+              </p>
+            )}
             <Button variant="primary" className="mt-3 w-full justify-center" onClick={enableAgents}>
               Enable agents
             </Button>
@@ -153,20 +176,30 @@ export function AgentsPanel() {
 
         {active && session && (
           <>
-            <p className="mt-2 text-[12px] text-ink-3">
+            <p className="mt-2 break-words text-[12px] text-ink-3">
               Only <span className="font-medium text-ink-2">{project.name}</span> is shared.
             </p>
+            {readOnly && (
+              <p className="mt-2 break-words rounded-[8px] border border-line bg-chrome px-2.5 py-2 text-[11.5px] leading-snug text-ink-2">
+                <span className="font-medium text-ink">View only:</span> this link can read this project and run read-only tools; it
+                cannot edit, rename or replace it.
+              </p>
+            )}
             <div className="mt-3">
               <label htmlFor="agent-bridge-link" className="block text-[11.5px] text-ink-3">
                 Temporary link
               </label>
               <div className="mt-1 flex items-center gap-1.5">
                 <input
+                  ref={linkRef}
                   id="agent-bridge-link"
                   readOnly
+                  autoComplete="off"
+                  spellCheck={false}
                   value={session.link}
                   onFocus={(e) => e.currentTarget.select()}
                   aria-label="Temporary agent link"
+                  aria-describedby="agent-copy-status"
                   className="field mono h-8 min-w-0 flex-1 px-2 text-[11px] text-ink"
                 />
                 <Button variant="plain" className="shrink-0 px-2.5" onClick={() => void copy("link", session.link)}>
@@ -182,6 +215,22 @@ export function AgentsPanel() {
                 {copied === "prompt" ? <Check size={13} /> : <Copy size={13} />}
                 {copied === "prompt" ? "Copied" : "Copy prompt"}
               </Button>
+              <p
+                id="agent-copy-status"
+                role="status"
+                aria-live="polite"
+                className={`mt-1.5 min-h-[1.1rem] break-words text-[11.5px] leading-snug ${feedback?.kind === "error" ? "text-danger" : "text-ink-3"}`}
+              >
+                {feedback?.kind === "error"
+                  ? feedback.what === "link"
+                    ? "Couldn't copy. Select the link and copy it."
+                    : "Couldn't copy the prompt. Select the link and copy it instead."
+                  : feedback?.kind === "copied"
+                    ? feedback.what === "link"
+                      ? "Link copied."
+                      : "Prompt copied."
+                    : ""}
+              </p>
             </div>
             <div className="mt-3 border-t border-line pt-2.5 text-[11.5px] leading-snug text-ink-3">
               <p>
@@ -209,7 +258,9 @@ export function AgentsPanel() {
             <Button variant="plain" className="mt-2.5 w-full justify-center" onClick={enableAgents}>
               Enable agents
             </Button>
-            <p className="mt-2.5 text-[11.5px] leading-snug text-ink-3">A new link will work only on {project.name}.</p>
+            <p className="mt-2.5 break-words text-[11.5px] leading-snug text-ink-3">
+              A new link will work only on {project.name}.{viewer ? " It will be view only." : ""}
+            </p>
           </div>
         )}
 

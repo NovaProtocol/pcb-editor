@@ -101,7 +101,7 @@ function PlacementFields({ project, zone, patch }: { project: Project; zone: Zon
           </div>
           {!p.off && (
             <p className="text-[12px] text-ink-3" aria-label="Placement report">
-              {p.name === "" ? `Name the ${p.by} to pick parts.` : `Picks ${report.picked} part${report.picked === 1 ? "" : "s"}${report.outside.length ? `; outside it: ${report.outside.slice(0, 8).join(", ")}${report.outside.length > 8 ? " and more" : ""}` : report.picked ? ", all inside" : ""}. Layout${agentBridgeCapability() ? "" : " and Sakura"} keep them in.`}
+              {p.name === "" ? `Name the ${p.by} to pick parts.` : `Picks ${report.picked} part${report.picked === 1 ? "" : "s"}${report.outside.length ? `; outside it: ${report.outside.slice(0, 8).join(", ")}${report.outside.length > 8 ? " and more" : ""}` : report.picked ? ", all inside" : ""}. Layout${agentBridgeCapability() ? " keeps" : " and Sakura keep"} them in.`}
             </p>
           )}
         </>

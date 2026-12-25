@@ -3,6 +3,7 @@ import { ArrowUpRight, Gauge } from "lucide-react"
 import { useRef, useState } from "react"
 import { managedAiHost } from "../ai/managedAi"
 import { useAccount } from "../store/accountStore"
+import { agentBridgeCapability } from "../store/agentBridge"
 import { IconButton, useDismiss } from "../ui/controls"
 
 /**
@@ -16,6 +17,7 @@ export function UsageMenu({ account, disabled = false }: { account: MeResponse; 
   const [open, setOpen] = useState(false)
   const ref = useRef<HTMLDivElement>(null)
   useDismiss(ref, open, () => setOpen(false))
+  if (agentBridgeCapability()) return null
   const toggle = () => {
     if (!open) void useAccount.getState().load(true)
     setOpen(!open)

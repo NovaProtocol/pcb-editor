@@ -1,3 +1,4 @@
+import { agentBridgeCapability } from "../store/agentBridge"
 import { useWorkstation } from "../store/uiStore"
 import { Bone } from "../ui/Bone"
 
@@ -39,6 +40,7 @@ export function ChatListBones() {
 export function CopilotSkeleton() {
   // The classic layout's header has a close button too.
   const workstation = useWorkstation()
+  if (agentBridgeCapability()) return null
   return (
     <div className="flex min-h-0 flex-1 flex-col bg-surface">
       <span className="sr-only">Opening Sakura…</span>

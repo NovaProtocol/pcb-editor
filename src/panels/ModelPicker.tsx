@@ -12,6 +12,7 @@ import { Brain, Check, ChevronDown, Lock, Sparkles } from "lucide-react"
 import { Fragment, useEffect, useRef, useState, type KeyboardEvent, type ReactNode } from "react"
 import { managedAiHost } from "../ai/managedAi"
 import { autoChoice, effortFor } from "../ai/modelChoice"
+import { agentBridgeCapability } from "../store/agentBridge"
 import { AUTO_MODEL } from "../store/settings"
 import { useUi } from "../store/uiStore"
 import { useDismiss } from "../ui/controls"
@@ -52,6 +53,7 @@ export function ModelPicker({ models, disabled }: { models: string[]; disabled: 
   useEffect(() => {
     if (disabled) setOpen(false)
   }, [disabled])
+  if (agentBridgeCapability()) return null
 
   const close = () => {
     setOpen(false)

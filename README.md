@@ -59,7 +59,7 @@
 
 ## Self-hosting (web)
 
-This fork adds a small self-hosted web host to the editor: a browser SPA served by a Node 24 server that owns projects, user model files and KiCad's 3D library models on disk, with the REST API the editor uses, a temporary agent link for bringing your own agent to the open project, and an optional always-on MCP endpoint. It is intentionally minimal: no Electron, no built-in agent or managed sign-in, no external part lookups, no cloud projects, accounts or sharing. Projects are plain Cherry Blossom project files stored under `DATA_DIR`, and projects, model files and fetched KiCad models survive a server restart. The server fetches KiCad 3D models from GitLab on first use and keeps them for offline drawing.
+This fork adds a small self-hosted web host to the editor: a browser SPA served by a Node 24 server that owns projects, user model files and KiCad's 3D library models on disk, with the REST API the editor uses, a temporary agent link for bringing your own agent to the open project, and an optional legacy MCP endpoint (disabled by default). It is intentionally minimal: no Electron, no built-in agent or managed sign-in, no external part lookups, no cloud projects, accounts or sharing. Projects are plain Cherry Blossom project files stored under `DATA_DIR`, and projects, model files and fetched KiCad models survive a server restart. The server fetches KiCad 3D models from GitLab on first use and keeps them for offline drawing.
 
 ### Docker
 
@@ -73,7 +73,7 @@ Open `http://127.0.0.1:7095/`. The stack has two services: `app` (`pcb_editor_ap
 |---|---|---|
 | `PCB_EDITOR_BIND` | `127.0.0.1` | Host address Caddy publishes the port on |
 | `PCB_EDITOR_PORT` | `7095` | Host port for the web editor, REST API and MCP |
-| `MCP_ENABLED` | `true` | Set to `false` or `0` to disable the legacy `/mcp` endpoint; the web editor's temporary agent link is unaffected |
+| `MCP_ENABLED` | `false` | Set to `true` or `1` to enable the legacy `/mcp` endpoint (off by default); the web editor's temporary agent link is unaffected |
 | `AGENT_SESSION_TTL_MS` | `40000` | Lifetime of a temporary agent link after the last editor check-in (ms, 250-300000) |
 | `AGENT_TOOL_TIMEOUT_MS` | `60000` | How long an agent tool call waits for the open editor to answer (ms, 50-300000) |
 
@@ -87,7 +87,7 @@ Open `http://127.0.0.1:7095/`. The stack has two services: `app` (`pcb_editor_ap
 | `PORT` | `7096` | App listen port (internal, behind Caddy) |
 | `BIND` | `0.0.0.0` | App listen address |
 | `WEB_DIR` | `web/dist` beside the bundle | Built SPA static files |
-| `MCP_ENABLED` | `true` | Set to `false` or `0` to turn off the legacy `/mcp` endpoint; it returns 404 and startup logs that it is off. Temporary agent links are unaffected |
+| `MCP_ENABLED` | `false` | Enable the legacy `/mcp` endpoint only when set to `true` or `1`; otherwise it returns 404 and startup logs that it is off. Temporary agent links are unaffected |
 | `AGENT_SESSION_TTL_MS` | `40000` | How long a temporary agent link lives after the last editor check-in (heartbeat/poll); clamped to 250-300000 ms |
 | `AGENT_TOOL_TIMEOUT_MS` | `60000` | How long an agent's tool call waits for the open editor to answer; clamped to 50-300000 ms |
 | `KICAD_MODELS_SYNC_INTERVAL_MS` | `86400000` | How often cached KiCad releases are checked against KiCad's GitLab tags (daily by default; useful for tests) |
@@ -102,7 +102,7 @@ DATA_DIR=/tmp/cherry-data PORT=7096 node server/dist/server.mjs
 npm run test:server
 ```
 
-`npm run test:server` starts the bundled server on a temporary data directory and port, checks the REST and MCP endpoints, the temporary agent bridge (session lifecycle, scope, relayed tool results including images, expiry and timeout), the MCP disable switch and persistence across a restart, and exits when done.
+`npm run test:server` starts the bundled server on a temporary data directory and port, checks the REST and MCP endpoints, the temporary agent bridge (session lifecycle, read-only scope, relayed tool results including images, expiry and timeout), the MCP default-off and explicit enable/disable switch, and persistence across a restart, and exits when done.
 
 ### KiCad 3D model cache and daily sync
 
@@ -130,7 +130,7 @@ All paths are relative to the site root (for example `http://127.0.0.1:7095`). J
 
 | Method and path | Purpose |
 |---|---|
-| `GET /api/health` | `{"status":"ok","mcpEnabled":true}` |
+| `GET /api/health` | `{"status":"ok","mcpEnabled":false}` by default; `mcpEnabled` is true only when `MCP_ENABLED` is enabled |
 | `GET /api/projects` | List project summaries, newest first |
 | `POST /api/projects` | Create from `{"record": ProjectRecord, "dates"?: {"createdAt": number, "updatedAt": number}}`; returns `{"id", "revision"}` |
 | `GET /api/projects/:id` | Load a project: `{"id", "content", "revision", "formatVersion", "createdAt", "updatedAt"}` |
@@ -199,14 +199,15 @@ curl -s http://127.0.0.1:7095/mcp \
   --data-binary '{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"create_project","arguments":{"name":"LED blinker"}}}'
 ```
 
-With `MCP_ENABLED=false` (or `0`), `/mcp` returns 404 and the server logs `MCP endpoint disabled` at startup; the REST API and web editor keep working.
+The legacy `/mcp` endpoint is off by default: `/mcp` returns 404 and the server logs `MCP endpoint disabled` at startup. Set `MCP_ENABLED=true` (or `1`) to enable it; the REST API and web editor keep working either way.
 
 ### Temporary agent link
 
 The web editor can hand an agent a temporary link to the project that is open in the browser. Open a project, click **Enable agents** (or the Agents panel entry), copy the link or prompt, and give it to the agent. There is no account, API key, MCP client setup or server-side credential for this path; the link itself is the short-lived capability.
 
 - **Live only while the editor is open.** Opening the panel creates an in-memory session on the server and shows the link. The browser checks in with a heartbeat and polls for tool calls while the Agents panel is open on that project. Closing the panel, clicking **Stop sharing**, switching to another project, leaving the page, or a missed heartbeat revokes or expires the link; pending tool calls fail. Sessions are kept in server memory only and are gone after a restart.
-- **Bound to one project.** The link reaches only the project that was open when sharing started; there are no list, create, delete, export, guide or admin tools on it, and another project id is refused. It cannot change which project it is bound to.
+- **Bound to one project.** The link reaches only the project that was open when sharing started; there are no list, create, delete, export or admin tools on it, and another project id is refused. It can read the project, its changes and the design and topic guides (`read_guide`), search parts and run the project tools; it cannot change which project it is bound to.
+- **Limited to your access.** When the open project is view-only for you, the session is created read-only: `GET /tools` lists only `read_guide`, `get_design`, `get_wiring`, `search_parts`, `run_checks`, `simulate` and `look`, and edit, rename and project replacement calls return 403.
 - **Runs the editor's own project tools in the browser.** While the session is live, the browser executes the agent's tool calls with the same tools the editor uses, so `look` draws real schematic, PCB and 3D pictures and edits land in the project. Results (text plus any base64 images) go back to the waiting HTTP request. Unknown, admin and out-of-scope tools are refused; a tool call that isn't answered in time returns 504.
 - **Self-describing link.** `GET /agent/<token>` returns JSON (or Markdown with `Accept: text/markdown`) listing the bound project, scope, expiry, endpoints and `curl` examples. `GET /agent/<token>/tools` lists the available tools and their arguments; `project_id` is filled in automatically.
 
@@ -214,7 +215,7 @@ Session API used by the page (same origin, no auth beyond possession of the sess
 
 | Method and path | Purpose |
 |---|---|
-| `POST /api/agent/sessions` | Start a session for `{"projectId": "<id>"}`; returns `{"id","token","path","project","expiresAt","ttlMs"}` and replaces any earlier live session |
+| `POST /api/agent/sessions` | Start a session for `{"projectId": "<id>", "readOnly"?: boolean}`; returns `{"id","token","path","project","readOnly","expiresAt","ttlMs"}` and replaces any earlier live session |
 | `POST /api/agent/sessions/:id/heartbeat` | Refresh expiry and read status/activity |
 | `GET /api/agent/sessions/:id/requests?after=N` | Refresh expiry and list pending tool calls after sequence `N` |
 | `POST /api/agent/sessions/:id/results/:requestId` | Answer a pending tool call with `{"result", "isError"?, "images"?}` |
@@ -226,7 +227,7 @@ Agent API (the link token; unknown token 401, ended/revoked/expired link 410):
 |---|---|
 | `GET /agent/:token` | Self-describing instructions, scope, expiry, endpoints, examples and tool guidance |
 | `GET /agent/:token/project` | Read the bound project's stored file and revision |
-| `PUT /agent/:token/project` | Replace the bound project from `{"baseRevision"?, "content"}` or `{"baseRevision"?, "record"}`; 409 on conflict |
+| `PUT /agent/:token/project` | Replace the bound project from `{"baseRevision"?, "content"}` or `{"baseRevision"?, "record"}`; 409 on conflict; 403 on a read-only link |
 | `GET /agent/:token/changes?after=N` | Poll changes to the bound project after revision `N` |
 | `GET /agent/:token/tools` | List the allowed project tools with schemas |
 | `POST /agent/:token/tools/:name` | Run a project tool; waits for the open editor's answer and returns `{"result", "isError"?, "images"?}` |
@@ -252,6 +253,10 @@ curl -s -X POST http://127.0.0.1:7095/agent/<token>/tools/look \
 curl -s -X POST http://127.0.0.1:7095/agent/<token>/tools/look \
   -H 'content-type: application/json' --data-binary '{"target":"3d"}'
 
+# read the design guide or a topic guide
+curl -s -X POST http://127.0.0.1:7095/agent/<token>/tools/read_guide \
+  -H 'content-type: application/json' --data-binary '{"topic":"design"}'
+
 # inspect the design, wiring, parts and checks
 curl -s -X POST http://127.0.0.1:7095/agent/<token>/tools/get_design \
   -H 'content-type: application/json' --data-binary '{}'
@@ -272,7 +277,7 @@ curl -s -X PUT http://127.0.0.1:7095/agent/<token>/project \
   -H 'content-type: application/json' --data-binary @replace-body.json
 ```
 
-`POST /api/agent/sessions` is same-origin page API, not an agent endpoint; an agent only needs the `/agent/<token>` link. The older `/mcp` endpoint is separate and still works when `MCP_ENABLED` is true; set `MCP_ENABLED=false` to turn it off without affecting temporary agent links.
+`POST /api/agent/sessions` is same-origin page API, not an agent endpoint; an agent only needs the `/agent/<token>` link. The older `/mcp` endpoint is separate and off by default; set `MCP_ENABLED=true` to enable it without affecting temporary agent links.
 
 ### What is intentionally omitted
 
@@ -331,6 +336,8 @@ Every version is on the [releases page](https://github.com/cherryblossomhq/pcb-e
 download. File > Change Projects Folder… moves it anywhere, File > Open
 Project File… opens one from elsewhere, and the app follows changes other
 programs make to the folder, so it can live in Dropbox or iCloud Drive, or in git.
+
+> **Self-hosted web host in this fork:** the self-hosted stack described in [Self-hosting (web)](#self-hosting-web) does not wire hosted Sakura, managed AI, accounts, credits or supplier services. The sections below document the upstream desktop and hosted app; on the self-hosted web stack use the temporary agent link instead.
 
 ## Design with your own AI
 
@@ -438,6 +445,8 @@ the part is marked unverified; before a big rework, it copies the project.
 - **Its edits are your edits.** The same document model and the same rules as
   your own. Your agent's edits land live, like a collaborator's, and
   nothing it makes is a black box you have to accept or throw away.
+
+> **Self-hosted web host in this fork:** the browser app below is the hosted service. The self-hosted stack in [Self-hosting (web)](#self-hosting-web) does not include hosted Sakura or managed AI; its temporary agent link works with an agent you run yourself.
 
 ## Cherry Blossom in your browser, with Sakura
 

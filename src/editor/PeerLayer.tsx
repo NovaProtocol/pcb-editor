@@ -9,6 +9,7 @@ import { sheetPinGeometry } from "../model/labelShapes"
 import { padBox } from "../model/padDistance"
 import { parsePadSelectionId } from "../model/padSelection"
 import type { Project, Vec2 } from "../model/types"
+import { agentBridgeCapability } from "../store/agentBridge"
 import { usePresence, type Collaborator } from "../store/presence"
 import { useUi, type View } from "../store/uiStore"
 import { toScreen, type ViewTransform } from "./viewport"
@@ -175,7 +176,7 @@ function Cursor({ peer, at, transition }: { peer: Collaborator; at: Vec2; transi
         style={{ backgroundColor: peer.color }}
       >
         {firstName(peer.name)}
-        {peer.state.copilot && <Sparkles size={11} aria-label="Sakura is working" />}
+        {peer.state.copilot && !agentBridgeCapability() && <Sparkles size={11} aria-label="Sakura is working" />}
         {peer.state.copilot && peer.state.copilotLabel && <span data-peer-activity>{peer.state.copilotLabel}</span>}
       </div>
     </div>

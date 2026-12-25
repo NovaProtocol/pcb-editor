@@ -1,6 +1,7 @@
 import { ArrowUpRight, Check, Copy } from "lucide-react"
 import { useEffect, useState, type ReactNode } from "react"
 import type { AssistantClient } from "../ai/managedAi"
+import { agentBridgeCapability } from "../store/agentBridge"
 import { ASSISTANTS } from "./assistantLogos"
 
 // What a plan without Sakura is offered under the upgrade (`ProOffer`), smaller: the user's own assistant,
@@ -15,6 +16,7 @@ const MARKS: AssistantClient[] = ["claudeCode", "cursor", "codex"]
 const COPIED_MS = 3000
 
 export function OwnAiNotice({ page, prompt }: { page: string; prompt?: string }) {
+  if (agentBridgeCapability()) return null
   return (
     <section aria-label="Bring your own AI" className="px-4 pb-3.5 pt-3">
       <p className="text-[10.5px] font-semibold uppercase tracking-wide text-ok">Or free, on every plan</p>

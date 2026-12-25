@@ -5,6 +5,7 @@ import { managedAiHost } from "../ai/managedAi"
 import { applyCleanup, cancelCleanup, openCleanup, useCleanup } from "../editor/schematic/cleanupAction"
 import { cleanupSummary, hasParts, type CleanupPlan } from "../model/cleanup"
 import { useAccount } from "../store/accountStore"
+import { agentBridgeCapability } from "../store/agentBridge"
 import { heldNote, useBoardLease } from "../store/boardLease"
 import { useCopilot } from "../store/copilotStore"
 import { useProjectStore } from "../store/projectStore"
@@ -32,12 +33,14 @@ export function CleanupButton() {
   const anyParts = useProjectStore((s) => !!s.project && hasParts(s.project))
   const viewer = useProjectStore((s) => s.role === "viewer")
   const wrapper = useRef<HTMLDivElement>(null)
+  const bridge = !!agentBridgeCapability()
 
-  // What the plan is: asked once, shared with the Sakura panel.
+  // What the plan is: asked once, shared with the Sakura panel. The self-hosted web host has no
+  // plan or managed AI, so it always gets the free version and never the Pro hint.
   useEffect(() => {
-    void useAccount.getState().load()
-  }, [])
-  const mode = cleanupMode(status, account)
+    if (!bridge) void useAccount.getState().load()
+  }, [bridge])
+  const mode = bridge ? ({ kind: "free", proHint: false } as const) : cleanupMode(status, account)
 
   const running = phase.kind === "running"
   const busy = running || aiStep !== null
@@ -58,7 +61,7 @@ export function CleanupButton() {
     return () => window.removeEventListener("keydown", onKey, true)
   }, [busy, running])
 
-  const label = aiStep === "planning" ? "Planning..." : aiStep === "applying" ? "Applying..." : running ? "Cleaning up..." : ai ? "Clean up with AI" : "Clean up"
+  const label = bridge ? (running ? "Cleaning up..." : "Clean up") : aiStep === "planning" ? "Planning..." : aiStep === "applying" ? "Applying..." : running ? "Cleaning up..." : ai ? "Clean up with AI" : "Clean up"
   const blocked = viewer ? "You can view this project, not change it." : !anyParts ? TIP_EMPTY : !busy && held ? held : !running && !aiStep && ai && sakuraBusy ? "Sakura is busy: wait for it to finish or stop it first." : null
   const disabled = busy || !!blocked
   const tip = busy ? "Working. Esc stops it and leaves the sheet as it was." : (blocked ?? (ai ? TIP_AI : TIP_FREE))

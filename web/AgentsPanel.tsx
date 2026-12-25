@@ -265,8 +265,8 @@ export function AgentsPanel() {
               </div>
             </div>
             <p className="mt-2.5 text-[11px] leading-snug text-ink-3">
-              Ends when you stop sharing, close this popover, leave the page, or the editor stops checking in. Switching projects
-              keeps it alive.
+              Stays valid when you close this popover, close or reload the tab, and across server restarts. It ends only when
+              you revoke or regenerate it; project tools run while an editor tab is open.
             </p>
           </>
         )}

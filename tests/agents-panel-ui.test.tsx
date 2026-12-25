@@ -94,6 +94,10 @@ describe("the Agents panel", () => {
     expect(text()).toContain("follows this editor tab")
     expect(text()).toContain("switching projects keeps it")
     expect(text()).not.toMatch(/Ends when you close this panel, stop sharing, switch project/)
+    expect(text()).toContain("Stays valid when you close this popover")
+    expect(text()).toContain("close or reload the tab")
+    expect(text()).toContain("ends only when you revoke or regenerate it")
+    expect(text()).not.toContain("Ends when you stop sharing")
 
     useAgentBridge.getState().setState({
       ...activeState(project.id, project.name, sessionFor(project.id, link, false)),

@@ -351,7 +351,7 @@ export function AgentsTopBar() {
           role="dialog"
           aria-label={AGENT_UI.panel}
           data-agent-panel
-          className="absolute right-0 top-[calc(100%+8px)] z-50 flex max-h-[min(70vh,640px)] w-[380px] max-w-[calc(100vw-16px)] animate-pop-in flex-col overflow-hidden rounded-[10px] border border-line bg-surface shadow-menu"
+          className="absolute right-0 top-[calc(100%+6px)] z-50 flex max-h-[min(440px,70vh)] w-[360px] max-w-[calc(100vw-16px)] animate-pop-in flex-col overflow-hidden rounded-[10px] border border-line bg-surface shadow-menu"
         >
           <AgentsPanel />
         </div>

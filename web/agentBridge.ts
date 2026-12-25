@@ -1,12 +1,13 @@
 import { create } from "zustand"
-import { AGENT_UI, openProjectInTab, type AgentBridgeCapability } from "../src/store/agentBridge"
+import { AGENT_UI, hasProjectOpener, openProjectInTab, type AgentBridgeCapability } from "../src/store/agentBridge"
 export { AGENT_UI }
 import type { ComponentType } from "react"
 import { MCP_TOOLS, agentBridgeToolNames, READ_ONLY_TOOLS } from "../desktop/mcp/tools"
 import { callTool, type CallHost, type CallProjects, type McpToolResult } from "../desktop/mcp/calls"
 import { useScopeStorage, type Scope } from "../src/model/scope"
-import type { ChangesEvent, ProjectRecord, ProjectStorage, PushOutcome, SaveOutcome, StoredProjectSummary } from "../src/store/storage"
-import { useProjectStore } from "../src/store/projectStore"
+import { createProject } from "../src/model/ops"
+import { openStoredProject, projectRecord, type ChangesEvent, type ProjectRecord, type ProjectStorage, type PushOutcome, type SaveOutcome, type StoredProject, type StoredProjectSummary } from "../src/store/storage"
+import { projectStorage, useProjectStore } from "../src/store/projectStore"
 import { useUi } from "../src/store/uiStore"
 import { serverProjectStorage } from "./storage"
 import { usePartsRepository } from "../src/store/partsRepository"
@@ -232,8 +233,10 @@ export function bridgeStatusLabel(state: AgentBridgeState): string {
 
 export const agentLink = (origin: string, token: string) => `${origin.replace(/\/+$/, "")}/agent/${token}`
 
-export const agentPrompt = (projectName: string, link: string) =>
-  `Read the instructions at ${link} and work in the Cherry Blossom editor tab that is open in the browser. The project "${projectName}" is open there now. You can list projects, open an existing project or create a blank one, and the tools act on whichever project is open in the tab. The link is temporary and works while sharing stays on.`
+export const agentPrompt = (projectName: string | null | undefined, link: string) =>
+  projectName
+    ? `Read the instructions at ${link} and follow the Cherry Blossom editor tab that is open in the browser. The project "${projectName}" is open there now. The link can list projects, open an existing project or create a new blank project live, follows project switches in the tab, and is temporary: it ends when the Agents panel closes, sharing stops, the page is left or the editor stops checking in.`
+    : `Read the instructions at ${link} and follow the Cherry Blossom editor tab that is open in the browser. The link can list projects, open an existing project or create a new blank project live, follows project switches in the tab, and is temporary: it ends when the Agents panel closes, sharing stops, the page is left or the editor stops checking in.`
 
 /** Turn a browser fetch failure into a sentence someone can act on, keeping the raw text only as a detail. */
 export function networkFailure(error: unknown): { message: string; detail: string | null } {
@@ -250,8 +253,8 @@ export function agentBridgeToolAllowed(name: string): boolean {
   return typeof name === "string" && agentBridgeToolNames.has(name)
 }
 
-/** Tools a read-only temporary link may run: the guide, listing/opening projects, and project read tools. */
-const AGENT_BRIDGE_READ_ONLY_TOOLS = new Set<string>([...READ_ONLY_TOOLS, "read_guide", "list_projects", "open_project"])
+/** Tools a read-only temporary link may run: the guide, listing projects, and project read tools. */
+const AGENT_BRIDGE_READ_ONLY_TOOLS = new Set<string>([...READ_ONLY_TOOLS, "read_guide", "list_projects"])
 
 export function agentBridgeToolReadOnly(name: string): boolean {
   return AGENT_BRIDGE_READ_ONLY_TOOLS.has(name)
@@ -341,11 +344,30 @@ async function waitForProjectOpen(id: string, signal?: AbortSignal, timeoutMs = 
   return useProjectStore.getState().project?.id === id
 }
 
-async function openProjectInEditor(id: string, signal?: AbortSignal, opener?: (id: string) => boolean): Promise<boolean> {
+async function openProjectInEditor(id: string, signal?: AbortSignal, opener?: (id: string) => boolean, stored?: StoredProject | null): Promise<boolean> {
   if (useProjectStore.getState().project?.id === id) return true
-  const started = opener ? opener(id) : openProjectInTab(id)
+  let started = false
+  if (opener) started = opener(id)
+  else if (hasProjectOpener()) started = openProjectInTab(id)
+  else if (stored) {
+    const project = openStoredProject(stored)
+    useProjectStore.getState().open(project, { revision: stored.revision, formatVersion: stored.formatVersion, role: stored.role })
+    if (typeof window !== "undefined" && typeof window.history?.pushState === "function") {
+      const path = `/p/${encodeURIComponent(id)}`
+      if (window.location?.pathname !== path) {
+        window.history.pushState(null, "", path)
+        window.dispatchEvent(new PopStateEvent("popstate"))
+      }
+    }
+    started = true
+  } else started = openProjectInTab(id)
   if (!started) return false
   return waitForProjectOpen(id, signal)
+}
+
+/** The storage the editor tab is connected to, falling back to the server's project storage. */
+export function bridgeStorage(): ProjectStorage {
+  return projectStorage() ?? serverProjectStorage()
 }
 
 export interface AgentSessionCallHostOptions {
@@ -472,7 +494,7 @@ export async function executeAgentTool({
   name,
   args,
   readOnly = false,
-  storage = serverProjectStorage(),
+  storage = bridgeStorage(),
   signal,
   origin = currentOrigin(),
   openProject,
@@ -483,34 +505,15 @@ export async function executeAgentTool({
     const known = MCP_TOOLS.some((t) => t.name === name) || KNOWN_ADMIN_TOOLS.has(name)
     return { result: `Error: ${known ? `Tool ${name} is not available on this link.` : `Unknown tool ${name}.`}`, isError: true }
   }
+  const raw = args === undefined || args === null ? {} : args
+  if (typeof raw !== "object" || Array.isArray(raw)) return { result: "Error: Tool arguments must be a JSON object.", isError: true }
   if (readOnly && !AGENT_BRIDGE_READ_ONLY_TOOLS.has(name)) {
     return { result: `Error: Tool ${name} is not available on a read-only link.`, isError: true }
   }
-  if (name === "open_project") {
-    const raw = args === undefined || args === null ? {} : args
-    if (typeof raw !== "object" || Array.isArray(raw)) return { result: "Error: Tool arguments must be a JSON object.", isError: true }
-    const input = raw as Record<string, unknown>
-    const selector = input.project ?? input.project_id ?? input.id ?? input.name
-    if (typeof selector !== "string" || !selector.trim()) {
-      return { result: "Error: project is required: give a project id or exact name from list_projects.", isError: true }
-    }
-    const wanted = selector.trim()
-    let projects: StoredProjectSummary[]
-    try {
-      projects = await listAllProjects(storage, origin)
-    } catch (error) {
-      return { result: `Error: Couldn't list projects: ${error instanceof Error ? error.message : String(error)}`, isError: true }
-    }
-    const found =
-      projects.find((p) => p.id === wanted) ??
-      projects.find((p) => p.name === wanted) ??
-      projects.find((p) => p.name.toLowerCase() === wanted.toLowerCase())
-    if (!found) return { result: `Error: There is no project "${wanted}". Use list_projects to see projects and their ids.`, isError: true }
-    const opened = await openProjectInEditor(found.id, signal, openProject)
-    if (!opened) return { result: `Error: Couldn't open "${found.name}" (project_id ${found.id}) in the editor tab.`, isError: true }
-    return { result: `Opened "${found.name}" (project_id ${found.id}) in the editor tab. Later tools act on this project. The link stays active.` }
+  if (name === "list_projects" || name === "open_project" || name === "create_project") {
+    return executeAgentControlTool(name, raw as Record<string, unknown>, { storage, origin, signal, openProject })
   }
-  const scoped = scopeAgentToolArgs(name, args, activeId, readOnly)
+  const scoped = scopeAgentToolArgs(name, raw, activeId, readOnly)
   if (!scoped.ok) return { result: `Error: ${scoped.error}`, isError: true }
   const host = agentSessionCallHost({
     projectId: activeId,
@@ -529,6 +532,105 @@ export async function executeAgentTool({
   }
 }
 
+function controlError(error: unknown): AgentBridgeToolResult {
+  return { result: `Error: ${error instanceof Error ? error.message : String(error)}`, isError: true }
+}
+
+function storedProjectMeta(stored: StoredProject | null, id: string, fallbackName?: string, fallbackDescription?: string) {
+  let name = fallbackName
+  let description = fallbackDescription
+  if (stored) {
+    try {
+      const parsed = JSON.parse(stored.content) as { project?: { name?: unknown; description?: unknown }; name?: unknown; description?: unknown }
+      if (!name && typeof parsed.project?.name === "string") name = parsed.project.name
+      if (!name && typeof parsed.name === "string") name = parsed.name
+      if (description === undefined && typeof parsed.project?.description === "string") description = parsed.project.description
+      if (description === undefined && typeof parsed.description === "string") description = parsed.description
+    } catch {
+      // keep the fallback metadata
+    }
+  }
+  const current = useProjectStore.getState().project
+  if (current?.id === id) {
+    name = current.name
+    if (description === undefined) description = current.description ?? ""
+  }
+  return { id, name: name || id, description: description ?? "" }
+}
+
+interface ExecuteControlOptions {
+  storage: ProjectStorage
+  origin: string
+  signal?: AbortSignal
+  openProject?: (id: string) => boolean
+}
+
+async function executeAgentControlTool(name: string, input: Record<string, unknown>, { storage, origin, signal, openProject }: ExecuteControlOptions): Promise<AgentBridgeToolResult> {
+  if (signal?.aborted) return controlError("Stopped before the tool finished.")
+  if (name === "list_projects") {
+    try {
+      return { result: JSON.stringify(await listAllProjects(storage, origin)) }
+    } catch (error) {
+      return controlError(error)
+    }
+  }
+  if (name === "open_project") {
+    const rawId = input.id ?? input.projectId
+    if (typeof rawId !== "string" || !rawId.trim()) return controlError("open_project requires an id.")
+    const wanted = rawId.trim()
+    let id = wanted
+    let stored: StoredProject | null = null
+    try {
+      stored = await storage.load(wanted)
+    } catch {
+      stored = null
+    }
+    if (!stored) {
+      let projects: StoredProjectSummary[]
+      try {
+        projects = await listAllProjects(storage, origin)
+      } catch (error) {
+        return controlError(`Couldn't list projects: ${error instanceof Error ? error.message : String(error)}`)
+      }
+      const found =
+        projects.find((p) => p.id === wanted) ??
+        projects.find((p) => p.name === wanted) ??
+        projects.find((p) => p.name.toLowerCase() === wanted.toLowerCase())
+      if (!found) return controlError(`Project not found: no project "${wanted}" in the editor tab.`)
+      id = found.id
+      try {
+        stored = await storage.load(id)
+      } catch {
+        stored = null
+      }
+      if (!stored) return controlError(`Project not found: ${id}.`)
+    }
+    const opened = await openProjectInEditor(id, signal, openProject, stored)
+    if (!opened) return controlError(`Couldn't open project ${id} in the editor tab.`)
+    const project = storedProjectMeta(stored, id)
+    return { result: JSON.stringify({ ok: true, project, url: `/p/${encodeURIComponent(id)}` }) }
+  }
+  if (name === "create_project") {
+    if (input.copy_of !== undefined) return controlError("copy_of is not available on this link.")
+    if (input.name !== undefined && typeof input.name !== "string") return controlError("name must be a string.")
+    if (input.description !== undefined && typeof input.description !== "string") return controlError("description must be a string.")
+    const wantedName = typeof input.name === "string" && input.name.trim() ? input.name.trim() : undefined
+    const description = typeof input.description === "string" ? input.description : ""
+    try {
+      const created = await storage.create(projectRecord(createProject(wantedName, description)))
+      const stored = await storage.load(created.id)
+      if (!stored) return controlError("The new project could not be loaded.")
+      const opened = await openProjectInEditor(created.id, signal, openProject, stored)
+      if (!opened) return controlError(`Created project ${created.id}, but the editor tab couldn't open it.`)
+      const project = storedProjectMeta(stored, created.id, wantedName ?? "Untitled project", description)
+      return { result: JSON.stringify({ ok: true, project, url: `/p/${encodeURIComponent(created.id)}` }) }
+    } catch (error) {
+      return controlError(error)
+    }
+  }
+  return controlError(`Unknown tool ${name}.`)
+}
+
 export interface ExecuteRelayOptions {
   storage?: ProjectStorage
   readOnly?: boolean
@@ -542,7 +644,7 @@ function relayError(status: number, message: string): AgentBridgeToolResult {
 /** Answer a server-relayed project content request from the editor tab that has the project open. */
 export async function executeRelayRequest(
   request: Pick<AgentBridgeRequest, "kind" | "name" | "args">,
-  { storage = serverProjectStorage(), readOnly = false, origin = currentOrigin() }: ExecuteRelayOptions = {},
+  { storage = bridgeStorage(), readOnly = false, origin = currentOrigin() }: ExecuteRelayOptions = {},
 ): Promise<AgentBridgeToolResult> {
   const project = activeProjectInfo()
   const expected = typeof request.args.expectedProjectId === "string" ? request.args.expectedProjectId : null
@@ -794,11 +896,16 @@ function finishRunEnded(run: ActiveRun, reason: SessionEndReason | "error", mess
   setState((state) => bridgeStateOnEnded(state, reason, message ?? (reason === "error" ? "Sharing ended." : sessionEndedMessage(reason))))
 }
 
+function clientProjectSync() {
+  const project = activeProjectInfo()
+  const roleViewer = useProjectStore.getState().role === "viewer"
+  return { project, projectId: project?.id ?? null, readOnly: project ? project.readOnly === true : roleViewer }
+}
+
 async function createSessionFor() {
   if (active) return
   const project = currentProject()
-  const roleViewer = useProjectStore.getState().role === "viewer"
-  const readOnly = roleViewer
+  const { readOnly } = clientProjectSync()
   const run: ActiveRun = {
     generation: ++generation,
     controller: new AbortController(),
@@ -819,7 +926,7 @@ async function createSessionFor() {
     response = await fetch("/api/agent/sessions", {
       method: "POST",
       headers: { "content-type": "application/json" },
-      body: JSON.stringify({ readOnly, project: activeProjectInfo() }),
+      body: JSON.stringify(clientProjectSync()),
       signal: run.controller.signal,
       cache: "no-store",
     })
@@ -901,7 +1008,7 @@ async function reportCurrentProject(run: ActiveRun) {
     await fetch(`/api/agent/sessions/${encodeURIComponent(run.sessionId)}/heartbeat`, {
       method: "POST",
       headers: { "content-type": "application/json" },
-      body: JSON.stringify({ project: activeProjectInfo() }),
+      body: JSON.stringify(clientProjectSync()),
       signal: run.controller.signal,
       cache: "no-store",
     })
@@ -913,7 +1020,9 @@ async function reportCurrentProject(run: ActiveRun) {
 async function pollOnce(run: ActiveRun) {
   if (run.stopped || active !== run || !run.sessionId) return
   try {
-    const response = await fetch(`/api/agent/sessions/${encodeURIComponent(run.sessionId)}/requests?after=${run.after}`, {
+    const sync = clientProjectSync()
+    const params = new URLSearchParams({ after: String(run.after), projectId: sync.projectId ?? "", readOnly: String(sync.readOnly) })
+    const response = await fetch(`/api/agent/sessions/${encodeURIComponent(run.sessionId)}/requests?${params}`, {
       signal: run.controller.signal,
       cache: "no-store",
     })
@@ -960,14 +1069,14 @@ async function pollOnce(run: ActiveRun) {
               signal: run.controller.signal,
             })
           : await executeRelayRequest(request, {
-              storage: serverProjectStorage(),
+              storage: bridgeStorage(),
               readOnly: effectiveReadOnly,
             })
       if (run.stopped || active !== run) return
       const posted = await fetch(`/api/agent/sessions/${encodeURIComponent(run.sessionId)}/results/${encodeURIComponent(request.id)}`, {
         method: "POST",
         headers: { "content-type": "application/json" },
-        body: JSON.stringify({ ...result, project: activeProjectInfo() }),
+        body: JSON.stringify({ ...result, ...clientProjectSync() }),
         signal: run.controller.signal,
         cache: "no-store",
       })
@@ -1004,7 +1113,7 @@ async function heartbeatOnce(run: ActiveRun) {
     const response = await fetch(`/api/agent/sessions/${encodeURIComponent(run.sessionId)}/heartbeat`, {
       method: "POST",
       headers: { "content-type": "application/json" },
-      body: JSON.stringify({ project: activeProjectInfo() }),
+      body: JSON.stringify(clientProjectSync()),
       signal: run.controller.signal,
       cache: "no-store",
     })
@@ -1077,11 +1186,6 @@ export function openAgents() {
     agentBridgeProjectChanged()
     return
   }
-  const project = currentProject()
-  if (!project) {
-    resetStateForProject(null)
-    return
-  }
   void createSessionFor()
 }
 
@@ -1104,11 +1208,6 @@ export function enableAgents() {
     agentBridgeProjectChanged()
     return
   }
-  const project = currentProject()
-  if (!project) {
-    resetStateForProject(null)
-    return
-  }
   void createSessionFor()
 }
 
@@ -1124,7 +1223,7 @@ export function disableAgents() {
 
 /**
  * Called as the project under the open tab changes: a live link survives the switch, showing the
- * new project and reporting it to the server. Read-only links stay read-only.
+ * new project and reporting it and its role to the server.
  */
 export function agentBridgeProjectChanged(_projectId?: string | null) {
   const project = currentProject()

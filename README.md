@@ -19,7 +19,7 @@
 
 > [!NOTE]
 > **This repository is a self-hosted web fork of Cherry Blossom.**
-> Start with [Self-hosting (web)](#self-hosting-web), then give your own agent temporary access to the open project with the [Temporary agent link](#temporary-agent-link).
+> Start with [Self-hosting (web)](#self-hosting-web), then give your own agent temporary access to the open editor tab with the [Temporary agent link](#temporary-agent-link).
 > **Not in this self-hosted fork:** hosted Sakura, managed AI sign-in, accounts, cloud projects or sharing, supplier LCSC lookups, or an always-on server-side tool runner. The desktop Electron app in `desktop/` and the hosted app at trycherryblossom.com are upstream Cherry Blossom; their sections below are kept for reference and are not part of this self-hosted stack.
 
 <p align="center">
@@ -48,7 +48,7 @@
 
 ## Self-hosting (web)
 
-This fork adds a small self-hosted web host to the editor: a browser SPA served by a Node 24 server that owns projects, user model files and KiCad's 3D library models on disk, with the REST API the editor uses, a temporary agent link for bringing your own agent to the open project, and an optional legacy MCP endpoint (disabled by default). It is intentionally minimal: no Electron, no built-in agent or managed sign-in, no hosted Sakura or managed AI, no external part lookups or supplier LCSC data, no cloud projects, accounts or sharing. The temporary agent link works with an agent you run yourself (curl, CLI or browser-based). Projects are plain Cherry Blossom project files stored under `DATA_DIR`, and projects, model files and fetched KiCad models survive a server restart. The server fetches KiCad 3D models from GitLab on first use and keeps them for offline drawing.
+This fork adds a small self-hosted web host to the editor: a browser SPA served by a Node 24 server that owns projects, user model files and KiCad's 3D library models on disk, with the REST API the editor uses, a temporary agent link for bringing your own agent to the open editor tab, and an optional legacy MCP endpoint (disabled by default). It is intentionally minimal: no Electron, no built-in agent or managed sign-in, no hosted Sakura or managed AI, no external part lookups or supplier LCSC data, no cloud projects, accounts or sharing. The temporary agent link works with an agent you run yourself (curl, CLI or browser-based). Projects are plain Cherry Blossom project files stored under `DATA_DIR`, and projects, model files and fetched KiCad models survive a server restart. The server fetches KiCad 3D models from GitLab on first use and keeps them for offline drawing.
 
 ### Request security and allowed hosts/origins
 
@@ -106,7 +106,7 @@ DATA_DIR=/tmp/cherry-data PORT=7096 node server/dist/server.mjs
 npm run test:server
 ```
 
-`npm run test:server` starts the bundled server on a temporary data directory and port, checks the REST and MCP endpoints, the request guard (Host allowlist, cross-origin/cross-site rejection, JSON Content-Type and configurable `ALLOWED_HOSTS`/`ALLOWED_ORIGINS`), the temporary agent bridge (independent sessions, CORS/OPTIONS preflight, end reasons, read-only scope, relayed tool results including images, expiry and timeout), the MCP default-off and explicit enable/disable switch, and persistence across a restart, and exits when done.
+`npm run test:server` starts the bundled server on a temporary data directory and port, checks the REST and MCP endpoints, the request guard (Host allowlist, cross-origin/cross-site rejection, JSON Content-Type and configurable `ALLOWED_HOSTS`/`ALLOWED_ORIGINS`), the temporary agent bridge (independent sessions, tab-scoped project switches, project list/open/create controls, no-project 409s, CORS/OPTIONS preflight, end reasons, read-only scope, relayed tool results including images, expiry and timeout), the MCP default-off and explicit enable/disable switch, and persistence across a restart, and exits when done.
 
 ### KiCad 3D model cache and daily sync
 
@@ -230,36 +230,39 @@ The legacy `/mcp` endpoint is off by default: `/mcp` returns 404 and the server 
 
 ### Temporary agent link
 
-The web editor can hand an agent a temporary link to the editor tab that is open in the browser. Open a project, click **Agents** in the top bar (or press `Ctrl+L`), copy the link or prompt, and give it to the agent. The top-bar control shows a link icon and a sharing state while a temporary link is active, and opens a top-bar anchored popover without taking the Project or Parts left column. There is no account, API key, MCP client setup or server-side credential for this path; the link itself is the short-lived capability.
+The web editor can hand an agent a temporary link to the editor tab that is open in the browser. Click **Agents** in the top bar (or press `Ctrl+L`), copy the link or prompt, and give it to the agent. The top-bar control shows a link icon and a sharing state while a temporary link is active, and opens a top-bar anchored popover without taking the Project or Parts left column. There is no account, API key, MCP client setup or server-side credential for this path; the link itself is the short-lived capability.
 
-- **Live only while the editor tab is sharing.** Opening the Agents popover creates an in-memory session on the server and shows the link. The browser checks in with a heartbeat and polls for tool calls while the Agents popover is open in that tab. Closing the popover (the close button, the Agents toggle, or `Ctrl+L`), clicking **Stop sharing**, leaving the page, or a missed heartbeat revokes or expires the link; pending tool calls fail. Switching projects, whether manually or through the agent, keeps the link alive and the popover open without a page refresh. Each open tab has its own independent live session (up to 64; the oldest is replaced beyond that), so starting another link does not end an existing one. Sessions are kept in server memory only and are gone after a restart. The panel reports the real end reason (expired, revoked, replaced, or server restarted) rather than calling every end expired.
+- **Live only while the Agents popover is open.** Opening the popover creates an in-memory session on the server and shows the link. The browser checks in with a heartbeat and polls for tool calls while the Agents popover stays open, reporting the current project id and role. Closing the popover (the close button, the Agents toggle, or `Ctrl+L`), clicking **Stop sharing**, leaving the page, or a missed heartbeat revokes or expires the link; pending tool calls fail. Switching projects does not end the link and keeps the popover open without a page refresh. Each open tab has its own live session (up to 64; the oldest is replaced beyond that), so starting another link does not end an existing one. Sessions are kept in server memory only and are gone after a restart. The panel reports the real end reason (expired, revoked, replaced, or server restarted) rather than calling every end expired.
 - **Works with browser-based agents too.** `/agent/<token>/*` sends CORS headers and answers `OPTIONS` preflight with 204 (no token validation, no credentials; the link token is the bearer capability), so a browser-based or extension agent can call it with `fetch`. Admin `/api/*` routes have no CORS headers.
-- **Follows the project open in the tab.** The browser is authoritative for the one active project in the tab. The link can list projects (`GET /projects` or `POST /tools/list_projects`), open an existing project by id or name (`POST /tools/open_project`), and, on a writable link, create and open a blank or copied project (`POST /tools/create_project`). Opening or creating switches the live editor visibly without a refresh and keeps the link active. Every reading and editing tool runs on the project currently open in the tab; a different `project_id` is refused, and tools that need a project return 409 while none is open. Project deletion, exports and server files are not reachable. It can read the active project, its changes and the design and topic guides (`read_guide`), search parts and run the project tools. It can also read the shared parts repository and, on a writable link, upload model files and add, update or remove repository parts (or call `save_part_to_repository` with a project part id).
-- **Limited to your access.** When the open project is view-only for you, the session is created read-only: it can list and open projects and `GET /tools` lists only `read_guide`, `list_projects`, `open_project`, `get_design`, `get_wiring`, `search_parts`, `run_checks`, `simulate` and `look`. Edit, rename, project creation, project replacement and repository writes return 403, and the link stays read-only across project switches. A writable link that opens a view-only project also treats it as read-only while that project is open.
-- **Runs the editor's own project tools in the browser.** While the session is live, the browser executes the agent's tool calls with the same tools the editor uses, so `look` draws real schematic, PCB and 3D pictures and edits land in the active project. Project content reads and writes are relayed to the open tab rather than read directly by the server. Results (text plus any base64 images) go back to the waiting HTTP request. Unknown, admin and out-of-scope tools are refused; a tool call that isn't answered in time returns 504.
-- **Self-describing link.** `GET /agent/<token>` returns JSON (or Markdown with `Accept: text/markdown`) listing the active project, tab scope, expiry, endpoints and `curl` examples. `GET /agent/<token>/tools` lists the available tools and their arguments; `project_id` is filled in for the active project automatically.
+- **Follows the open editor tab.** The link is session/tab-scoped, not bound to one project. It can list projects, open an existing project, or create a new blank project live in the tab through the editor's own storage, and works on whichever project is then open. Project-scoped endpoints and tools act only on the currently open project and return 409 when none is open; no endpoint reads or writes a project that is not open in the tab. Tool calls bind `project_id` to the current project and refuse another id. Delete, export, `get_project` and `replace_project` tools are not part of the link; rename and description changes go through `update_project`, while `GET`/`PUT /project` read or replace the currently open project's file.
+- **Shared parts repository too.** It can read the shared parts repository and, on a writable link, upload model files, add, update or remove repository parts, or call `save_part_to_repository` with a project part id.
+- **Limited to your access.** When the open project is view-only for you, the session is read-only: `GET /tools` lists only `list_projects`, `read_guide`, `get_design`, `get_wiring`, `search_parts`, `run_checks`, `simulate` and `look`. Opening or creating projects, editing, renaming, project replacement, repository writes and model uploads return 403.
+- **Runs the editor's own project tools in the browser.** While the session is live, the browser executes the agent's tool calls with the same tools the editor uses, so `look` draws real schematic, PCB and 3D pictures and edits land in the project. Project list/open/create controls are relayed to the same tab. Results (text plus any base64 images) go back to the waiting HTTP request. Unknown, admin and out-of-scope tools are refused; a tool call that isn't answered in time returns 504.
+- **Self-describing link.** `GET /agent/<token>` returns JSON (or Markdown with `Accept: text/markdown`) listing the current open project (or none), scope, expiry, endpoints and `curl` examples. `GET /agent/<token>/tools` lists the available tools and their arguments; `project_id` is filled in automatically for project-scoped tools.
 
 Session API used by the page (same origin, no auth beyond possession of the session id; the agent never sees the session id):
 
 | Method and path | Purpose |
 |---|---|
-| `POST /api/agent/sessions` | Start an independent live session for `{"project"?: {"id","name","description","readOnly"?: boolean} \| null, "readOnly"?: boolean}` (legacy `{"projectId": "<id>"}` is still accepted); returns `{"id","token","path","project","readOnly","expiresAt","ttlMs"}`. Open tabs keep independent sessions (one per tab; capped at 64, oldest replaced) |
-| `POST /api/agent/sessions/:id/heartbeat` | Refresh expiry, report the tab's active project, and read status/activity |
-| `GET /api/agent/sessions/:id/requests?after=N` | Refresh expiry and list pending tool calls and relay requests after sequence `N` |
-| `POST /api/agent/sessions/:id/results/:requestId` | Answer a pending tool call or relay request with `{"result", "isError"?, "images"?, "project"?}` |
+| `POST /api/agent/sessions` | Start an independent live tab session for optional `projectId` (string or null), `project` (`{"id","name","description","readOnly"?} | null`) and `readOnly` (boolean); returns `{"id","token","path","project","readOnly","expiresAt","ttlMs"}` where `project` is null when none is open. Open tabs keep independent sessions (capped at 64, oldest replaced) |
+| `POST /api/agent/sessions/:id/heartbeat` | Refresh expiry, optionally sync `projectId` (string or null), `project` and `readOnly` (boolean), and return status/activity |
+| `GET /api/agent/sessions/:id/requests?after=N` | Refresh expiry, optionally sync `projectId`/`readOnly` query parameters, and list pending tool calls after sequence `N` |
+| `POST /api/agent/sessions/:id/results/:requestId` | Answer a pending tool call or relay request with `{"result", "isError"?, "images"?, "projectId"?, "project"?, "readOnly"?}` (the project fields sync the current tab state) |
 | `POST /api/agent/sessions/:id/revoke` | End the session and fail pending calls |
 
-Agent API (the link token; unknown token 401, ended/revoked/expired link 410):
+Agent API (the link token; unknown token 401, ended/revoked/expired link 410, no open project on project-scoped endpoints 409):
 
 | Method and path | Purpose |
 |---|---|
-| `GET /agent/:token` | Self-describing instructions, active project, scope, expiry, endpoints, examples and tool guidance |
-| `GET /agent/:token/projects` | List projects on the server: id, name, description, part count and dates |
-| `GET /agent/:token/project` | Read the active project's stored file and revision from the open tab |
-| `PUT /agent/:token/project` | Replace the active project from `{"baseRevision"?, "content"}` or `{"baseRevision"?, "record"}`; 409 on conflict; 403 on a read-only link; 409 when no project is open |
-| `GET /agent/:token/changes?after=N` | Poll changes to the active project after revision `N` from the open tab |
-| `GET /agent/:token/tools` | List the allowed project tools with schemas |
-| `POST /agent/:token/tools/:name` | Run a project tool, `list_projects`, `open_project` or `create_project`; waits for the open editor's answer and returns `{"result", "isError"?, "images"?}` |
+| `GET /agent/:token` | Self-describing instructions, scope, expiry, endpoints, examples and tool guidance |
+| `GET /agent/:token/projects` | List projects in the open editor tab (relayed list_projects control) |
+| `POST /agent/:token/projects` | Create a new blank project in the tab's storage and open it live from optional `{"name", "description"}`; 201 with `{"ok", "project", "url"}`; 403 on a read-only link. Aliases: `POST /projects/create`, `POST /projects/new`, `POST /new` |
+| `POST /agent/:token/projects/open` | Open an existing project live in the tab from `{"id"}` or `{"projectId"}`; 200 with `{"ok", "project", "url"}`; 403 on a read-only link. Alias: `POST /open` |
+| `GET /agent/:token/project` | Read the currently open project's stored file and revision; 409 when none is open |
+| `PUT /agent/:token/project` | Replace the currently open project from `{"baseRevision"?, "content"}` or `{"baseRevision"?, "record"}`; 409 on conflict or no open project; 403 on a read-only link |
+| `GET /agent/:token/changes?after=N` | Poll changes to the currently open project after revision `N`; 409 when none is open |
+| `GET /agent/:token/tools` | List the allowed tools with schemas |
+| `POST /agent/:token/tools/:name` | Run a project tool (waits for the open editor's answer and returns `{"result", "isError"?, "images"?}`), or relay `list_projects`, `create_project` or `open_project` to the tab |
 | `GET /agent/:token/parts` | List the shared parts repository |
 | `POST /agent/:token/parts` | Add a repository part; 201 with the stored entry; 403 on a read-only link |
 | `GET /agent/:token/parts/:id` | Read one repository part; 404 when absent |
@@ -271,22 +274,20 @@ Agent API (the link token; unknown token 401, ended/revoked/expired link 410):
 Start sharing in the UI and copy the link, then:
 
 ```sh
-# what the link can do, the active project and expiry
+# what the link can do, its current open project and expiry
 curl -s http://127.0.0.1:7095/agent/<token>
 
 # or read it as Markdown
 curl -s -H 'accept: text/markdown' http://127.0.0.1:7095/agent/<token>
 
-# list projects, open one in the live editor tab, or create and open a new one
+# list projects, open an existing one live, or create a new blank project live
 curl -s http://127.0.0.1:7095/agent/<token>/projects
-curl -s -X POST http://127.0.0.1:7095/agent/<token>/tools/list_projects \
-  -H 'content-type: application/json' --data-binary '{}'
-curl -s -X POST http://127.0.0.1:7095/agent/<token>/tools/open_project \
-  -H 'content-type: application/json' --data-binary '{"project":"LED blinker"}'
-curl -s -X POST http://127.0.0.1:7095/agent/<token>/tools/create_project \
+curl -s -X POST http://127.0.0.1:7095/agent/<token>/projects/open \
+  -H 'content-type: application/json' --data-binary '{"id":"<project id>"}'
+curl -s -X POST http://127.0.0.1:7095/agent/<token>/projects \
   -H 'content-type: application/json' --data-binary '{"name":"New board"}'
 
-# read the active project and available tools
+# read the currently open project and available tools
 curl -s http://127.0.0.1:7095/agent/<token>/project
 curl -s http://127.0.0.1:7095/agent/<token>/tools
 
@@ -302,7 +303,7 @@ curl -s -X POST http://127.0.0.1:7095/agent/<token>/tools/look \
 curl -s -X POST http://127.0.0.1:7095/agent/<token>/tools/read_guide \
   -H 'content-type: application/json' --data-binary '{"topic":"design"}'
 
-# inspect the design, wiring, parts and checks on the active project
+# inspect the design, wiring, parts and checks
 curl -s -X POST http://127.0.0.1:7095/agent/<token>/tools/get_design \
   -H 'content-type: application/json' --data-binary '{}'
 curl -s -X POST http://127.0.0.1:7095/agent/<token>/tools/get_wiring \
@@ -318,17 +319,17 @@ curl -s -X PUT --data-binary @model.glb http://127.0.0.1:7095/agent/<token>/mode
 curl -s -X POST http://127.0.0.1:7095/agent/<token>/parts \
   -H 'content-type: application/json' --data-binary @part-entry.json
 
-# rename the active project (project_id is filled in automatically)
+# rename the currently open project (project_id is filled in automatically)
 curl -s -X POST http://127.0.0.1:7095/agent/<token>/tools/update_project \
   -H 'content-type: application/json' --data-binary '{"name":"LED blinker"}'
 
-# read and replace the full active project file (baseRevision guards against overwriting newer edits)
+# read and replace the full currently open project file (baseRevision guards against overwriting newer edits)
 curl -s http://127.0.0.1:7095/agent/<token>/project
 curl -s -X PUT http://127.0.0.1:7095/agent/<token>/project \
   -H 'content-type: application/json' --data-binary @replace-body.json
 ```
 
-`POST /api/agent/sessions` is same-origin page API, not an agent endpoint; an agent only needs the `/agent/<token>` link. The `/agent/<token>/*` endpoints support cross-origin browser agents through CORS and `OPTIONS` preflight; `/api/*` stays same-origin with no CORS. The older `/mcp` endpoint is separate and off by default; set `MCP_ENABLED=true` to enable it without affecting temporary agent links.
+`POST /api/agent/sessions` is same-origin page API, not an agent endpoint; an agent only needs the `/agent/<token>` link. The link reaches only the project currently open in the editor tab; there is no hidden background access to other projects, and switching projects in the tab keeps the same link until the panel closes, sharing stops, the page is left, the link is revoked or the editor stops checking in. The `/agent/<token>/*` endpoints support cross-origin browser agents through CORS and `OPTIONS` preflight; `/api/*` stays same-origin with no CORS. The older `/mcp` endpoint is separate and off by default; set `MCP_ENABLED=true` to enable it without affecting temporary agent links.
 
 ### What is intentionally omitted
 

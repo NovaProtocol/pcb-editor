@@ -31,8 +31,8 @@ const PROJECT_ID_RE = /^[A-Za-z0-9_-]+$/
 
 // The link reaches the projects folder for listing metadata only. Project content is never read or
 // written here; GET/PUT /project, /changes and every project tool are relayed to the live editor.
-const META_TOOLS = new Set(["list_projects", "open_project", "create_project"])
-const READ_ONLY_BRIDGE_TOOLS = new Set<string>([...READ_ONLY_TOOLS, "read_guide", "list_projects", "open_project"])
+const CONTROL_TOOLS = new Set(["list_projects", "open_project", "create_project"])
+const READ_ONLY_BRIDGE_TOOLS = new Set<string>([...READ_ONLY_TOOLS, "read_guide", "list_projects"])
 const ALLOWED_TOOLS = new Map<string, McpTool>(AGENT_BRIDGE_TOOLS.map((t) => [t.name, t]))
 const KNOWN_TOOLS = new Set([...ALLOWED_TOOLS.keys(), "delete_project", "export_files", "get_project", "replace_project"])
 
@@ -245,9 +245,9 @@ interface EndedToken {
 interface AgentInstructions {
   name: string
   instructions: string
-  project: ActiveProject | null
+  project: { id: string; name: string; description: string } | null
   readOnly: boolean
-  scope: { activeProjectId: string | null; readOnly: boolean; summary: string }
+  scope: { activeProjectId: string | null; projectId: string | null; readOnly: boolean; summary: string }
   expiresAt: string
   expiresInSeconds: number
   ttlMs: number
@@ -273,6 +273,7 @@ function parseActiveProject(value: unknown): ActiveProject | null {
 }
 
 const effectiveReadOnly = (session: Session): boolean => session.readOnly || session.activeProject?.readOnly === true
+const projectSummaryOf = (p: ActiveProject | null) => (p ? { id: p.id, name: p.name, description: p.description } : null)
 
 const toolList = (readOnly = false): Array<{ name: string; title: string; description: string; inputSchema: unknown; annotations: McpTool["annotations"] }> =>
   [...ALLOWED_TOOLS.values()]
@@ -290,10 +291,13 @@ const toolList = (readOnly = false): Array<{ name: string; title: string; descri
       }
     })
 
-const requiresProject = (name: string): boolean => {
-  if (META_TOOLS.has(name)) return false
-  const spec = ALLOWED_TOOLS.get(name)
-  return !!spec && (spec.inputSchema.required ?? []).includes("project_id")
+function toolArgsFor(raw: unknown, projectId: string): Record<string, unknown> {
+  if (!isObject(raw)) throw new AgentError(400, "Tool arguments must be a JSON object.")
+  const given = raw.project_id
+  if (given !== undefined && (typeof given !== "string" || given !== projectId)) {
+    throw new AgentError(403, "This link works on the project open in the editor tab and cannot access another project.")
+  }
+  return { ...raw, project_id: projectId }
 }
 
 function parseToolResult(value: unknown): AgentToolResult {
@@ -454,9 +458,55 @@ export class AgentBridge {
     return session
   }
 
-  private applyProjectUpdate(session: Session, body: Record<string, unknown>): void {
-    if ("project" in body) session.activeProject = parseActiveProject(body.project)
-    else if ("activeProject" in body) session.activeProject = parseActiveProject(body.activeProject)
+  private async applyClientState(session: Session, state: Record<string, unknown>): Promise<void> {
+    let explicitReadOnly: boolean | undefined
+    if ("project" in state || "activeProject" in state) {
+      const raw = "project" in state ? state.project : state.activeProject
+      session.activeProject = parseActiveProject(raw)
+      if (isObject(raw) && typeof raw.readOnly === "boolean") explicitReadOnly = raw.readOnly
+    }
+    if ("projectId" in state) {
+      const raw = state.projectId
+      let next: string | null
+      if (raw === null || raw === undefined || raw === "") next = null
+      else if (typeof raw === "string") {
+        const trimmed = raw.trim()
+        if (!trimmed) next = null
+        else {
+          if (!PROJECT_ID_RE.test(trimmed)) throw new AgentError(400, "Invalid project id.")
+          next = trimmed
+        }
+      } else throw new AgentError(400, "projectId must be a string or null.")
+      if (next === null) session.activeProject = null
+      else if (session.activeProject?.id !== next) {
+        const projects = await this.folder.list()
+        const found = projects.find((p) => p.id === next)
+        session.activeProject = {
+          id: next,
+          name: found?.name ?? next,
+          description: found?.description ?? "",
+          readOnly: false,
+        }
+      }
+    }
+    if ("readOnly" in state) {
+      if (typeof state.readOnly !== "boolean") throw new AgentError(400, "readOnly must be a boolean.")
+      session.readOnly = state.readOnly
+    } else if (explicitReadOnly !== undefined) {
+      session.readOnly = explicitReadOnly
+    }
+  }
+
+  private queryState(url: URL): Record<string, unknown> {
+    const state: Record<string, unknown> = {}
+    if (url.searchParams.has("projectId")) state.projectId = url.searchParams.get("projectId")
+    if (url.searchParams.has("readOnly")) {
+      const raw = url.searchParams.get("readOnly")
+      if (raw === "true") state.readOnly = true
+      else if (raw === "false") state.readOnly = false
+      else throw new AgentError(400, "readOnly must be true or false.")
+    }
+    return state
   }
 
   private async summaryForId(id: string): Promise<ActiveProject | null> {
@@ -474,16 +524,16 @@ export class AgentBridge {
         const body = await readJson(req, true)
         if (!isObject(body)) throw new AgentError(400, "The request body must be an object.")
         if (body.readOnly !== undefined && typeof body.readOnly !== "boolean") throw new AgentError(400, "readOnly must be a boolean.")
-        const readOnly = body.readOnly === true
         let activeProject: ActiveProject | null = null
         if (body.project !== undefined) activeProject = parseActiveProject(body.project)
         else if (body.activeProject !== undefined) activeProject = parseActiveProject(body.activeProject)
         else if (typeof body.projectId === "string" && body.projectId.trim()) {
           activeProject = await this.summaryForId(body.projectId.trim())
           if (!activeProject) throw new AgentError(404, "Project not found.")
-        } else if (body.projectId !== undefined) {
+        } else if (body.projectId !== undefined && body.projectId !== null && body.projectId !== "") {
           throw new AgentError(400, "projectId must be a non-empty string.")
         }
+        const readOnly = body.readOnly === true || activeProject?.readOnly === true
         // Each open tab keeps its own live session; only the total count is capped.
         if (this.sessions.size >= MAX_LIVE_SESSIONS) {
           const oldest = [...this.sessions.values()].sort((a, b) => a.createdAt - b.createdAt)[0]
@@ -512,8 +562,9 @@ export class AgentBridge {
           id,
           token,
           path: `/agent/${token}`,
-          project: session.activeProject,
-          readOnly: session.readOnly,
+          project: projectSummaryOf(session.activeProject),
+          projectId: session.activeProject?.id ?? null,
+          readOnly: effectiveReadOnly(session),
           expiresAt: session.expiresAt,
           ttlMs: this.ttlMs,
         })
@@ -541,15 +592,16 @@ export class AgentBridge {
         const body = await readOptionalJson(req)
         if (body !== undefined) {
           if (!isObject(body)) throw new AgentError(400, "The request body must be an object.")
-          this.applyProjectUpdate(session, body)
+          await this.applyClientState(session, body)
         }
         const now = Date.now()
         this.touch(session, now)
         session.activity.lastHeartbeatAt = now
         sendJson(res, 200, {
           status: "active",
-          project: session.activeProject,
-          readOnly: session.readOnly,
+          project: projectSummaryOf(session.activeProject),
+          projectId: session.activeProject?.id ?? null,
+          readOnly: effectiveReadOnly(session),
           projectReadOnly: session.activeProject?.readOnly === true,
           expiresAt: session.expiresAt,
           ttlMs: session.ttlMs,
@@ -564,6 +616,7 @@ export class AgentBridge {
         const rawAfter = url.searchParams.get("after") ?? "0"
         const after = Number(rawAfter)
         if (!Number.isInteger(after) || after < 0) throw new AgentError(400, "after must be a non-negative integer.")
+        await this.applyClientState(session, this.queryState(url))
         const now = Date.now()
         this.touch(session, now)
         session.activity.lastClientPollAt = now
@@ -576,9 +629,10 @@ export class AgentBridge {
           })
         sendJson(res, 200, {
           status: "active",
-          project: session.activeProject,
+          project: projectSummaryOf(session.activeProject),
+          projectId: session.activeProject?.id ?? null,
           requests,
-          readOnly: session.readOnly,
+          readOnly: effectiveReadOnly(session),
           projectReadOnly: session.activeProject?.readOnly === true,
           expiresAt: session.expiresAt,
           ttlMs: session.ttlMs,
@@ -592,10 +646,10 @@ export class AgentBridge {
         const session = this.activeSessionById(id)
         const body = await readJson(req)
         if (!isObject(body)) throw new AgentError(400, "The result must be an object.")
-        if ("project" in body) session.activeProject = parseActiveProject(body.project)
         const result = parseToolResult(body)
         const request = session.requests.get(tail)
         if (!request || request.settled) throw new AgentError(404, "No pending tool call with that id.")
+        await this.applyClientState(session, body)
         request.settled = true
         clearTimeout(request.timer)
         session.requests.delete(tail)
@@ -635,9 +689,51 @@ export class AgentBridge {
         return
       }
 
-      if (rest === "projects") {
-        if (req.method !== "GET") return sendJson(res, 405, { error: "Method not allowed." })
-        sendJson(res, 200, await this.folder.list())
+      if (rest === "projects/open" || rest === "open") {
+        if (req.method !== "POST") return sendJson(res, 405, { error: "Method not allowed." })
+        if (effectiveReadOnly(session)) throw new AgentError(403, "This link is read-only and cannot open another project.")
+        const body = await readJson(req)
+        if (!isObject(body)) throw new AgentError(400, "The request body must be an object.")
+        const raw = body.id ?? body.projectId
+        if (typeof raw !== "string" || !raw.trim()) throw new AgentError(400, "id or projectId is required.")
+        const projectId = raw.trim()
+        if (!PROJECT_ID_RE.test(projectId)) throw new AgentError(400, "Invalid project id.")
+        const result = await this.control(session, "open_project", { id: projectId }, res)
+        const parsed = this.controlResult(result, "open")
+        if (!isObject(parsed) || !isObject(parsed.project) || typeof parsed.project.id !== "string") {
+          throw new AgentError(502, "The editor tab did not return the opened project.")
+        }
+        this.applyOpenedProject(session, parsed.project)
+        sendJson(res, 200, { ok: true, project: projectSummaryOf(session.activeProject), url: typeof parsed.url === "string" ? parsed.url : `/p/${session.activeProject?.id}` })
+        return
+      }
+
+      if (rest === "projects" || rest === "projects/create" || rest === "projects/new" || rest === "new") {
+        if (rest === "projects" && req.method === "GET") {
+          const result = await this.control(session, "list_projects", {}, res)
+          const parsed = this.controlResult(result, "list")
+          if (!Array.isArray(parsed)) throw new AgentError(502, "The editor tab did not return a project list.")
+          sendJson(res, 200, parsed)
+          return
+        }
+        if (req.method !== "POST") return sendJson(res, 405, { error: "Method not allowed." })
+        if (effectiveReadOnly(session)) throw new AgentError(403, "This link is read-only and cannot create a project.")
+        const raw = await readOptionalJson(req)
+        const body = raw === undefined ? {} : raw
+        if (!isObject(body)) throw new AgentError(400, "The request body must be an object.")
+        if (body.copy_of !== undefined) throw new AgentError(400, "copy_of is not available on this link.")
+        if (body.name !== undefined && typeof body.name !== "string") throw new AgentError(400, "name must be a string.")
+        if (body.description !== undefined && typeof body.description !== "string") throw new AgentError(400, "description must be a string.")
+        const args: Record<string, unknown> = {}
+        if (typeof body.name === "string") args.name = body.name
+        if (typeof body.description === "string") args.description = body.description
+        const result = await this.control(session, "create_project", args, res)
+        const parsed = this.controlResult(result, "create")
+        if (!isObject(parsed) || !isObject(parsed.project) || typeof parsed.project.id !== "string") {
+          throw new AgentError(502, "The editor tab did not return the created project.")
+        }
+        this.applyOpenedProject(session, parsed.project)
+        sendJson(res, 201, { ok: true, project: projectSummaryOf(session.activeProject), url: typeof parsed.url === "string" ? parsed.url : `/p/${session.activeProject?.id}` })
         return
       }
 
@@ -760,7 +856,7 @@ export class AgentBridge {
         if (req.method !== "GET") return sendJson(res, 405, { error: "Method not allowed." })
         const readOnly = effectiveReadOnly(session)
         sendJson(res, 200, {
-          project: session.activeProject,
+          project: projectSummaryOf(session.activeProject),
           readOnly,
           linkReadOnly: session.readOnly,
           projectReadOnly: session.activeProject?.readOnly === true,
@@ -768,7 +864,7 @@ export class AgentBridge {
           call: {
             method: "POST",
             path: `/agent/${token}/tools/<name>`,
-            body: "Tool arguments as a JSON object. Tools act on the project open in the editor tab; project_id is not needed.",
+            body: "Tool arguments as a JSON object. Project tools act on the project open in the editor tab; list_projects, create_project and open_project are relayed to the editor tab's storage.",
             response: "{ result: string, isError?: boolean, images?: [{ mediaType, base64, width?, height? }] }",
           },
         })
@@ -789,38 +885,14 @@ export class AgentBridge {
         const readOnly = effectiveReadOnly(session)
         if (readOnly && !READ_ONLY_BRIDGE_TOOLS.has(name)) throw new AgentError(403, `Tool ${name} is not available on a read-only link.`)
         const raw = await readJson(req, true)
-        if (raw === undefined || raw === null) {
-          // readJson with allowEmpty returns {} for an empty body.
-        }
         if (!isObject(raw)) throw new AgentError(400, "Tool arguments must be a JSON object.")
-        const args: Record<string, unknown> = { ...raw }
-        if (args.project_id !== undefined) {
-          if (typeof args.project_id !== "string" || !session.activeProject || args.project_id !== session.activeProject.id) {
-            throw new AgentError(403, "This link works on the project open in the editor tab and cannot access another project.")
-          }
-        }
-        if (name === "list_projects") {
-          const projects = await this.folder.list()
-          const rows = projects.map((p) => ({
-            project_id: p.id,
-            name: p.name,
-            ...(p.description && { description: p.description }),
-            parts: p.componentCount,
-            updated: new Date(p.updatedAt).toISOString(),
-            url: `/p/${p.id}`,
-          }))
-          sendJson(res, 200, { result: rows.length ? JSON.stringify({ projects: rows }) : "No projects yet. Create one with create_project." })
+        if (CONTROL_TOOLS.has(name)) {
+          const args = this.controlArgsFor(name, raw)
+          await this.callControlTool(res, session, name, args)
           return
         }
-        if (name === "open_project") {
-          const selector = args.project ?? args.project_id ?? args.id ?? args.name
-          if (typeof selector !== "string" || !selector.trim()) throw new AgentError(400, "project is required: give a project id or exact name from list_projects.")
-          await this.callTool(res, session, name, { project: selector.trim() })
-          return
-        }
-        if (requiresProject(name) && !session.activeProject) {
-          throw new AgentError(409, "No project is open in the editor tab. Open one with open_project or create_project.")
-        }
+        if (!session.activeProject) throw new AgentError(409, "No project is open in the editor tab. Open one with open_project or create_project.")
+        const args = toolArgsFor(raw, session.activeProject.id)
         await this.callTool(res, session, name, args)
         return
       }
@@ -870,9 +942,9 @@ export class AgentBridge {
   }
 
   private async replaceProject(req: http.IncomingMessage, res: http.ServerResponse, session: Session) {
-    if (effectiveReadOnly(session)) throw new AgentError(403, "This link is read-only and cannot change the project.")
     const active = session.activeProject
     if (!active) throw new AgentError(409, "No project is open in the editor tab.")
+    if (effectiveReadOnly(session)) throw new AgentError(403, "This link is read-only and cannot change the project.")
     const body = await readJson(req)
     if (!isObject(body)) throw new AgentError(400, "The request body must be an object.")
     this.checkProjectId(body, active.id)
@@ -924,6 +996,83 @@ export class AgentBridge {
     const reason = outcome && typeof outcome === "object" && "reason" in outcome ? outcome.reason : "invalid"
     const status = reason === "conflict" ? 409 : reason === "not_found" ? 404 : reason === "too_large" ? 413 : reason === "forbidden" ? 403 : 400
     sendJson(res, status, outcome)
+  }
+
+  private controlArgsFor(name: string, raw: unknown): Record<string, unknown> {
+    const body = isObject(raw) ? raw : {}
+    if (name === "list_projects") return {}
+    if (name === "create_project") {
+      if (body.copy_of !== undefined) throw new AgentError(400, "copy_of is not available on this link.")
+      const args: Record<string, unknown> = {}
+      if (body.name !== undefined) {
+        if (typeof body.name !== "string") throw new AgentError(400, "name must be a string.")
+        args.name = body.name
+      }
+      if (body.description !== undefined) {
+        if (typeof body.description !== "string") throw new AgentError(400, "description must be a string.")
+        args.description = body.description
+      }
+      return args
+    }
+    if (name === "open_project") {
+      const rawId = body.id ?? body.projectId
+      if (typeof rawId !== "string" || !rawId.trim()) throw new AgentError(400, "open_project requires an id.")
+      const id = rawId.trim()
+      if (!PROJECT_ID_RE.test(id)) throw new AgentError(400, "Invalid project id.")
+      return { id }
+    }
+    throw new AgentError(404, `Unknown tool ${name}.`)
+  }
+
+  private async control(session: Session, name: string, args: Record<string, unknown>, res?: http.ServerResponse): Promise<AgentToolResult> {
+    if (!res) return this.enqueue(session, "tool", name, args).promise
+    return this.awaitRequest(res, session, "tool", name, args)
+  }
+
+  private controlResult(result: AgentToolResult, action: string): unknown {
+    if (result.isError) {
+      const message = result.result.replace(/^Error:\s*/i, "")
+      throw new AgentError(/not found/i.test(message) ? 404 : 400, message)
+    }
+    try {
+      return JSON.parse(result.result) as unknown
+    } catch {
+      throw new AgentError(502, `The editor tab did not return a valid ${action} response.`)
+    }
+  }
+
+  private applyOpenedProject(session: Session, project: Record<string, unknown>): void {
+    const id = typeof project.id === "string" ? project.id : ""
+    if (!id || !PROJECT_ID_RE.test(id)) throw new AgentError(502, "The editor tab did not return the opened project.")
+    const previous = session.activeProject?.id === id ? session.activeProject : null
+    const readOnly = typeof project.readOnly === "boolean" ? project.readOnly : previous?.readOnly ?? session.readOnly
+    session.activeProject = {
+      id,
+      name: typeof project.name === "string" && project.name ? project.name : id,
+      description: typeof project.description === "string" ? project.description : "",
+      readOnly,
+    }
+  }
+
+  private async callControlTool(res: http.ServerResponse, session: Session, name: string, args: Record<string, unknown>) {
+    try {
+      const result = await this.awaitRequest(res, session, "tool", name, args)
+      if (name === "open_project" || name === "create_project") {
+        if (!result.isError) {
+          try {
+            const parsed = JSON.parse(result.result) as unknown
+            if (isObject(parsed) && isObject(parsed.project)) this.applyOpenedProject(session, parsed.project)
+          } catch {
+            // Endpoints report a malformed editor answer; a plain tool call just relays the text.
+          }
+        }
+      }
+      if (res.writableEnded || res.destroyed) return
+      sendJson(res, 200, result)
+    } catch (error) {
+      if (res.writableEnded || res.destroyed) return
+      throw error
+    }
   }
 
   private enqueue(session: Session, kind: RelayKind, name: string, args: Record<string, unknown>): { id: string; promise: Promise<AgentToolResult> } {
@@ -1053,7 +1202,13 @@ export class AgentBridge {
     const project = session.activeProject
     const endpoints = [
       { method: "GET", path: `/agent/${linkToken}`, description: "These instructions and the current editor tab metadata." },
-      { method: "GET", path: `/agent/${linkToken}/projects`, description: "List projects on this server: id, name, description, part count and dates." },
+      { method: "GET", path: `/agent/${linkToken}/projects`, description: "List the projects from the open editor tab (id, name, description, part count and dates)." },
+      ...(readOnly
+        ? []
+        : [
+            { method: "POST", path: `/agent/${linkToken}/projects`, description: "Create a new blank project in the editor tab's storage and open it live; optional {name, description}. Aliases: /projects/create, /projects/new, /new." },
+            { method: "POST", path: `/agent/${linkToken}/projects/open`, description: "Open an existing project live in the editor tab and make it current: {id} or {projectId}. Alias: /open." },
+          ]),
       { method: "GET", path: `/agent/${linkToken}/project`, description: "Read the active project's full stored file and metadata (the project open in the editor tab)." },
       ...(readOnly ? [] : [{ method: "PUT", path: `/agent/${linkToken}/project`, description: "Replace the active project's file (record or content plus optional baseRevision)." }]),
       { method: "GET", path: `/agent/${linkToken}/changes?after=N`, description: "Changes applied to the active project after revision N." },
@@ -1067,21 +1222,35 @@ export class AgentBridge {
       { method: "GET", path: `/agent/${linkToken}/models/<sha256>`, description: "Download a model file from the server's model store by the SHA-256 of its bytes." },
       ...(readOnly ? [] : [{ method: "PUT", path: `/agent/${linkToken}/models/<sha256>`, description: "Upload raw model file bytes (GLB/STEP/STL/OBJ/WRL) named by their lowercase hex SHA-256, before saving a repository part that references the file." }]),
       { method: "GET", path: `/agent/${linkToken}/tools`, description: "The tools available through this link and their input schemas." },
-      { method: "POST", path: `/agent/${linkToken}/tools/<name>`, description: "Run one tool on the project open in the editor tab, or list/open/create projects. Waits for the open editor's answer." },
+      { method: "POST", path: `/agent/${linkToken}/tools/<name>`, description: "Run one tool on the project open in the editor tab, or relay list_projects, create_project and open_project to the open editor tab. Waits for the open editor's answer." },
     ]
     const examples = [
       `# Read instructions, the current project and project list`,
       `curl -s ${base}`,
       `curl -s ${base}/projects`,
+      ...(readOnly
+        ? []
+        : [
+            ``,
+            `# Open an existing project live in the editor tab`,
+            `curl -s -X POST ${base}/projects/open -H 'content-type: application/json' --data-binary '{"id":"<project id>"}'`,
+            ``,
+            `# Create a new blank project and open it live`,
+            `curl -s -X POST ${base}/projects -H 'content-type: application/json' --data-binary '{"name":"New board"}'`,
+          ]),
       ``,
       `# Read the active project's file and available tools`,
       `curl -s ${base}/project`,
       `curl -s ${base}/tools`,
       ``,
-      `# List projects and open one in the live editor tab`,
+      `# List projects and open one in the live editor tab with tools`,
       `curl -s -X POST ${base}/tools/list_projects -H 'content-type: application/json' --data-binary '{}'`,
-      `curl -s -X POST ${base}/tools/open_project -H 'content-type: application/json' --data-binary '{"project":"LED blinker"}'`,
-      ...(readOnly ? [] : [`curl -s -X POST ${base}/tools/create_project -H 'content-type: application/json' --data-binary '{"name":"New board"}'`]),
+      ...(readOnly
+        ? []
+        : [
+            `curl -s -X POST ${base}/tools/open_project -H 'content-type: application/json' --data-binary '{"id":"<project id>"}'`,
+            `curl -s -X POST ${base}/tools/create_project -H 'content-type: application/json' --data-binary '{"name":"New board"}'`,
+          ]),
       ``,
       `# Read the design guide, or a topic guide`,
       `curl -s -X POST ${base}/tools/read_guide -H 'content-type: application/json' --data-binary '{"topic":"design"}'`,
@@ -1113,24 +1282,29 @@ export class AgentBridge {
           ]),
     ]
     const guideExample = 'POST /tools/read_guide with {"topic":"design"} (or a topic name) for the design guide and topic guides: the same rules the editor tools follow.'
-    const current = project ? `currently "${project.name}" (${project.id})` : "currently none"
-    const common = `The link belongs to the Cherry Blossom editor tab open in the browser, where one project is open at a time; the active project is ${current}. Use GET /projects or POST /tools/list_projects to list projects. Use POST /tools/open_project with {"project":"<id or name>"} to open another existing project visibly in the live tab${readOnly ? "; project creation is refused because this link is read-only" : '; use POST /tools/create_project with {"name":"..."} to create and open a new blank project'}. The editor switches to the opened project without refreshing and this link stays active. All project tools act on the project currently open in the tab, not a fixed project_id. Do not try to reach any other project without opening it in the tab first; project deletion is not available. The link is temporary: it works while the user's Agents panel stays open and ends on Stop sharing, panel close, page unload, revoke, a missed check-in, or server restart.`
+    const current = project ? `currently "${project.name}" (${project.id})` : "none (no project is open in the editor tab)"
+    const onlyCurrent = "Only the project currently open in the editor tab is reachable: project-scoped endpoints return 409 when no project is open, and no endpoint reads or writes a project that is not open there (there is no hidden background access)."
+    const ends = "The link is temporary: it works while the user's Agents panel stays open and ends on Stop sharing, panel close, page unload, revoke, a missed check-in, or server restart; switching projects does not end it."
+    const common = readOnly
+      ? `The link belongs to the Cherry Blossom editor tab open in the browser; the active project is ${current}. Use GET /projects or POST /tools/list_projects to list projects. This read-only link cannot open or create projects; the active project is whichever one is open in the tab. ${onlyCurrent} ${ends}`
+      : `The link belongs to the Cherry Blossom editor tab open in the browser, where one project is open at a time; the active project is ${current}. Use GET /projects or POST /tools/list_projects to list projects in the tab. Use POST /projects with {"name":"..."} (aliases /projects/create, /projects/new, /new; or POST /tools/create_project) to create a new blank project and open it live, and POST /projects/open with {"id":"<project id>"} (alias /open; or POST /tools/open_project) to open an existing project visibly in the live tab. The editor switches to the opened project without refreshing and this link stays active. All project tools act on the project currently open in the tab, not a fixed project_id. ${onlyCurrent} ${ends}`
     const kind = readOnly
       ? "temporary read-only access"
       : "temporary access"
     const access = readOnly
-      ? `You have ${kind} to this Cherry Blossom editor tab. Use GET /tools to learn the available read-only tools and their arguments, then POST arguments as JSON to /tools/<name>. Call get_design before reviewing a design; use look for pictures of the schematic, PCB or 3D board, get_wiring for coordinates, search_parts for available parts, run_checks for checks, simulate for simulation. Read the design guide or a topic guide with POST /tools/read_guide {"topic":"design"} (or another topic name). GET /parts reads the shared parts repository. This link is read-only: it can list projects, open an existing project, read the active project, its changes and the repository, and run read-only tools, but edits, renames, project creation, project replacement, repository changes and project deletion are refused. Opening another project keeps the link read-only.`
+      ? `You have ${kind} to this Cherry Blossom editor tab. Use GET /tools to learn the available read-only tools and their arguments, then POST arguments as JSON to /tools/<name>. Call get_design before reviewing a design; use look for pictures of the schematic, PCB or 3D board, get_wiring for coordinates, search_parts for available parts, run_checks for checks, simulate for simulation. Read the design guide or a topic guide with POST /tools/read_guide {"topic":"design"} (or another topic name). GET /parts reads the shared parts repository. This link is read-only: it can list projects, read the active project, its changes and the repository, and run read-only tools, but opening or creating projects, edits, renames, project replacement, repository changes and project deletion are refused.`
       : `You have ${kind} to this Cherry Blossom editor tab. Use GET /tools to learn the available tools and their arguments, then POST arguments as JSON to /tools/<name>. Call get_design before editing an existing design; use look for pictures of the schematic, PCB or 3D board, get_wiring for coordinates, search_parts for available parts, run_checks for checks, simulate for simulation. Read the design guide or a topic guide with POST /tools/read_guide {"topic":"design"} (or another topic name). Use the edit tools to change the project open in the tab. A shared parts repository is available at /parts (GET list, POST/PUT add or update, DELETE remove); upload a part's model file bytes to PUT /models/<sha256> first when it is not on the server yet. Repository parts are visible to every project on this server.`
     return {
       name: "Cherry Blossom temporary agent access",
       instructions: `${access} ${common}`,
-      project,
+      project: projectSummaryOf(project),
       readOnly,
       scope: {
         activeProjectId: project?.id ?? null,
+        projectId: project?.id ?? null,
         readOnly,
         summary: readOnly
-          ? `This read-only link belongs to the editor tab and can list projects, open an existing project, read the active project and its changes, and run only read-only project tools (read_guide, list_projects, open_project, get_design, get_wiring, search_parts, run_checks, simulate, look) on the project open in the tab. Edits, renames, project creation, project replacement, repository changes, project deletion, exports and server files are not reachable. It stays read-only across project switches.`
+          ? `This read-only link belongs to the editor tab and can list projects, read the active project and its changes, and run only read-only project tools (read_guide, list_projects, get_design, get_wiring, search_parts, run_checks, simulate, look) on whichever project is open in the tab. Opening or creating projects, edits, renames, project replacement, repository changes, project deletion, exports and server files are not reachable.`
           : `This link belongs to the editor tab and acts on the project currently open in it. It can list projects, open an existing project, create and open a new blank project, and read, edit and run project tools on the active project. Other projects are not reachable unless opened visibly in the tab first; project deletion, exports and server files are not reachable.`,
       },
       expiresAt: new Date(session.expiresAt).toISOString(),
@@ -1142,6 +1316,7 @@ export class AgentBridge {
       examples,
       guides: {
         guide: guideExample,
+        projects: "GET /projects lists projects in the open editor tab; POST /projects creates a blank project live; POST /projects/open opens an existing project live (writable links only). Tools list_projects, create_project and open_project relay the same requests.",
         look: "POST /tools/look with {\"target\":\"schematic\"|\"pcb\"|\"3d\", \"side\"?: \"top\"|\"bottom\"|\"both\", \"refs\"?: [\"U1\"], \"detail\"?: \"normal\"|\"high\"}. The response JSON has result (text numbers) and images (mediaType/base64/width/height).",
         data: "POST /tools/get_design (design, parts, nets, board, checks) and /tools/get_wiring (pin ends, wires, labels, ports by coordinates). Both act on the project open in the editor tab.",
         parts: "POST /tools/search_parts with {\"query\": \"10k 0603\"} lists library and project parts with ids and pin lists.",
@@ -1153,9 +1328,11 @@ export class AgentBridge {
             }),
       },
       notes: [
-        ...(readOnly ? ["This is a read-only link: edit, create, rename, repository write and project replacement calls return 403."] : []),
+        ...(readOnly ? ["This is a read-only link: opening or creating projects, edit, rename, repository write and project replacement calls return 403; list_projects stays available."] : []),
         "The link follows the one project open in the editor tab; switching projects manually or with open_project/create_project retargets every tool.",
+        "GET/POST /projects, /projects/open and the list_projects, create_project and open_project tools are relayed to the open editor tab, which lists, opens or creates projects in its own storage.",
         "No project content is read or written outside the open editor tab; an agent cannot access a project that is not open there.",
+        "Project-scoped endpoints return 409 when no project is open; no endpoint reads or writes a project that is not open in the tab.",
         "Access is ephemeral and kept in memory only; it is not saved to disk and does not survive a server restart.",
         "Each tool call waits for the open editor to answer (up to about a minute). If the editor is closed or the link expires, the call fails.",
         "The link contains a secret token: share it only with the agent you intend to use it with.",

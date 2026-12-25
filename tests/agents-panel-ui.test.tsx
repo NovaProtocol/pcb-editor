@@ -64,7 +64,7 @@ describe("the Agents panel", () => {
     const project = openProject("viewer", "Viewer board")
     mount(<AgentsPanel />)
     expect(text()).toContain("View only:")
-    expect(text()).toContain("cannot edit or create projects")
+    expect(text()).toContain("cannot edit it or open/create another project")
     expect(button("Enable agents")).toBeTruthy()
 
     projectApi().open(project, { revision: 1, role: "owner" })
@@ -72,9 +72,63 @@ describe("the Agents panel", () => {
     useAgentBridge.getState().setState(activeState(project.id, project.name, sessionFor(project.id, link, true)))
     mount(<AgentsPanel />)
     expect(text()).toContain("View only:")
-    expect(text()).toContain("cannot edit projects or create new ones")
+    expect(text()).toContain("cannot edit it or open/create another project")
     expect(button("Stop sharing")).toBeTruthy()
     expect(button("Copy link")).toBeTruthy()
+  })
+
+  it("describes a tab-scoped link that lists, opens and creates projects and survives project switches", () => {
+    const project = openProject("owner", "Tab board")
+    mount(<AgentsPanel />)
+    expect(text()).toContain("list projects")
+    expect(text()).toContain("open an existing project")
+    expect(text()).toContain("create a new blank project")
+    expect(text()).toContain("switching projects keeps it")
+    expect(text()).not.toMatch(/switching project ends|ends the link\. Closing this panel, switching/)
+    expect(AGENT_UI.hint).toContain("editor tab")
+
+    const link = `${window.location.origin}/agent/secret-token`
+    useAgentBridge.getState().setState(activeState(project.id, project.name, sessionFor(project.id, link, false)))
+    mount(<AgentsPanel />)
+    expect(text()).toContain("follows this editor tab")
+    expect(text()).toContain("switching projects keeps it")
+    expect(text()).not.toMatch(/Ends when you close this panel, stop sharing, switch project/)
+
+    useAgentBridge.getState().setState({
+      ...activeState(project.id, project.name, sessionFor(project.id, link, false)),
+      phase: "ended",
+      session: null,
+      endReason: "stopped",
+    })
+    mount(<AgentsPanel />)
+    expect(text()).toContain("will work across projects in this editor tab")
+  })
+
+  it("offers Enable agents with no project open for the tab-scoped link", () => {
+    projectApi().close()
+    mount(<AgentsPanel />)
+    expect(text()).toContain("list projects")
+    expect(text()).toContain("create a new blank project")
+    expect(button("Enable agents")).toBeTruthy()
+    const link = `${window.location.origin}/agent/secret-token`
+    useAgentBridge.getState().setState({ ...activeState("", "", sessionFor("", link, false)), projectId: null, projectName: "" })
+    mount(<AgentsPanel />)
+    expect(text()).toContain("No project is open right now")
+  })
+
+  it("keeps the active link visible while the panel stays open across a project switch", () => {
+    const projectA = openProject("owner", "Board A")
+    const link = `${window.location.origin}/agent/secret-token`
+    useAgentBridge.getState().setState(activeState(projectA.id, projectA.name, sessionFor(projectA.id, link, false)))
+    mount(<AgentsPanel />)
+    expect(text()).toContain("Board A")
+    const projectB = openProject("owner", "Board B")
+    mount(<AgentsPanel />)
+    expect(useAgentBridge.getState().phase).toBe("active")
+    expect(useAgentBridge.getState().session?.id).toBe("s-1")
+    expect(useAgentBridge.getState().projectId).toBe(projectB.id)
+    expect(text()).toContain("Board B")
+    expect((document.getElementById("agent-bridge-link") as HTMLInputElement | null)?.value).toBe(link)
   })
 
   it("announces link and prompt copy success, then a visible actionable failure that selects the link", async () => {

@@ -174,13 +174,13 @@ describe("temporary agent capability", () => {
     expect(scopeAgentToolArgs("nope", {}, "p-1")).toMatchObject({ ok: false, status: 404 })
   })
 
-  it("refuses mutating and create tools on a read-only link and allows read tools, read_guide, list and open", () => {
-    for (const name of ["get_design", "get_wiring", "search_parts", "run_checks", "simulate", "look", "read_guide", "list_projects", "open_project"]) {
-      expect(scopeAgentToolArgs(name, name === "open_project" ? { project: "p-1" } : {}, "p-1", true), name).toMatchObject({ ok: true })
+  it("refuses mutating, open and create tools on a read-only link and allows read tools, read_guide and list", () => {
+    for (const name of ["get_design", "get_wiring", "search_parts", "run_checks", "simulate", "look", "read_guide", "list_projects"]) {
+      expect(scopeAgentToolArgs(name, {}, "p-1", true), name).toMatchObject({ ok: true })
       expect(agentBridgeToolReadOnly(name), name).toBe(true)
     }
-    for (const name of ["add_component", "update_project", "connect", "layout_pcb", "remove_component", "create_project"]) {
-      expect(scopeAgentToolArgs(name, {}, "p-1", true), name).toMatchObject({ ok: false, status: 403, error: expect.stringMatching(/read-only/) })
+    for (const name of ["add_component", "update_project", "connect", "layout_pcb", "remove_component", "create_project", "open_project"]) {
+      expect(scopeAgentToolArgs(name, name === "open_project" ? { id: "p-1" } : {}, "p-1", true), name).toMatchObject({ ok: false, status: 403, error: expect.stringMatching(/read-only/) })
       expect(agentBridgeToolReadOnly(name), name).toBe(false)
     }
   })
@@ -347,6 +347,7 @@ describe("temporary agent session state", () => {
       expect(post).toBeTruthy()
       expect(JSON.parse(String(post!.init?.body))).toEqual({
         readOnly: true,
+        projectId: project.id,
         project: { id: project.id, name: project.name, description: "", readOnly: true },
       })
       expect(useAgentBridge.getState().session?.readOnly).toBe(true)
@@ -410,7 +411,7 @@ describe("temporary agent session state", () => {
     }
   })
 
-  it("keeps a read-only link read-only after switching to an owner project", async () => {
+  it("reports the current project and role on heartbeat across viewer and owner switches", async () => {
     resetAgentBridgeForTests()
     const viewerProject = createProject("Viewer board")
     const ownerProject = createProject("Owner board")
@@ -420,9 +421,9 @@ describe("temporary agent session state", () => {
       const now = Date.now()
       if (String(url) === "/api/agent/sessions" && init?.method === "POST") {
         return Response.json({
-          id: "s-stay-ro",
-          token: "tok-stay-ro",
-          path: "/agent/tok-stay-ro",
+          id: "s-sync-ro",
+          token: "tok-sync-ro",
+          path: "/agent/tok-sync-ro",
           project: { id: viewerProject.id, name: viewerProject.name, description: "", readOnly: true },
           readOnly: true,
           expiresAt: now + 40_000,
@@ -440,8 +441,9 @@ describe("temporary agent session state", () => {
         })
       }
       if (String(url).includes("/heartbeat")) {
-        heartbeats.push(JSON.parse(String(init?.body ?? "{}")))
-        return Response.json({ status: "active", readOnly: true, expiresAt: now + 40_000, ttlMs: 40_000, activity: {} })
+        const body = JSON.parse(String(init?.body ?? "{}")) as { readOnly?: boolean }
+        heartbeats.push(body)
+        return Response.json({ status: "active", readOnly: body.readOnly === true, expiresAt: now + 40_000, ttlMs: 40_000, activity: {} })
       }
       if (String(url).includes("/revoke")) return Response.json({ ok: true })
       return Response.json({})
@@ -453,10 +455,9 @@ describe("temporary agent session state", () => {
       projectApi().open(ownerProject, { revision: 1, role: "owner" })
       await vi.waitFor(() => expect(heartbeats.some((body) => (body.project as { id?: string } | null)?.id === ownerProject.id)).toBe(true))
       expect(useAgentBridge.getState()).toMatchObject({ phase: "active", projectId: ownerProject.id })
-      expect(useAgentBridge.getState().session?.readOnly).toBe(true)
-      const refused = await executeAgentTool({ name: "create_project", args: { name: "Nope" }, readOnly: useAgentBridge.getState().session?.readOnly === true })
-      expect(refused.isError).toBe(true)
-      expect(refused.result).toMatch(/read-only/)
+      const switched = heartbeats.find((body) => (body.project as { id?: string } | null)?.id === ownerProject.id)
+      expect(switched).toMatchObject({ projectId: ownerProject.id, readOnly: false })
+      expect((switched?.project as { readOnly?: boolean } | undefined)?.readOnly).toBe(false)
     } finally {
       resetAgentBridgeForTests()
       vi.unstubAllGlobals()
@@ -774,19 +775,21 @@ describe("the editor's tools behind the temporary link", () => {
     try {
       const listed = await executeAgentTool({ projectId: board.id, name: "list_projects", args: {}, storage: board.storage })
       expect(listed.isError, listed.result).toBeUndefined()
-      expect(JSON.parse(listed.result).projects).toEqual([
-        expect.objectContaining({ project_id: board.id, name: "Agent Board" }),
-      ])
+      expect(JSON.parse(listed.result)).toEqual([expect.objectContaining({ id: board.id, name: "Agent Board" })])
 
       const openedResult = await executeAgentTool({
         projectId: board.id,
         name: "open_project",
-        args: { project: "Agent Board" },
+        args: { id: board.id },
         storage: board.storage,
         openProject,
       })
       expect(openedResult.isError, openedResult.result).toBeUndefined()
-      expect(openedResult.result).toContain('Opened "Agent Board"')
+      expect(JSON.parse(openedResult.result)).toEqual({
+        ok: true,
+        project: { id: board.id, name: "Agent Board", description: "" },
+        url: `/p/${board.id}`,
+      })
       expect(opened).toEqual([board.id])
       expect(projectApi().project?.id).toBe(board.id)
 
@@ -798,9 +801,11 @@ describe("the editor's tools behind the temporary link", () => {
         openProject,
       })
       expect(created.isError, created.result).toBeUndefined()
-      expect(created.result).toContain('Created "Created Board"')
-      expect(created.result).toContain("p-new-1")
-      expect(created.result).toContain("opened it in the editor tab")
+      expect(JSON.parse(created.result)).toEqual({
+        ok: true,
+        project: { id: "p-new-1", name: "Created Board", description: "From the agent" },
+        url: "/p/p-new-1",
+      })
       expect(opened).toEqual([board.id, "p-new-1"])
       expect(projectApi().project?.id).toBe("p-new-1")
 
@@ -814,7 +819,7 @@ describe("the editor's tools behind the temporary link", () => {
     }
   })
 
-  it("lets a read-only link list and open projects but refuses creating one", async () => {
+  it("lets a read-only link list projects but refuses opening or creating one", async () => {
     projectApi().close()
     const board = storedBoard()
     const opened: string[] = []
@@ -832,13 +837,14 @@ describe("the editor's tools behind the temporary link", () => {
       const openedResult = await executeAgentTool({
         projectId: null,
         name: "open_project",
-        args: { project: "Agent Board" },
+        args: { id: board.id },
         readOnly: true,
         storage: board.storage,
         openProject,
       })
-      expect(openedResult.isError, openedResult.result).toBeUndefined()
-      expect(opened).toEqual([board.id])
+      expect(openedResult.isError).toBe(true)
+      expect(openedResult.result).toMatch(/read-only/)
+      expect(opened).toEqual([])
 
       const created = await executeAgentTool({ projectId: board.id, name: "create_project", args: { name: "Nope" }, readOnly: true, storage: board.storage })
       expect(created.isError).toBe(true)
@@ -847,6 +853,14 @@ describe("the editor's tools behind the temporary link", () => {
     } finally {
       projectApi().close()
     }
+  })
+
+  it("refuses copy_of on project creation through the link", async () => {
+    const board = storedBoard()
+    const copied = await executeAgentTool({ projectId: null, name: "create_project", args: { copy_of: board.id }, storage: board.storage })
+    expect(copied.isError).toBe(true)
+    expect(copied.result).toMatch(/copy_of/)
+    expect(board.created).toHaveLength(0)
   })
 
   it("relays project get, replace, changes and refuses mismatched, missing or read-only content requests", async () => {

@@ -232,7 +232,7 @@ describe("Agents in the top bar", () => {
     useUi.getState().setAgentsOpen(true)
     mount(<AgentsTopBar />)
     expect(document.body.textContent).toContain("View only:")
-    expect(document.body.textContent).toContain("cannot edit or create projects")
+    expect(document.body.textContent).toContain("cannot edit it or open/create another project")
   })
 
   it("opens and closes the top-bar popover from the View menu", async () => {

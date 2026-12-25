@@ -91,8 +91,8 @@ function endedMessage(state: AgentBridgeState): string {
 
 /**
  * The web host's Agents panel: a quiet, human-first control that creates one temporary link for
- * the open project while the popover stays open. No model, credits or plan wording; just the link,
- * its scope and how to stop it.
+ * the open editor tab while the popover stays open. No model, credits or plan wording; just the
+ * link, its scope and how to stop it.
  */
 export function AgentsPanel() {
   const state = useAgentBridge()
@@ -112,24 +112,12 @@ export function AgentsPanel() {
     return () => clearTimeout(timer)
   }, [feedback])
 
-  if (!project) {
-    return (
-      <div className="flex min-h-0 min-w-0 flex-1 flex-col bg-surface">
-        <PanelHeader />
-        <div className="px-3.5 py-4 text-[12.5px] leading-[1.55] text-ink-2">
-          <p className="font-medium text-ink">No project open</p>
-          <p className="mt-1 text-ink-3">Open a project to give an agent temporary access in this editor tab.</p>
-        </div>
-      </div>
-    )
-  }
-
   const session = state.session
   const active = state.phase === "active" && session
   const status = bridgeStatusLabel(state)
   const copied = feedback?.kind === "copied" ? feedback.what : null
   const readOnly = viewer || session?.readOnly === true
-  const prompt = session ? agentPrompt(project.name, session.link) : ""
+  const prompt = session ? agentPrompt(project?.name ?? null, session.link) : ""
   const lastActivity = Math.max(state.activity.lastAgentCallAt ?? 0, state.activity.lastToolAt ?? 0)
 
   const copy = async (what: "link" | "prompt", text: string) => {
@@ -159,13 +147,13 @@ export function AgentsPanel() {
         {state.phase === "idle" && (
           <div className="mt-3">
             <p className="break-words [overflow-wrap:anywhere]">
-              Give an agent temporary access in this editor tab. The link works on whichever project is open here, and only
-              while this popover stays open.
+              Give an agent temporary access in this editor tab. The link can list projects, open an existing project or create
+              a new blank project live; switching projects keeps it active and only the currently open project is shared.
             </p>
             {viewer && (
               <p className="mt-2 break-words rounded-[8px] border border-line bg-chrome px-2.5 py-2 text-[11.5px] leading-snug text-ink-2">
-                <span className="font-medium text-ink">View only:</span> the current project is read-only for you, so the link
-                is read-only: it can list and open projects and run read-only tools, but cannot edit or create projects.
+                <span className="font-medium text-ink">View only:</span> the open project is read-only for you, so the link is
+                read-only: it can list projects and run read-only tools, but cannot edit it or open/create another project.
               </p>
             )}
             <Button variant="primary" className="mt-3 w-full justify-center" onClick={enableAgents}>
@@ -188,13 +176,20 @@ export function AgentsPanel() {
         {active && session && (
           <>
             <p className="mt-2 break-words [overflow-wrap:anywhere] text-[12px] text-ink-3">
-              The agent works on whichever project is open in this editor tab.{" "}
-              <span className="break-words font-medium text-ink-2 [overflow-wrap:anywhere]">{project.name}</span> is open now.
+              {project ? (
+                <>
+                  The agent follows this editor tab and acts on whichever project is open;{" "}
+                  <span className="break-words font-medium text-ink-2 [overflow-wrap:anywhere]">{project.name}</span> is open now.
+                  It can list, open or create projects live in this tab, and switching projects keeps it active.
+                </>
+              ) : (
+                "No project is open right now; the link follows this editor tab and the agent can list projects, open an existing one or create a new blank project live."
+              )}
             </p>
             {readOnly && (
               <p className="mt-2 break-words rounded-[8px] border border-line bg-chrome px-2.5 py-2 text-[11.5px] leading-snug text-ink-2">
-                <span className="font-medium text-ink">View only:</span> this link can list projects, open an existing project and
-                run read-only tools; it cannot edit projects or create new ones, and it stays read-only across switches.
+                <span className="font-medium text-ink">View only:</span> this link can list projects and run read-only tools; it
+                cannot edit it or open/create another project.
               </p>
             )}
             <div className="mt-3">
@@ -272,8 +267,15 @@ export function AgentsPanel() {
               {AGENT_UI.enable}
             </Button>
             <p className="mt-2.5 break-words [overflow-wrap:anywhere] text-[11.5px] leading-snug text-ink-3">
-              A new link will work across projects in this editor tab;{" "}
-              <span className="break-words font-medium text-ink-2 [overflow-wrap:anywhere]">{project.name}</span> is open now.
+              A new link will work across projects in this editor tab
+              {project ? (
+                <>
+                  ;{" "}
+                  <span className="break-words font-medium text-ink-2 [overflow-wrap:anywhere]">{project.name}</span> is open now.
+                </>
+              ) : (
+                "."
+              )}
               {viewer ? " It will be view only." : ""}
             </p>
           </div>

@@ -24,6 +24,9 @@ export function connectAgentBridgeProjectOpener(next: ((id: string) => void) | n
   projectOpener = next ?? null
 }
 
+/** Whether the host registered a route opener for project switches. */
+export const hasProjectOpener = () => projectOpener !== null
+
 /** Open a project in the live editor tab. Falls back to the browser address when no host registered one. */
 export function openProjectInTab(id: string): boolean {
   if (projectOpener) {

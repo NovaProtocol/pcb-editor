@@ -504,45 +504,121 @@ async function main() {
       return last
     }
 
-    const missingProject = await agentPost("/api/agent/sessions", {})
-    assert.equal(missingProject.status, 400)
+    let lastSeq = 0
+    const activeProjectBody = (pid, name, description, readOnly = false) => ({ id: pid, name, description, readOnly })
+    const postAgentResult = async (sessionId, requestId, payload) => {
+      const posted = await agentPost(`/api/agent/sessions/${sessionId}/results/${requestId}`, payload)
+      assert.equal(posted.status, 200)
+    }
+    const relayProject = async (session, after, projectId) => {
+      const pending = agentGet(`${session.path}/project`)
+      const poll = await waitForRequests(session.id, after)
+      assert.equal(poll.status, 200)
+      const req = poll.body.requests.find((r) => r.kind === "get_project")
+      assert.ok(req, "get_project should be relayed to the editor tab")
+      assert.equal(req.args.expectedProjectId, projectId)
+      const record = await jsonRequest(`${base}/api/projects/${projectId}`)
+      assert.equal(record.status, 200)
+      await postAgentResult(session.id, req.id, { result: JSON.stringify({ ...record.body, url: `/p/${projectId}` }) })
+      return { req, out: await pending }
+    }
+    const relayChanges = async (session, after, projectId, changesAfter) => {
+      const pending = agentGet(`${session.path}/changes?after=${changesAfter}`)
+      const poll = await waitForRequests(session.id, after)
+      assert.equal(poll.status, 200)
+      const req = poll.body.requests.find((r) => r.kind === "changes")
+      assert.ok(req, "changes should be relayed to the editor tab")
+      assert.equal(req.args.expectedProjectId, projectId)
+      assert.equal(req.args.after, changesAfter)
+      const changes = await jsonRequest(`${base}/api/projects/${projectId}/changes?after=${changesAfter}`)
+      assert.equal(changes.status, 200)
+      await postAgentResult(session.id, req.id, { result: JSON.stringify(changes.body) })
+      return { req, out: await pending }
+    }
+    const relayReplace = async (session, after, projectId, body) => {
+      const pending = jsonRequest(`${base}${session.path}/project`, {
+        method: "PUT",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify(body),
+      })
+      const poll = await waitForRequests(session.id, after)
+      assert.equal(poll.status, 200)
+      const req = poll.body.requests.find((r) => r.kind === "replace_project")
+      assert.ok(req, "replace_project should be relayed to the editor tab")
+      assert.equal(req.args.expectedProjectId, projectId)
+      const stored = await jsonRequest(`${base}/api/projects/${projectId}`, {
+        method: "PUT",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ baseRevision: req.args.baseRevision, record: req.args.record }),
+      })
+      await postAgentResult(session.id, req.id, { result: JSON.stringify(stored.body) })
+      return { req, out: await pending, stored }
+    }
+
+    const noProjectResponse = await agentPost("/api/agent/sessions", {})
+    assert.equal(noProjectResponse.status, 200)
+    assert.equal(noProjectResponse.body.project, null)
+    const noProjectSession = noProjectResponse.body
+    const noProjectNeeds = await startAgentTool(noProjectSession.token, "get_design", {})
+    assert.equal(noProjectNeeds.status, 409)
+    await noProjectNeeds.text()
+    const noProjectList = await startAgentTool(noProjectSession.token, "list_projects", {})
+    assert.equal(noProjectList.status, 200)
+    assert.match((await noProjectList.json()).result, /Test Board/)
+    const noProjectOpen = await startAgentTool(noProjectSession.token, "open_project", {})
+    assert.equal(noProjectOpen.status, 400)
+    await noProjectOpen.text()
+    await agentPost(`/api/agent/sessions/${noProjectSession.id}/revoke`)
     const unknownProject = await agentPost("/api/agent/sessions", { projectId: "no-such-project" })
     assert.equal(unknownProject.status, 404)
-    const createdSession = await agentPost("/api/agent/sessions", { projectId: id })
+    const createdSession = await agentPost("/api/agent/sessions", {
+      project: activeProjectBody(id, "Test Board Renamed", "Replaced over MCP"),
+      readOnly: false,
+    })
     assert.equal(createdSession.status, 200)
     const agentSession = createdSession.body
     assert.ok(agentSession.id)
     assert.ok(agentSession.token)
     assert.equal(agentSession.path, `/agent/${agentSession.token}`)
-    assert.deepEqual(agentSession.project, { id, name: "Test Board Renamed", description: "Replaced over MCP" })
+    assert.deepEqual(agentSession.project, activeProjectBody(id, "Test Board Renamed", "Replaced over MCP"))
     assert.equal(agentSession.readOnly, false)
     assert.ok(agentSession.expiresAt > Date.now())
     assert.ok(agentSession.ttlMs >= 250)
-    check("agent session create validation and response")
+    check("agent tab session create validation, no-project refusal and response")
 
-    const heartbeat = await agentPost(`/api/agent/sessions/${agentSession.id}/heartbeat`)
+    const heartbeat = await agentPost(`/api/agent/sessions/${agentSession.id}/heartbeat`, {
+      project: activeProjectBody(id, "Test Board Renamed", "Replaced over MCP"),
+    })
     assert.equal(heartbeat.status, 200)
     assert.equal(heartbeat.body.status, "active")
     assert.equal(heartbeat.body.project.id, id)
+    assert.equal(heartbeat.body.projectReadOnly, false)
     assert.ok(heartbeat.body.expiresAt >= agentSession.expiresAt)
-    check("agent session heartbeat")
+    check("agent tab session heartbeat and active project reporting")
 
     const root = await agentGet(agentSession.path)
     assert.equal(root.status, 200)
     assert.equal(root.body.project.id, id)
     assert.equal(root.body.readOnly, false)
-    assert.equal(root.body.scope.onlyProject, true)
+    assert.equal(root.body.scope.activeProjectId, id)
+    assert.equal(root.body.scope.onlyProject, undefined)
     assert.equal(root.body.scope.readOnly, false)
-    assert.match(root.body.scope.summary, new RegExp(id))
+    assert.match(root.body.scope.summary, /editor tab/)
+    assert.match(root.body.scope.summary, /active project/)
     assert.match(root.body.instructions, /POST \/tools\/read_guide \{"topic":"design"\}/)
+    assert.match(root.body.instructions, /list_projects/)
+    assert.match(root.body.instructions, /open_project/)
+    assert.match(root.body.instructions, /create_project/)
+    assert.match(root.body.instructions, /stays active/)
     assert.equal(typeof root.body.expiresAt, "string")
+    assert.ok(root.body.endpoints.some((e) => e.path.endsWith("/projects")))
     assert.ok(root.body.endpoints.some((e) => e.path.endsWith("/project")))
     assert.ok(root.body.endpoints.some((e) => e.path.endsWith("/tools")))
     assert.ok(root.body.endpoints.some((e) => e.path.endsWith("/parts")))
     assert.ok(root.body.endpoints.some((e) => e.path.endsWith("/models/<sha256>")))
     const examplesText = root.body.examples.join("\n")
     assert.match(examplesText, /curl/)
-    for (const name of ["look", "get_wiring", "search_parts", "run_checks", "get_design", "read_guide"]) assert.match(examplesText, new RegExp(name))
+    for (const name of ["look", "get_wiring", "search_parts", "run_checks", "get_design", "read_guide", "open_project"]) assert.match(examplesText, new RegExp(name))
     assert.match(root.body.instructions, /project/i)
     const rootMarkdown = await agentGet(agentSession.path, { accept: "text/markdown" })
     assert.equal(rootMarkdown.status, 200)
@@ -589,23 +665,30 @@ async function main() {
     assert.equal(plainAgentPut.status, 415)
     check("agent link CORS and OPTIONS preflight, errors and JSON Content-Type enforcement")
 
-    const projectRead = await agentGet(`${agentSession.path}/project`)
+    const projectsRead = await agentGet(`${agentSession.path}/projects`)
+    assert.equal(projectsRead.status, 200)
+    assert.ok(projectsRead.body.some((p) => p.id === id && p.name === "Test Board Renamed"))
+    const projectRelay = await relayProject(agentSession, lastSeq, id)
+    lastSeq = projectRelay.req.seq
+    const projectRead = projectRelay.out
     assert.equal(projectRead.status, 200)
     assert.equal(projectRead.body.id, id)
     assert.equal(projectRead.body.revision, 4)
     assert.equal(projectRead.body.url, `/p/${id}`)
-    const changesRead = await agentGet(`${agentSession.path}/changes?after=3`)
+    const changesRelay = await relayChanges(agentSession, lastSeq, id, 3)
+    lastSeq = changesRelay.req.seq
+    const changesRead = changesRelay.out
     assert.equal(changesRead.status, 200)
     assert.equal(changesRead.body.type, "batches")
     const toolsRead = await agentGet(`${agentSession.path}/tools`)
     assert.equal(toolsRead.status, 200)
     const toolNames = toolsRead.body.tools.map((t) => t.name)
-    for (const name of ["look", "get_design", "get_wiring", "search_parts", "run_checks", "simulate", "update_project", "read_guide", "save_part_to_repository"]) assert.ok(toolNames.includes(name), `tool ${name} should be listed`)
-    for (const name of ["list_projects", "create_project", "delete_project", "export_files"]) assert.ok(!toolNames.includes(name), `tool ${name} should not be listed`)
+    for (const name of ["look", "get_design", "get_wiring", "search_parts", "run_checks", "simulate", "update_project", "read_guide", "save_part_to_repository", "list_projects", "open_project", "create_project"]) assert.ok(toolNames.includes(name), `tool ${name} should be listed`)
+    for (const name of ["delete_project", "get_project", "replace_project", "export_files"]) assert.ok(!toolNames.includes(name), `tool ${name} should not be listed`)
     const listedGuide = toolsRead.body.tools.find((t) => t.name === "read_guide")
     assert.equal(listedGuide.annotations.readOnlyHint, true)
     for (const t of toolsRead.body.tools) assert.ok(!("project_id" in (t.inputSchema.properties ?? {})), `${t.name} should strip project_id`)
-    check("agent project read, changes and tool catalogue")
+    check("agent project read, changes and tool catalogue relay through the tab")
 
     // Agents can read and add repository parts and upload their model files; a read-only link cannot write.
     const agentParts = await agentGet(`${toolsRead.body ? agentSession.path : ""}/parts`)
@@ -652,29 +735,40 @@ async function main() {
       body: JSON.stringify({ projectId: otherId, content: editedContent }),
     })
     assert.equal(putMismatch.status, 403)
-    const putConflict = await jsonRequest(`${base}${agentSession.path}/project`, {
-      method: "PUT",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify({ baseRevision: 3, content: editedContent }),
+    const conflictRelay = await relayReplace(agentSession, lastSeq, id, {
+      baseRevision: 3,
+      content: editedContent,
+      name: "Test Board via agent",
+      description: "Agent edited",
     })
+    lastSeq = conflictRelay.req.seq
+    const putConflict = conflictRelay.out
     assert.equal(putConflict.status, 409)
-    const putProject = await jsonRequest(`${base}${agentSession.path}/project`, {
-      method: "PUT",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify({ baseRevision: 4, content: editedContent, name: "Test Board via agent", description: "Agent edited" }),
+    assert.deepEqual(putConflict.body, { ok: false, reason: "conflict" })
+    const successRelay = await relayReplace(agentSession, lastSeq, id, {
+      baseRevision: 4,
+      content: editedContent,
+      name: "Test Board via agent",
+      description: "Agent edited",
     })
+    lastSeq = successRelay.req.seq
+    const putProject = successRelay.out
     assert.equal(putProject.status, 200)
     assert.equal(putProject.body.ok, true)
     assert.equal(putProject.body.revision, 5)
+    assert.equal(putProject.body.url, `/p/${id}`)
     const afterPut = await jsonRequest(`${base}/api/projects/${id}`)
     assert.equal(afterPut.body.revision, 5)
     assert.equal(JSON.parse(afterPut.body.content).project.name, "Test Board via agent")
-    const otherRead = await jsonRequest(`${base}/api/projects/${otherId}`)
-    assert.equal(JSON.parse(otherRead.body.content).project.name, "Other Board")
-    check("agent project replace with validation, revision and project id scope")
+    const otherReadRecord = await jsonRequest(`${base}/api/projects/${otherId}`)
+    assert.equal(JSON.parse(otherReadRecord.body.content).project.name, "Other Board")
+    check("agent project replace relays validation, revision, scope and active summary update")
 
-    const adminCalls = ["list_projects", "create_project", "delete_project", "get_project", "replace_project", "export_files"]
-    for (const name of adminCalls) {
+    const listToolResult = await startAgentTool(agentSession.token, "list_projects", {})
+    assert.equal(listToolResult.status, 200)
+    const listedProjects = JSON.parse((await listToolResult.json()).result).projects
+    assert.deepEqual(listedProjects.map((p) => p.name).sort(), ["Other Board", "Test Board via agent"])
+    for (const name of ["delete_project", "get_project", "replace_project", "export_files"]) {
       const refused = await startAgentTool(agentSession.token, name, {})
       assert.equal(refused.status, 403, `${name} should be refused with 403`)
       await refused.text()
@@ -682,18 +776,75 @@ async function main() {
     const unknownTool = await startAgentTool(agentSession.token, "no_such_tool", {})
     assert.equal(unknownTool.status, 404)
     await unknownTool.text()
-    const mismatchTool = await startAgentTool(agentSession.token, "get_design", { project_id: otherId })
+    check("agent project listing and admin/unknown tool refusal")
+
+    // Switch projects visibly from the agent: open another project, create and open a new one, switch back.
+    const openOther = startAgentTool(agentSession.token, "open_project", { project: "Other Board" })
+    const openOtherPoll = await waitForRequests(agentSession.id, lastSeq)
+    assert.equal(openOtherPoll.status, 200)
+    const openOtherReq = openOtherPoll.body.requests.find((r) => r.kind === "tool" && r.name === "open_project")
+    assert.ok(openOtherReq)
+    assert.deepEqual(openOtherReq.args, { project: "Other Board" })
+    lastSeq = openOtherReq.seq
+    await postAgentResult(agentSession.id, openOtherReq.id, {
+      result: 'Opened "Other Board" (project_id ' + otherId + ') in the editor tab.',
+      project: activeProjectBody(otherId, "Other Board", "Not shared"),
+    })
+    const openOtherResponse = await openOther
+    assert.equal(openOtherResponse.status, 200)
+    assert.match((await openOtherResponse.json()).result, /Opened "Other Board"/)
+    const switchedHeartbeat = await agentPost(`/api/agent/sessions/${agentSession.id}/heartbeat`)
+    assert.equal(switchedHeartbeat.body.project.id, otherId)
+    const switchedProject = await relayProject(agentSession, lastSeq, otherId)
+    lastSeq = switchedProject.req.seq
+    assert.equal(switchedProject.out.status, 200)
+    assert.equal(switchedProject.out.body.id, otherId)
+    const mismatchTool = await startAgentTool(agentSession.token, "get_design", { project_id: id })
     assert.equal(mismatchTool.status, 403)
     await mismatchTool.text()
-    check("agent admin/unknown tools refused and other project rejected")
+
+    const createCall = startAgentTool(agentSession.token, "create_project", { name: "Agent Made Board", description: "Created live" })
+    const createPoll = await waitForRequests(agentSession.id, lastSeq)
+    assert.equal(createPoll.status, 200)
+    const createReq = createPoll.body.requests.find((r) => r.kind === "tool" && r.name === "create_project")
+    assert.ok(createReq)
+    assert.deepEqual(createReq.args, { name: "Agent Made Board", description: "Created live" })
+    lastSeq = createReq.seq
+    const createdProject = await callTool(base, "create_project", createReq.args)
+    await postAgentResult(agentSession.id, createReq.id, {
+      result: `Created "Agent Made Board" (project_id ${createdProject.id}) and opened it in the editor tab.`,
+      project: activeProjectBody(createdProject.id, "Agent Made Board", "Created live"),
+    })
+    const createResponse = await createCall
+    assert.equal(createResponse.status, 200)
+    assert.match((await createResponse.json()).result, /Created "Agent Made Board"/)
+    const createdHeartbeat = await agentPost(`/api/agent/sessions/${agentSession.id}/heartbeat`)
+    assert.equal(createdHeartbeat.body.project.id, createdProject.id)
+    await jsonRequest(`${base}/api/projects/${createdProject.id}`, { method: "DELETE" })
+
+    const openBack = startAgentTool(agentSession.token, "open_project", { project: id })
+    const openBackPoll = await waitForRequests(agentSession.id, lastSeq)
+    const openBackReq = openBackPoll.body.requests.find((r) => r.kind === "tool" && r.name === "open_project")
+    assert.ok(openBackReq)
+    assert.deepEqual(openBackReq.args, { project: id })
+    lastSeq = openBackReq.seq
+    await postAgentResult(agentSession.id, openBackReq.id, {
+      result: `Opened "Test Board via agent" (project_id ${id}) in the editor tab.`,
+      project: activeProjectBody(id, "Test Board via agent", "Agent edited"),
+    })
+    assert.equal((await openBack).status, 200)
+    const backHeartbeat = await agentPost(`/api/agent/sessions/${agentSession.id}/heartbeat`)
+    assert.equal(backHeartbeat.body.project.id, id)
+    check("agent open and create project switch the active tab project without ending the link")
 
     const pendingDesign = startAgentTool(agentSession.token, "get_design", {})
-    const pollOne = await waitForRequests(agentSession.id, 0)
+    const pollOne = await waitForRequests(agentSession.id, lastSeq)
     assert.equal(pollOne.status, 200)
     assert.equal(pollOne.body.requests.length, 1)
     const firstRequest = pollOne.body.requests[0]
     assert.equal(firstRequest.name, "get_design")
-    assert.equal(firstRequest.args.project_id, id)
+    assert.equal(firstRequest.args.project_id, undefined)
+    lastSeq = firstRequest.seq
     const postResult = await agentPost(`/api/agent/sessions/${agentSession.id}/results/${firstRequest.id}`, { result: "PROJECT TEXT" })
     assert.equal(postResult.status, 200)
     const designResponse = await pendingDesign
@@ -702,12 +853,13 @@ async function main() {
     const pollAfter = await agentGet(`/api/agent/sessions/${agentSession.id}/requests?after=${firstRequest.seq}`)
     assert.deepEqual(pollAfter.body.requests, [])
     const pendingLook = startAgentTool(agentSession.token, "look", { target: "schematic", detail: "normal" })
-    const pollLook = await waitForRequests(agentSession.id, firstRequest.seq)
+    const pollLook = await waitForRequests(agentSession.id, lastSeq)
     assert.equal(pollLook.body.requests.length, 1)
     const lookRequest = pollLook.body.requests[0]
     assert.equal(lookRequest.name, "look")
     assert.equal(lookRequest.args.target, "schematic")
-    assert.equal(lookRequest.args.project_id, id)
+    assert.equal(lookRequest.args.project_id, undefined)
+    lastSeq = lookRequest.seq
     const tinyPng = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAFgwJ/lZc1WQAAAABJRU5ErkJggg=="
     const lookResult = await agentPost(`/api/agent/sessions/${agentSession.id}/results/${lookRequest.id}`, {
       result: "PICTURE TEXT",
@@ -730,12 +882,13 @@ async function main() {
     check("agent fake client relay text and base64 image")
 
     const pendingGuide = startAgentTool(agentSession.token, "read_guide", { topic: "design" })
-    const pollGuide = await waitForRequests(agentSession.id, lookRequest.seq)
+    const pollGuide = await waitForRequests(agentSession.id, lastSeq)
     assert.equal(pollGuide.body.requests.length, 1)
     const guideRequest = pollGuide.body.requests[0]
     assert.equal(guideRequest.name, "read_guide")
     assert.equal(guideRequest.args.topic, "design")
-    assert.equal(guideRequest.args.project_id, id)
+    assert.equal(guideRequest.args.project_id, undefined)
+    lastSeq = guideRequest.seq
     const guideResult = await agentPost(`/api/agent/sessions/${agentSession.id}/results/${guideRequest.id}`, { result: "GUIDE TEXT" })
     assert.equal(guideResult.status, 200)
     const guideResponse = await pendingGuide
@@ -744,7 +897,7 @@ async function main() {
     check("agent read_guide relays on the link")
 
     const pendingBeforeRevoke = startAgentTool(agentSession.token, "run_checks", {})
-    const revokePoll = await waitForRequests(agentSession.id, lookRequest.seq)
+    const revokePoll = await waitForRequests(agentSession.id, lastSeq)
     assert.equal(revokePoll.body.requests.length, 1)
     assert.equal(revokePoll.body.requests[0].name, "run_checks")
     const revoke = await agentPost(`/api/agent/sessions/${agentSession.id}/revoke`)
@@ -766,12 +919,16 @@ async function main() {
     assert.equal(revokedHeartbeat.body.reason, "revoked")
     check("agent revoke ends token and fails pending calls")
 
-    const badReadOnly = await agentPost("/api/agent/sessions", { projectId: id, readOnly: "yes" })
+    const badReadOnly = await agentPost("/api/agent/sessions", { project: activeProjectBody(id, "Test Board via agent", "Agent edited"), readOnly: "yes" })
     assert.equal(badReadOnly.status, 400)
-    const readOnlyResponse = await agentPost("/api/agent/sessions", { projectId: id, readOnly: true })
+    const readOnlyResponse = await agentPost("/api/agent/sessions", {
+      project: activeProjectBody(id, "Test Board via agent", "Agent edited"),
+      readOnly: true,
+    })
     assert.equal(readOnlyResponse.status, 200)
     const readOnlySession = readOnlyResponse.body
     assert.equal(readOnlySession.readOnly, true)
+    let roSeq = 0
     const roHeartbeat = await agentPost(`/api/agent/sessions/${readOnlySession.id}/heartbeat`)
     assert.equal(roHeartbeat.status, 200)
     assert.equal(roHeartbeat.body.readOnly, true)
@@ -782,21 +939,66 @@ async function main() {
     assert.match(roRoot.body.scope.summary, /read-only/i)
     assert.match(roRoot.body.instructions, /read-only/i)
     assert.match(roRoot.body.instructions, /POST \/tools\/read_guide \{"topic":"design"\}/)
+    assert.match(roRoot.body.instructions, /list projects/i)
+    assert.match(roRoot.body.instructions, /project creation is refused/i)
     assert.ok(!roRoot.body.endpoints.some((e) => e.method === "PUT" && e.path.endsWith("/project")))
     assert.match(roRoot.body.examples.join("\n"), /read_guide/)
     const roTools = await agentGet(`${readOnlySession.path}/tools`)
     assert.equal(roTools.status, 200)
     assert.equal(roTools.body.readOnly, true)
     const roNames = roTools.body.tools.map((t) => t.name).sort()
-    assert.deepEqual(roNames, ["get_design", "get_wiring", "look", "read_guide", "run_checks", "search_parts", "simulate"])
+    assert.deepEqual(roNames, ["get_design", "get_wiring", "list_projects", "look", "open_project", "read_guide", "run_checks", "search_parts", "simulate"])
     for (const t of roTools.body.tools) assert.equal(t.annotations.readOnlyHint, true, `${t.name} should be read-only`)
-    const roProject = await agentGet(`${readOnlySession.path}/project`)
+    const mismatchedRo = await startAgentTool(readOnlySession.token, "get_design", { project_id: otherId })
+    assert.equal(mismatchedRo.status, 403)
+    await mismatchedRo.text()
+
+    // A read-only link may open another project visibly, but stays read-only and cannot edit or create.
+    const roOpen = startAgentTool(readOnlySession.token, "open_project", { project: "Other Board" })
+    const roOpenPoll = await waitForRequests(readOnlySession.id, roSeq)
+    assert.equal(roOpenPoll.body.requests.length, 1)
+    const roOpenReq = roOpenPoll.body.requests[0]
+    assert.equal(roOpenReq.name, "open_project")
+    roSeq = roOpenReq.seq
+    await postAgentResult(readOnlySession.id, roOpenReq.id, {
+      result: 'Opened "Other Board" in the editor tab.',
+      project: activeProjectBody(otherId, "Other Board", "Not shared", false),
+    })
+    assert.equal((await roOpen).status, 200)
+    const roAfterSwitch = await agentPost(`/api/agent/sessions/${readOnlySession.id}/heartbeat`)
+    assert.equal(roAfterSwitch.body.project.id, otherId)
+    assert.equal(roAfterSwitch.body.readOnly, true)
+    const roToolsAfterSwitch = await agentGet(`${readOnlySession.path}/tools`)
+    assert.equal(roToolsAfterSwitch.body.readOnly, true)
+    for (const name of ["update_project", "create_project", "add_component"]) {
+      const refused = await startAgentTool(readOnlySession.token, name, { name: "Nope" })
+      assert.equal(refused.status, 403, `${name} should stay refused after a read-only switch`)
+      await refused.text()
+    }
+    const roOpenBack = startAgentTool(readOnlySession.token, "open_project", { project: id })
+    const roOpenBackPoll = await waitForRequests(readOnlySession.id, roSeq)
+    const roOpenBackReq = roOpenBackPoll.body.requests[0]
+    assert.equal(roOpenBackReq.name, "open_project")
+    roSeq = roOpenBackReq.seq
+    await postAgentResult(readOnlySession.id, roOpenBackReq.id, {
+      result: `Opened "Test Board via agent" in the editor tab.`,
+      project: activeProjectBody(id, "Test Board via agent", "Agent edited"),
+    })
+    assert.equal((await roOpenBack).status, 200)
+    const roAfterBack = await agentPost(`/api/agent/sessions/${readOnlySession.id}/heartbeat`)
+    assert.equal(roAfterBack.body.project.id, id)
+    assert.equal(roAfterBack.body.readOnly, true)
+
+    const roProjectRelay = await relayProject(readOnlySession, roSeq, id)
+    roSeq = roProjectRelay.req.seq
+    const roProject = roProjectRelay.out
     assert.equal(roProject.status, 200)
     assert.equal(roProject.body.id, id)
-    const roChanges = await agentGet(`${readOnlySession.path}/changes?after=4`)
-    assert.equal(roChanges.status, 200)
-    for (const name of ["update_project", "add_component", "remove_component", "connect", "layout_pcb"]) {
-      const refused = await startAgentTool(readOnlySession.token, name, name === "update_project" ? { name: "Nope" } : {})
+    const roChangesRelay = await relayChanges(readOnlySession, roSeq, id, 4)
+    roSeq = roChangesRelay.req.seq
+    assert.equal(roChangesRelay.out.status, 200)
+    for (const name of ["update_project", "add_component", "remove_component", "connect", "layout_pcb", "create_project"]) {
+      const refused = await startAgentTool(readOnlySession.token, name, name === "update_project" ? { name: "Nope" } : name === "create_project" ? { name: "Nope" } : {})
       assert.equal(refused.status, 403, `${name} should be refused on a read-only link`)
       const body = await refused.json()
       assert.match(body.error, /read-only/i)
@@ -826,64 +1028,77 @@ async function main() {
     assert.equal(roPartPost.status, 403)
     const roModelPut = await fetch(`${base}${readOnlySession.path}/models/${agentModelId}`, { method: "PUT", body: Buffer.from("nope") })
     assert.equal(roModelPut.status, 403)
+    const roCreateTool = await startAgentTool(readOnlySession.token, "create_project", { name: "Nope" })
+    assert.equal(roCreateTool.status, 403)
+    await roCreateTool.text()
     const roSaveTool = await startAgentTool(readOnlySession.token, "save_part_to_repository", { part_id: "x" })
     assert.equal(roSaveTool.status, 403)
+    await roSaveTool.text()
 
     const roDesign = startAgentTool(readOnlySession.token, "get_design", {})
-    const roPoll = await waitForRequests(readOnlySession.id, 0)
+    const roPoll = await waitForRequests(readOnlySession.id, roSeq)
     assert.equal(roPoll.body.requests.length, 1)
     const roDesignRequest = roPoll.body.requests[0]
     assert.equal(roDesignRequest.name, "get_design")
-    assert.equal(roDesignRequest.args.project_id, id)
+    assert.equal(roDesignRequest.args.project_id, undefined)
+    roSeq = roDesignRequest.seq
     assert.equal((await agentPost(`/api/agent/sessions/${readOnlySession.id}/results/${roDesignRequest.id}`, { result: "READ ONLY DESIGN" })).status, 200)
     const roDesignResponse = await roDesign
     assert.equal(roDesignResponse.status, 200)
     assert.deepEqual(await roDesignResponse.json(), { result: "READ ONLY DESIGN" })
 
     const roGuide = startAgentTool(readOnlySession.token, "read_guide", { topic: "design" })
-    const roGuidePoll = await waitForRequests(readOnlySession.id, roDesignRequest.seq)
+    const roGuidePoll = await waitForRequests(readOnlySession.id, roSeq)
     assert.equal(roGuidePoll.body.requests.length, 1)
     const roGuideRequest = roGuidePoll.body.requests[0]
     assert.equal(roGuideRequest.name, "read_guide")
     assert.equal(roGuideRequest.args.topic, "design")
+    roSeq = roGuideRequest.seq
     assert.equal((await agentPost(`/api/agent/sessions/${readOnlySession.id}/results/${roGuideRequest.id}`, { result: "READ ONLY GUIDE" })).status, 200)
     const roGuideResponse = await roGuide
     assert.equal(roGuideResponse.status, 200)
     assert.deepEqual(await roGuideResponse.json(), { result: "READ ONLY GUIDE" })
 
     const roLook = startAgentTool(readOnlySession.token, "look", { target: "schematic" })
-    const roLookPoll = await waitForRequests(readOnlySession.id, roGuideRequest.seq)
+    const roLookPoll = await waitForRequests(readOnlySession.id, roSeq)
     assert.equal(roLookPoll.body.requests.length, 1)
     const roLookRequest = roLookPoll.body.requests[0]
     assert.equal(roLookRequest.name, "look")
+    roSeq = roLookRequest.seq
     assert.equal((await agentPost(`/api/agent/sessions/${readOnlySession.id}/results/${roLookRequest.id}`, { result: "READ ONLY LOOK" })).status, 200)
     const roLookResponse = await roLook
     assert.equal(roLookResponse.status, 200)
     assert.deepEqual(await roLookResponse.json(), { result: "READ ONLY LOOK" })
-    check("agent read-only session lists/runs read tools and refuses edits")
+    check("agent read-only link lists/opens projects and stays read-only across switches")
 
-    const sessionOne = (await agentPost("/api/agent/sessions", { projectId: id })).body
-    const sessionTwo = (await agentPost("/api/agent/sessions", { projectId: otherId })).body
-    // Independent tabs keep independent live links, each bound to its own project.
+    const sessionOne = (await agentPost("/api/agent/sessions", {
+      project: activeProjectBody(id, "Test Board via agent", "Agent edited"),
+    })).body
+    const sessionTwo = (await agentPost("/api/agent/sessions", {
+      project: activeProjectBody(otherId, "Other Board", "Not shared"),
+    })).body
+    // Independent tabs keep independent live links and report their own active projects.
     const oneRoot = await agentGet(sessionOne.path)
     assert.equal(oneRoot.status, 200)
     assert.equal(oneRoot.body.project.id, id)
     const otherRoot = await agentGet(sessionTwo.path)
     assert.equal(otherRoot.status, 200)
     assert.equal(otherRoot.body.project.id, otherId)
-    const oneProject = await agentGet(`${sessionOne.path}/project`)
-    assert.equal(oneProject.status, 200)
-    assert.equal(oneProject.body.id, id)
-    const otherProject = await agentGet(`${sessionTwo.path}/project`)
-    assert.equal(otherProject.status, 200)
-    assert.equal(otherProject.body.id, otherId)
-    const oneHeartbeat = await agentPost(`/api/agent/sessions/${sessionOne.id}/heartbeat`)
+    const oneProjectRelay = await relayProject(sessionOne, 0, id)
+    const otherProjectRelay = await relayProject(sessionTwo, 0, otherId)
+    assert.equal(oneProjectRelay.out.status, 200)
+    assert.equal(oneProjectRelay.out.body.id, id)
+    assert.equal(otherProjectRelay.out.status, 200)
+    assert.equal(otherProjectRelay.out.body.id, otherId)
+    const oneHeartbeat = await agentPost(`/api/agent/sessions/${sessionOne.id}/heartbeat`, { project: activeProjectBody(otherId, "Other Board", "Not shared") })
     assert.equal(oneHeartbeat.status, 200)
+    assert.equal(oneHeartbeat.body.project.id, otherId)
     const twoHeartbeat = await agentPost(`/api/agent/sessions/${sessionTwo.id}/heartbeat`)
     assert.equal(twoHeartbeat.status, 200)
+    assert.equal(twoHeartbeat.body.project.id, otherId)
     assert.equal((await agentGet("/agent")).status, 401)
     assert.equal((await agentGet("/agent/")).status, 401)
-    check("independent live sessions keep their own project scope")
+    check("independent live tabs report their own active projects")
 
     await jsonRequest(`${base}/api/projects/${otherId}`, { method: "DELETE" })
     assert.equal((await jsonRequest(`${base}/api/projects`)).body.length, 1)

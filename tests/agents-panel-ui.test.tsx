@@ -19,11 +19,10 @@ const text = () => document.body.textContent ?? ""
 const button = (name: string | RegExp) => [...document.querySelectorAll("button")].find((b) => (typeof name === "string" ? b.textContent?.trim() === name : name.test(b.textContent ?? "")))
 const click = (el: Element | null | undefined) => act(() => void el!.dispatchEvent(new MouseEvent("click", { bubbles: true })))
 const status = (id: string) => document.getElementById(id)
-const sessionFor = (projectId: string, link: string, readOnly: boolean): AgentBridgeSession => ({
+const sessionFor = (_projectId: string, link: string, readOnly: boolean): AgentBridgeSession => ({
   id: "s-1",
   token: link.split("/").pop() ?? "tok",
   link,
-  projectId,
   readOnly,
   expiresAt: Date.now() + 40_000,
   ttlMs: 40_000,
@@ -64,7 +63,7 @@ describe("the Agents panel", () => {
     const project = openProject("viewer", "Viewer board")
     mount(<AgentsPanel />)
     expect(text()).toContain("View only:")
-    expect(text()).toContain("cannot edit it")
+    expect(text()).toContain("cannot edit or create projects")
     expect(button("Enable agents")).toBeTruthy()
 
     projectApi().open(project, { revision: 1, role: "owner" })
@@ -72,7 +71,7 @@ describe("the Agents panel", () => {
     useAgentBridge.getState().setState(activeState(project.id, project.name, sessionFor(project.id, link, true)))
     mount(<AgentsPanel />)
     expect(text()).toContain("View only:")
-    expect(text()).toContain("cannot edit, rename or replace it")
+    expect(text()).toContain("cannot edit projects or create new ones")
     expect(button("Stop sharing")).toBeTruthy()
     expect(button("Copy link")).toBeTruthy()
   })

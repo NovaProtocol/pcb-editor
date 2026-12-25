@@ -119,7 +119,7 @@ const OWN_TOOLS: McpTool[] = [
   ),
   tool(
     "list_projects",
-    "List the user's Cherry Blossom projects on this computer, newest first: id, name, parts, when it was last changed, and a link that opens it in the app.",
+    "List the user's Cherry Blossom projects, newest first: id, name, parts, when it was last changed, and a link that opens it in the app.",
     { type: "object", properties: {} },
     { readOnly: true },
   ),
@@ -212,6 +212,28 @@ function projectTool(spec: ToolSpec): McpTool {
   )
 }
 
+export const OPEN_PROJECT_TOOL: McpTool = tool(
+  "open_project",
+  "Open an existing project in the live editor tab by project id or exact name. The editor switches to it and later tools act on that project; the temporary link stays active and read-only links stay read-only.",
+  { type: "object", properties: { project: { type: "string", description: "Project id or exact name from list_projects." } }, required: ["project"] },
+  { readOnly: true },
+)
+
 export const MCP_TOOLS: McpTool[] = [...OWN_TOOLS, ...TOOL_SPECS.filter((s) => !LEFT_OUT.has(s.name)).map(projectTool)]
 
 export const mcpToolNames = new Set(MCP_TOOLS.map((t) => t.name))
+
+/** Descriptions and extra tools the temporary web agent link uses; the desktop MCP server keeps MCP_TOOLS. */
+const BRIDGE_DESCRIPTIONS: Record<string, string> = {
+  list_projects: "List projects on this server, newest first: id, name, description, parts, updated and url. Use open_project to open one in the editor tab.",
+  create_project:
+    "Create a new blank project and open it in the live editor tab. The link stays alive and later tools act on the new project. Returns project_id, name and url. copy_of may name only the project currently open in the tab.",
+  open_project:
+    "Open an existing project in the live editor tab by id or exact name. The editor visibly switches to it and later tools act on that project; the link stays alive and read-only links stay read-only.",
+}
+
+export const AGENT_BRIDGE_TOOLS: McpTool[] = [...MCP_TOOLS.filter((t) => t.name !== "export_files"), OPEN_PROJECT_TOOL].map((t) =>
+  BRIDGE_DESCRIPTIONS[t.name] ? { ...t, description: BRIDGE_DESCRIPTIONS[t.name] } : t,
+)
+
+export const agentBridgeToolNames = new Set(AGENT_BRIDGE_TOOLS.map((t) => t.name))

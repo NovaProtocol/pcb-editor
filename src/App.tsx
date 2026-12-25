@@ -20,7 +20,7 @@ import type { ProjectPlace } from "./store/places"
 import { browserPresence } from "./store/presence"
 import { connectTips } from "./store/tips"
 import { localSharing } from "./store/sharing"
-import { connectAgentBridge, type AgentBridgeCapability } from "./store/agentBridge"
+import { connectAgentBridge, connectAgentBridgeProjectOpener, type AgentBridgeCapability } from "./store/agentBridge"
 import { connectProjectStorage, settleSaves, useProjectStore } from "./store/projectStore"
 import { browserProjectStorage, inInstalledApp, movedProjectId, moveBrowserProjects, openStoredProject, projectRecord, storageAdvice, type ProjectStorage } from "./store/storage"
 import { useUi, useWorkstation, type View } from "./store/uiStore"
@@ -220,6 +220,7 @@ export function App({ managedAi, storage: given, initialPrompt, supplierParts, w
   }
   connectAgents(agents)
   connectAgentBridge(agentBridge)
+  connectAgentBridgeProjectOpener(openProjectRoute)
   // This browser's tabs see each other on a project, as people on an account's project do; with a
   // stand-in account (the harness's `?account`), the Share dialog works on invitations kept in memory.
   const storage =

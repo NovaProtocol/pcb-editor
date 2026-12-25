@@ -39,6 +39,8 @@ export interface ProjectStorage {
   installedApp?: boolean
   /** The user's projects and the ones shared with them, newest first, now and whenever they change; `null` while loading. */
   watchList(listener: (projects: StoredProjectSummary[] | null) => void, onError: (error: Error) => void): () => void
+  /** One snapshot of the projects list, for a host whose storage serves it directly. */
+  list?(): Promise<StoredProjectSummary[]>
   /** One project's file, or null when there is no such project for this user. */
   load(id: string): Promise<StoredProject | null>
   /**
@@ -61,6 +63,8 @@ export interface ProjectStorage {
    * copy hears at once that it was made read-only.
    */
   watchChanges(id: string, after: number, listener: (event: ChangesEvent) => void, onError: (error: Error) => void): () => void
+  /** Changes after a revision, read once (the temporary agent link relay). */
+  changes?(id: string, after: number): Promise<ChangesEvent | null>
   /**
    * Whether storage can be reached now, as it changes, blips and all: an open project pauses editing once it has been out for
    * a while (`editingPaused`, `PAUSE_AFTER_MS`).
@@ -317,6 +321,9 @@ function fileVersion(content: string): number {
 export function browserProjectStorage(): ProjectStorage {
   return {
     location: "browser",
+    async list() {
+      return listIndex()
+    },
     watchList(listener) {
       const emit = () => listener(listIndex())
       emit()

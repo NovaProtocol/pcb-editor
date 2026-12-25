@@ -60,6 +60,8 @@ export interface CallHost {
   projects: CallProjects
   /** The link that opens a project in the app. */
   projectUrl(id: string): string
+  /** True when the host opens a newly created project in the live editor. */
+  opensProjects?: boolean
   /** Write an export where the user finds it, and answer its path. Absent, `export_files` is refused. */
   saveExport?(name: string, bytes: Uint8Array): Promise<string>
   /** The shared parts repository. Absent, `save_part_to_repository` is refused. */
@@ -207,7 +209,7 @@ function readGuide(input: Record<string, unknown>): McpToolResult {
 
 async function listProjects(host: CallHost): Promise<McpToolResult> {
   const projects = await host.projects.list()
-  if (!projects.length) return text("The user has no projects yet. Make one with create_project.")
+  if (!projects.length) return text(host.opensProjects ? "No projects yet. Create one with create_project." : "The user has no projects yet. Make one with create_project.")
   const rows = projects.map((p) => ({
     project_id: p.id,
     name: p.name,
@@ -229,11 +231,19 @@ async function newProject(host: CallHost, input: Record<string, unknown>): Promi
     const original = read.project
     const copyName = name || `${original.name} copy`.slice(0, MAX_NAME)
     const { id } = await host.projects.create(projectRecord({ ...original, name: copyName, ...(description !== undefined && { description }) }))
-    return text(`Copied "${original.name}" into a new project, "${copyName}" (project_id ${id}). The original is unchanged. Use the new project_id from now on. The user can open it at ${host.projectUrl(id)}.`)
+    return text(
+      host.opensProjects
+        ? `Copied "${original.name}" into a new project, "${copyName}" (project_id ${id}), and opened it in the editor tab. The original is unchanged. Use the new project_id from now on: ${host.projectUrl(id)}.`
+        : `Copied "${original.name}" into a new project, "${copyName}" (project_id ${id}). The original is unchanged. Use the new project_id from now on. The user can open it at ${host.projectUrl(id)}.`,
+    )
   }
   if (!name) return failure("Give the project a name.")
   const { id } = await host.projects.create(projectRecord(createProject(name, description ?? "")))
-  return text(`Created "${name}" (project_id ${id}), empty on a 50x40 mm board. The user can open it at ${host.projectUrl(id)}.`)
+  return text(
+    host.opensProjects
+      ? `Created "${name}" (project_id ${id}), empty on a 50x40 mm board, and opened it in the editor tab. Later tools act on this project: ${host.projectUrl(id)}.`
+      : `Created "${name}" (project_id ${id}), empty on a 50x40 mm board. The user can open it at ${host.projectUrl(id)}.`,
+  )
 }
 
 async function updateProject(host: CallHost, input: Record<string, unknown>): Promise<McpToolResult> {

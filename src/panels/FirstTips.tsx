@@ -30,8 +30,8 @@ const AGENT_TIP: Tip = {
   title: AGENT_UI.enable,
   body: (
     <>
-      Open a temporary link for an agent to work on the project open here. It only reaches this project and ends when the
-      panel closes or the page leaves. <Kbd>⌃L</Kbd> opens it.
+      Open a temporary link for an agent to work in this editor tab on whichever project is open here. It can list, open or
+      create projects visibly and ends when the panel closes or the page leaves. <Kbd>⌃L</Kbd> opens it.
     </>
   ),
   targets: [

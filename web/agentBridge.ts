@@ -1,21 +1,22 @@
 import { create } from "zustand"
-import { AGENT_UI, type AgentBridgeCapability } from "../src/store/agentBridge"
+import { AGENT_UI, openProjectInTab, type AgentBridgeCapability } from "../src/store/agentBridge"
 export { AGENT_UI }
 import type { ComponentType } from "react"
-import { mcpToolNames, READ_ONLY_TOOLS } from "../desktop/mcp/tools"
-import { callTool, type CallHost, type McpToolResult } from "../desktop/mcp/calls"
+import { MCP_TOOLS, agentBridgeToolNames, READ_ONLY_TOOLS } from "../desktop/mcp/tools"
+import { callTool, type CallHost, type CallProjects, type McpToolResult } from "../desktop/mcp/calls"
 import { useScopeStorage, type Scope } from "../src/model/scope"
-import type { ProjectRecord, ProjectStorage, PushOutcome, SaveOutcome, StoredProject } from "../src/store/storage"
+import type { ChangesEvent, ProjectRecord, ProjectStorage, PushOutcome, SaveOutcome, StoredProjectSummary } from "../src/store/storage"
 import { useProjectStore } from "../src/store/projectStore"
 import { useUi } from "../src/store/uiStore"
 import { serverProjectStorage } from "./storage"
 import { usePartsRepository } from "../src/store/partsRepository"
 
-// The web host's temporary agent bridge, client side. While the Agents panel is open on a project,
-// this creates a short-lived server session, polls for the agent's tool calls, runs each through
-// the editor's own project-scoped tools in this browser (so look draws the live schematic/PCB/3D
-// board), and posts the result back. The session token lives in memory only and is revoked when
-// the panel closes, the user stops sharing, the project changes or the page goes away.
+// The web host's temporary agent bridge, client side. The link belongs to the open editor tab, not
+// to one project. While the Agents panel is open, the tab creates a short-lived server session,
+// polls for relayed calls, runs project tools on the project currently open in this tab (so look
+// draws the live schematic/PCB/3D board), relays project file reads/writes and reports the active
+// project and role. The session token lives in memory only and is revoked when sharing stops, the
+// panel closes, the page goes away, or the tab stops checking in.
 
 export interface AgentBridgeImage {
   mediaType: string
@@ -30,9 +31,17 @@ export interface AgentBridgeToolResult {
   images?: AgentBridgeImage[]
 }
 
+export interface AgentBridgeProjectInfo {
+  id: string
+  name: string
+  description?: string
+  readOnly?: boolean
+}
+
 export interface AgentBridgeRequest {
   id: string
   seq: number
+  kind?: "tool" | "get_project" | "replace_project" | "changes"
   name: string
   args: Record<string, unknown>
   createdAt: number
@@ -42,7 +51,7 @@ export interface AgentBridgeSessionResponse {
   id: string
   token: string
   path: string
-  project: { id: string; name: string; description: string }
+  project: AgentBridgeProjectInfo | null
   readOnly?: boolean
   expiresAt: number
   ttlMs: number
@@ -64,7 +73,6 @@ export interface AgentBridgeSession {
   id: string
   token: string
   link: string
-  projectId: string
   readOnly: boolean
   expiresAt: number
   ttlMs: number
@@ -73,6 +81,7 @@ export interface AgentBridgeSession {
 
 export interface AgentBridgeState {
   phase: AgentBridgePhase
+  /** The project currently open in the editor tab; the link itself is not bound to it. */
   projectId: string | null
   projectName: string
   projectDescription: string
@@ -114,7 +123,7 @@ const projectFields = (project: { id: string; name: string; description?: string
   projectDescription: project?.description ?? "",
 })
 
-export function bridgeStateOnStart(project: { id: string; name: string; description?: string }): AgentBridgeState {
+export function bridgeStateOnStart(project: { id: string; name: string; description?: string } | null): AgentBridgeState {
   return {
     ...initialAgentBridgeState(),
     phase: "starting",
@@ -131,17 +140,15 @@ export function bridgeStateOnCreated(
 ): AgentBridgeState {
   const token = response.token
   const link = agentLink(origin, token)
+  const project = response.project ?? (state.projectId ? { id: state.projectId, name: state.projectName, description: state.projectDescription } : null)
   return {
     ...state,
     phase: "active",
-    projectId: response.project.id,
-    projectName: response.project.name,
-    projectDescription: response.project.description ?? "",
+    ...projectFields(project),
     session: {
       id: response.id,
       token,
       link,
-      projectId: response.project.id,
       readOnly: response.readOnly === true,
       expiresAt: response.expiresAt,
       ttlMs: response.ttlMs,
@@ -197,17 +204,20 @@ export function bridgeStateOnEnded(
   }
 }
 
+/** The tab moved to another project; a live link stays active and now lists the new open project. */
 export function bridgeStateOnProjectChanged(
   state: AgentBridgeState,
   project: { id: string; name: string; description?: string } | null,
 ): AgentBridgeState {
-  if ((state.projectId ?? null) === (project?.id ?? null) && state.phase !== "ended" && state.phase !== "error") return state
-  return {
-    ...initialAgentBridgeState(),
-    phase: "idle",
-    ...projectFields(project),
-    activity: { ...EMPTY_ACTIVITY },
+  const next = projectFields(project)
+  if (
+    state.projectId === next.projectId &&
+    state.projectName === next.projectName &&
+    state.projectDescription === next.projectDescription
+  ) {
+    return state
   }
+  return { ...state, ...next }
 }
 
 export function bridgeStatusLabel(state: AgentBridgeState): string {
@@ -223,7 +233,7 @@ export function bridgeStatusLabel(state: AgentBridgeState): string {
 export const agentLink = (origin: string, token: string) => `${origin.replace(/\/+$/, "")}/agent/${token}`
 
 export const agentPrompt = (projectName: string, link: string) =>
-  `Read the instructions at ${link} and work only on the Cherry Blossom project "${projectName}" that is currently open. The link is temporary and only reaches that one project.`
+  `Read the instructions at ${link} and work in the Cherry Blossom editor tab that is open in the browser. The project "${projectName}" is open there now. You can list projects, open an existing project or create a blank one, and the tools act on whichever project is open in the tab. The link is temporary and works while sharing stays on.`
 
 /** Turn a browser fetch failure into a sentence someone can act on, keeping the raw text only as a detail. */
 export function networkFailure(error: unknown): { message: string; detail: string | null } {
@@ -235,29 +245,41 @@ export function networkFailure(error: unknown): { message: string; detail: strin
   return { message: raw || "Couldn't reach the server. Check that it is running and try again.", detail: null }
 }
 
-/** Tools a temporary agent link may run. Admin/export tools are not part of a one-project capability; the safe projectless lookups read_guide and search_parts are. */
-const AGENT_BRIDGE_EXCLUDED_TOOLS = new Set(["list_projects", "create_project", "delete_project", "export_files"])
-/** Tools a read-only temporary link may run (the guide plus project read tools). */
-const AGENT_BRIDGE_READ_ONLY_TOOLS = new Set<string>([...READ_ONLY_TOOLS, "read_guide"])
-
+/** Tools a temporary agent link may run. Admin/export tools are not part of this capability. */
 export function agentBridgeToolAllowed(name: string): boolean {
-  return typeof name === "string" && mcpToolNames.has(name) && !AGENT_BRIDGE_EXCLUDED_TOOLS.has(name)
+  return typeof name === "string" && agentBridgeToolNames.has(name)
 }
+
+/** Tools a read-only temporary link may run: the guide, listing/opening projects, and project read tools. */
+const AGENT_BRIDGE_READ_ONLY_TOOLS = new Set<string>([...READ_ONLY_TOOLS, "read_guide", "list_projects", "open_project"])
 
 export function agentBridgeToolReadOnly(name: string): boolean {
   return AGENT_BRIDGE_READ_ONLY_TOOLS.has(name)
 }
 
+const KNOWN_ADMIN_TOOLS = new Set(["delete_project", "get_project", "replace_project"])
+const META_TOOL_NAMES = new Set(["list_projects", "create_project", "open_project"])
+const PROJECT_TOOLS_WITH_ID = new Set(MCP_TOOLS.filter((t) => !META_TOOL_NAMES.has(t.name)).map((t) => t.name))
+const REQUIRED_PROJECT_TOOLS = new Set(
+  MCP_TOOLS.filter((t) => (t.inputSchema.required ?? []).includes("project_id")).map((t) => t.name),
+)
+
 export type ScopedAgentToolArgs =
   | { ok: true; args: Record<string, unknown> }
-  | { ok: false; status: 400 | 403 | 404; error: string }
+  | { ok: false; status: 400 | 403 | 404 | 409; error: string }
 
-export function scopeAgentToolArgs(name: string, rawArgs: unknown, boundProjectId: string, readOnly = false): ScopedAgentToolArgs {
+/**
+ * Validate a tool call for the project currently open in the tab. Existing project tools take the
+ * active project's id filled in at call time; a different project_id is refused and a tool that
+ * needs a project fails while none is open. list/open/create manage the active project itself.
+ */
+export function scopeAgentToolArgs(name: string, rawArgs: unknown, activeProjectId: string | null, readOnly = false): ScopedAgentToolArgs {
   if (!agentBridgeToolAllowed(name)) {
+    const known = MCP_TOOLS.some((t) => t.name === name) || KNOWN_ADMIN_TOOLS.has(name)
     return {
       ok: false,
-      status: mcpToolNames.has(name) ? 403 : 404,
-      error: mcpToolNames.has(name) ? `Tool ${name} is not available on this link.` : `Unknown tool ${name}.`,
+      status: known ? 403 : 404,
+      error: known ? `Tool ${name} is not available on this link.` : `Unknown tool ${name}.`,
     }
   }
   if (readOnly && !AGENT_BRIDGE_READ_ONLY_TOOLS.has(name)) {
@@ -266,46 +288,116 @@ export function scopeAgentToolArgs(name: string, rawArgs: unknown, boundProjectI
   const raw = rawArgs === undefined || rawArgs === null ? {} : rawArgs
   if (typeof raw !== "object" || Array.isArray(raw)) return { ok: false, status: 400, error: "Tool arguments must be a JSON object." }
   const args = raw as Record<string, unknown>
-  if (args.project_id !== undefined && args.project_id !== boundProjectId) {
-    return { ok: false, status: 403, error: `This link is bound to project ${boundProjectId} and cannot access another project.` }
+  if (args.project_id !== undefined) {
+    if (typeof args.project_id !== "string" || !activeProjectId || args.project_id !== activeProjectId) {
+      return { ok: false, status: 403, error: "This link works on the project open in the editor tab and cannot access another project." }
+    }
   }
-  return { ok: true, args: { ...args, project_id: boundProjectId } }
+  if (REQUIRED_PROJECT_TOOLS.has(name) && !activeProjectId) {
+    return { ok: false, status: 409, error: "No project is open in the editor tab. Open one with open_project or create_project." }
+  }
+  const argsOut = { ...args }
+  delete argsOut.project_id
+  if (activeProjectId && PROJECT_TOOLS_WITH_ID.has(name)) argsOut.project_id = activeProjectId
+  return { ok: true, args: argsOut }
+}
+
+async function listAllProjects(storage: ProjectStorage, origin: string): Promise<StoredProjectSummary[]> {
+  if (typeof storage.list === "function") return storage.list()
+  if (storage.location === "server") {
+    const response = await fetch(`${origin.replace(/\/+$/, "")}/api/projects`, { cache: "no-store" })
+    if (!response.ok) throw new Error(`Request failed (${response.status})`)
+    return (await response.json()) as StoredProjectSummary[]
+  }
+  return new Promise((resolve) => {
+    let settled = false
+    let stop: (() => void) | undefined
+    const finish = (projects: StoredProjectSummary[]) => {
+      if (settled) return
+      settled = true
+      stop?.()
+      resolve(projects)
+    }
+    stop = storage.watchList(
+      (projects) => {
+        if (projects) finish(projects)
+      },
+      () => finish([]),
+    )
+    const timer = setTimeout(() => finish([]), 500)
+    // SAFETY: Node's setTimeout returns a Timeout with unref; DOM timers do not, so the call is optional.
+    const nodeTimer = timer as ReturnType<typeof setTimeout> & { unref?: () => void }
+    nodeTimer.unref?.()
+  })
+}
+
+async function waitForProjectOpen(id: string, signal?: AbortSignal, timeoutMs = 10_000): Promise<boolean> {
+  const deadline = Date.now() + timeoutMs
+  while (Date.now() < deadline) {
+    if (signal?.aborted) return false
+    if (useProjectStore.getState().project?.id === id) return true
+    await new Promise<void>((resolve) => setTimeout(resolve, 25))
+  }
+  return useProjectStore.getState().project?.id === id
+}
+
+async function openProjectInEditor(id: string, signal?: AbortSignal, opener?: (id: string) => boolean): Promise<boolean> {
+  if (useProjectStore.getState().project?.id === id) return true
+  const started = opener ? opener(id) : openProjectInTab(id)
+  if (!started) return false
+  return waitForProjectOpen(id, signal)
+}
+
+export interface AgentSessionCallHostOptions {
+  projectId: string | null
+  storage: ProjectStorage
+  origin?: string
+  readOnly?: boolean
+  repository?: boolean
+  openProject?: (id: string) => Promise<boolean>
+  listProjects?: () => Promise<StoredProjectSummary[]>
 }
 
 /**
- * A CallHost limited to one project. The editor's own tools still run unmodified, but every read
- * and write is checked against the bound id; there is no project creation and no export sink.
+ * A CallHost for the temporary link. It acts only on the project open in the editor tab when the
+ * call runs; it can list project metadata, open a newly created project in the tab, and refuses
+ * content reads or writes for any other project.
  */
-export function scopedCallHost(boundProjectId: string, storage: ProjectStorage, origin = currentOrigin(), readOnly = false, repository = true): CallHost {
-  const wrong = (): never => {
-    throw new Error("This temporary link is limited to the open project.")
+export function agentSessionCallHost({
+  projectId,
+  storage,
+  origin = currentOrigin(),
+  readOnly = false,
+  repository = true,
+  openProject,
+  listProjects,
+}: AgentSessionCallHostOptions): CallHost {
+  const activeId = projectId
+  const isActive = (id: string) => !!activeId && id === activeId
+  const active = () => {
+    if (!activeId) throw new Error("This temporary link has no project open in the editor tab.")
+    return activeId
   }
-  const projects = {
-    list: async () => {
-      const stored = await storage.load(boundProjectId)
-      if (!stored) return []
-      // The list is not a tool this link may call; return only the bound project if anything asks.
-      return [
-        {
-          id: boundProjectId,
-          name: parsedProjectName(stored) ?? boundProjectId,
-          description: "",
-          componentCount: 0,
-          createdAt: stored.createdAt,
-          updatedAt: stored.updatedAt,
-          role: stored.role ?? "owner",
-        },
-      ]
+  const projects: CallProjects = {
+    list: async () => (listProjects ? listProjects() : await listAllProjects(storage, origin)),
+    load: async (id: string) => (isActive(id) ? storage.load(active()) : null),
+    create: async (record: ProjectRecord): Promise<{ id: string }> => {
+      if (readOnly) throw new Error("This link is read-only and cannot create projects.")
+      const created = await storage.create(record)
+      if (openProject) {
+        const opened = await openProject(created.id)
+        if (!opened) throw new Error(`Created project ${created.id}, but the editor tab couldn't open it.`)
+      }
+      return created
     },
-    load: async (id: string) => (id === boundProjectId ? storage.load(boundProjectId) : null),
-    create: async (_record: ProjectRecord): Promise<{ id: string }> => wrong(),
     push: async (id: string, batch: Parameters<ProjectStorage["push"]>[1]): Promise<PushOutcome> =>
-      id === boundProjectId && !readOnly ? storage.push(boundProjectId, batch) : { ok: false, reason: "forbidden" },
+      isActive(id) && !readOnly ? storage.push(active(), batch) : { ok: false, reason: "forbidden" },
     replace: async (id: string, baseRevision: number, record: ProjectRecord): Promise<SaveOutcome> =>
-      id === boundProjectId && !readOnly ? storage.replace(boundProjectId, baseRevision, record) : { ok: false, reason: "forbidden" },
+      isActive(id) && !readOnly ? storage.replace(active(), baseRevision, record) : { ok: false, reason: "forbidden" },
   }
   return {
     projects,
+    opensProjects: true,
     projectUrl: (id: string) => `${origin.replace(/\/+$/, "")}/p/${encodeURIComponent(id)}`,
     ...(repository && !readOnly
       ? {
@@ -317,14 +409,9 @@ export function scopedCallHost(boundProjectId: string, storage: ProjectStorage, 
   }
 }
 
-function parsedProjectName(stored: StoredProject): string | null {
-  try {
-    const parsed = JSON.parse(stored.content) as { project?: { name?: unknown }; name?: unknown }
-    const name = parsed.project?.name ?? parsed.name
-    return typeof name === "string" ? name : null
-  } catch {
-    return null
-  }
+/** Older name kept for callers that build a host for one open project. */
+export function scopedCallHost(boundProjectId: string, storage: ProjectStorage, origin = currentOrigin(), readOnly = false, repository = true): CallHost {
+  return agentSessionCallHost({ projectId: boundProjectId, storage, origin, readOnly, repository })
 }
 
 export function normalizeCallToolResult(result: McpToolResult): AgentBridgeToolResult {
@@ -334,11 +421,10 @@ export function normalizeCallToolResult(result: McpToolResult): AgentBridgeToolR
     if (content.type === "text") texts.push(content.text)
     else if (content.type === "image") images.push({ mediaType: content.mimeType, base64: content.data })
   }
-  return {
-    result: texts.join("\n"),
-    ...(result.isError && { isError: true }),
-    ...(images.length && { images }),
-  }
+  const normalized: AgentBridgeToolResult = { result: texts.join("\n") }
+  if (result.isError) normalized.isError = true
+  if (images.length > 0) normalized.images = images
+  return normalized
 }
 
 let scopeInstalled = false
@@ -369,16 +455,18 @@ function installScope() {
 }
 
 export interface ExecuteAgentToolOptions {
-  projectId: string
+  /** Defaults to the project currently open in the editor tab. */
+  projectId?: string | null
   name: string
   args: unknown
   readOnly?: boolean
   storage?: ProjectStorage
   signal?: AbortSignal
   origin?: string
+  openProject?: (id: string) => boolean
 }
 
-/** Validate, scope and run one tool through the editor's existing project tool bridge. */
+/** Validate, scope and run one tool against the project open in the editor tab. */
 export async function executeAgentTool({
   projectId,
   name,
@@ -387,11 +475,51 @@ export async function executeAgentTool({
   storage = serverProjectStorage(),
   signal,
   origin = currentOrigin(),
+  openProject,
 }: ExecuteAgentToolOptions): Promise<AgentBridgeToolResult> {
   installScope()
-  const scoped = scopeAgentToolArgs(name, args, projectId, readOnly)
+  const activeId = projectId === undefined ? (useProjectStore.getState().project?.id ?? null) : projectId
+  if (!agentBridgeToolAllowed(name)) {
+    const known = MCP_TOOLS.some((t) => t.name === name) || KNOWN_ADMIN_TOOLS.has(name)
+    return { result: `Error: ${known ? `Tool ${name} is not available on this link.` : `Unknown tool ${name}.`}`, isError: true }
+  }
+  if (readOnly && !AGENT_BRIDGE_READ_ONLY_TOOLS.has(name)) {
+    return { result: `Error: Tool ${name} is not available on a read-only link.`, isError: true }
+  }
+  if (name === "open_project") {
+    const raw = args === undefined || args === null ? {} : args
+    if (typeof raw !== "object" || Array.isArray(raw)) return { result: "Error: Tool arguments must be a JSON object.", isError: true }
+    const input = raw as Record<string, unknown>
+    const selector = input.project ?? input.project_id ?? input.id ?? input.name
+    if (typeof selector !== "string" || !selector.trim()) {
+      return { result: "Error: project is required: give a project id or exact name from list_projects.", isError: true }
+    }
+    const wanted = selector.trim()
+    let projects: StoredProjectSummary[]
+    try {
+      projects = await listAllProjects(storage, origin)
+    } catch (error) {
+      return { result: `Error: Couldn't list projects: ${error instanceof Error ? error.message : String(error)}`, isError: true }
+    }
+    const found =
+      projects.find((p) => p.id === wanted) ??
+      projects.find((p) => p.name === wanted) ??
+      projects.find((p) => p.name.toLowerCase() === wanted.toLowerCase())
+    if (!found) return { result: `Error: There is no project "${wanted}". Use list_projects to see projects and their ids.`, isError: true }
+    const opened = await openProjectInEditor(found.id, signal, openProject)
+    if (!opened) return { result: `Error: Couldn't open "${found.name}" (project_id ${found.id}) in the editor tab.`, isError: true }
+    return { result: `Opened "${found.name}" (project_id ${found.id}) in the editor tab. Later tools act on this project. The link stays active.` }
+  }
+  const scoped = scopeAgentToolArgs(name, args, activeId, readOnly)
   if (!scoped.ok) return { result: `Error: ${scoped.error}`, isError: true }
-  const host = scopedCallHost(projectId, storage, origin, readOnly)
+  const host = agentSessionCallHost({
+    projectId: activeId,
+    storage,
+    origin,
+    readOnly,
+    openProject: (id) => openProjectInEditor(id, signal, openProject),
+    listProjects: () => listAllProjects(storage, origin),
+  })
   try {
     const result = await callTool(host, name, scoped.args, signal)
     return normalizeCallToolResult(result)
@@ -401,10 +529,71 @@ export async function executeAgentTool({
   }
 }
 
+export interface ExecuteRelayOptions {
+  storage?: ProjectStorage
+  readOnly?: boolean
+  origin?: string
+}
+
+function relayError(status: number, message: string): AgentBridgeToolResult {
+  return { result: JSON.stringify({ error: message, status }), isError: true }
+}
+
+/** Answer a server-relayed project content request from the editor tab that has the project open. */
+export async function executeRelayRequest(
+  request: Pick<AgentBridgeRequest, "kind" | "name" | "args">,
+  { storage = serverProjectStorage(), readOnly = false, origin = currentOrigin() }: ExecuteRelayOptions = {},
+): Promise<AgentBridgeToolResult> {
+  const project = activeProjectInfo()
+  const expected = typeof request.args.expectedProjectId === "string" ? request.args.expectedProjectId : null
+  const kind = request.kind ?? (request.name === "get_project" || request.name === "replace_project" || request.name === "changes" ? request.name : "tool")
+  if (kind === "tool") return { result: "Error: No relay handler for that request.", isError: true }
+  if (!project) return relayError(409, "No project is open in the editor tab.")
+  if (expected && project.id !== expected) return relayError(409, "The project open in the editor tab changed before this ran.")
+  if (kind === "get_project") {
+    try {
+      const stored = await storage.load(project.id)
+      if (!stored) return relayError(404, "The project is no longer available.")
+      return { result: JSON.stringify({ ...stored, url: `/p/${project.id}` }) }
+    } catch (error) {
+      return relayError(500, error instanceof Error ? error.message : String(error))
+    }
+  }
+  if (kind === "replace_project") {
+    if (readOnly || project.readOnly) return relayError(403, "This link is read-only and cannot change the project.")
+    const record = request.args.record as ProjectRecord | undefined
+    if (!record || typeof record !== "object" || typeof record.content !== "string") return relayError(400, "record with content is required.")
+    try {
+      const existing = await storage.load(project.id)
+      if (!existing) return relayError(404, "The project is no longer available.")
+      const baseRevision = typeof request.args.baseRevision === "number" ? request.args.baseRevision : existing.revision
+      const outcome = await storage.replace(project.id, baseRevision, record)
+      return { result: JSON.stringify(outcome) }
+    } catch (error) {
+      return relayError(500, error instanceof Error ? error.message : String(error))
+    }
+  }
+  if (kind === "changes") {
+    const after = typeof request.args.after === "number" ? request.args.after : 0
+    try {
+      let event: ChangesEvent | null = null
+      if (typeof storage.changes === "function") event = await storage.changes(project.id, after)
+      else if (storage.location === "server") {
+        const response = await fetch(`${origin.replace(/\/+$/, "")}/api/projects/${encodeURIComponent(project.id)}/changes?after=${after}`, { cache: "no-store" })
+        if (!response.ok) return relayError(response.status, `Request failed (${response.status})`)
+        event = (await response.json()) as ChangesEvent | null
+      }
+      return { result: JSON.stringify(event) }
+    } catch (error) {
+      return relayError(500, error instanceof Error ? error.message : String(error))
+    }
+  }
+  return relayError(400, "Unknown relay request.")
+}
+
 // ---------- Live session controller ----------
 
 interface ActiveRun {
-  projectId: string
   generation: number
   controller: AbortController
   sessionId: string | null
@@ -466,6 +655,7 @@ let generation = 0
 let panelMounts = 0
 let pagehideInstalled = false
 let visibilityInstalled = false
+let projectWatchInstalled = false
 
 function currentOrigin(): string {
   return typeof window !== "undefined" && window.location ? window.location.origin : "http://localhost"
@@ -474,6 +664,17 @@ function currentOrigin(): string {
 function currentProject() {
   const project = useProjectStore.getState().project
   return project ? { id: project.id, name: project.name, description: project.description ?? "" } : null
+}
+
+function activeProjectInfo(): AgentBridgeProjectInfo | null {
+  const project = useProjectStore.getState().project
+  if (!project) return null
+  return {
+    id: project.id,
+    name: project.name,
+    description: project.description ?? "",
+    readOnly: useProjectStore.getState().role === "viewer",
+  }
 }
 
 function clearRunTimers(run: ActiveRun) {
@@ -578,7 +779,7 @@ function stopActiveRun(reason: Exclude<AgentBridgeEndReason, null>, mode: "ended
       setState({ ...bridgeStateOnEnded(state, "pagehide"), session: null })
     }
   } else if (run) {
-    setState((state) => bridgeStateOnEnded(state, reason, reason === "expired" ? "The temporary link expired." : reason === "project-changed" ? "The project changed, so the old link ended." : "Sharing was stopped."))
+    setState((state) => bridgeStateOnEnded(state, reason, reason === "expired" ? "The temporary link expired." : "Sharing was stopped."))
   }
   return run
 }
@@ -593,15 +794,12 @@ function finishRunEnded(run: ActiveRun, reason: SessionEndReason | "error", mess
   setState((state) => bridgeStateOnEnded(state, reason, message ?? (reason === "error" ? "Sharing ended." : sessionEndedMessage(reason))))
 }
 
-async function createSessionFor(project: { id: string; name: string; description?: string }) {
-  const existing = active
-  if (existing) {
-    if (existing.projectId === project.id && existing.sessionId === null) return
-    stopActiveRun("project-changed", "idle")
-  }
-  const readOnly = useProjectStore.getState().role === "viewer"
+async function createSessionFor() {
+  if (active) return
+  const project = currentProject()
+  const roleViewer = useProjectStore.getState().role === "viewer"
+  const readOnly = roleViewer
   const run: ActiveRun = {
-    projectId: project.id,
     generation: ++generation,
     controller: new AbortController(),
     sessionId: null,
@@ -621,12 +819,12 @@ async function createSessionFor(project: { id: string; name: string; description
     response = await fetch("/api/agent/sessions", {
       method: "POST",
       headers: { "content-type": "application/json" },
-      body: JSON.stringify({ projectId: project.id, readOnly }),
+      body: JSON.stringify({ readOnly, project: activeProjectInfo() }),
       signal: run.controller.signal,
       cache: "no-store",
     })
   } catch (error) {
-    if (run.stopped || run.generation !== generation) return
+    if (run.stopped || run.generation !== generation || active !== run) return
     active = null
     const failure = networkFailure(error)
     setState((state) => bridgeStateOnEnded(state, "error", failure.message, failure.detail))
@@ -645,7 +843,7 @@ async function createSessionFor(project: { id: string; name: string; description
   }
   if (!response.ok) {
     const failure = await readFailure(response)
-    if (run.stopped || run.generation !== generation) return
+    if (run.stopped || run.generation !== generation || active !== run) return
     active = null
     setState((state) => bridgeStateOnEnded(state, "error", failure.error ?? `Request failed (${response.status})`))
     return
@@ -662,12 +860,6 @@ async function createSessionFor(project: { id: string; name: string; description
     if (created?.id) void revokeRemote(created.id)
     return
   }
-  if (useProjectStore.getState().project?.id !== project.id) {
-    active = null
-    if (created.id) void revokeRemote(created.id)
-    resetStateForProject()
-    return
-  }
   run.sessionId = created.id
   run.expiresAt = created.expiresAt
   run.ttlMs = created.ttlMs
@@ -675,6 +867,8 @@ async function createSessionFor(project: { id: string; name: string; description
   const origin = currentOrigin()
   setState((state) => bridgeStateOnCreated(state, created, origin))
   installLifecycleListeners()
+  // The link belongs to the tab: show whatever project is open now, even if it switched during creation.
+  agentBridgeProjectChanged(currentProject()?.id ?? null)
   schedulePoll(run, 0)
   scheduleHeartbeat(run, heartbeatDelay(run))
 }
@@ -701,12 +895,23 @@ function scheduleHeartbeat(run: ActiveRun, delay = heartbeatDelay(run)) {
   }, delay)
 }
 
+async function reportCurrentProject(run: ActiveRun) {
+  if (run.stopped || active !== run || !run.sessionId) return
+  try {
+    await fetch(`/api/agent/sessions/${encodeURIComponent(run.sessionId)}/heartbeat`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ project: activeProjectInfo() }),
+      signal: run.controller.signal,
+      cache: "no-store",
+    })
+  } catch {
+    // The next poll or heartbeat decides whether the session is still alive.
+  }
+}
+
 async function pollOnce(run: ActiveRun) {
   if (run.stopped || active !== run || !run.sessionId) return
-  if (useProjectStore.getState().project?.id !== run.projectId) {
-    stopActiveRun("project-changed", "ended")
-    return
-  }
   try {
     const response = await fetch(`/api/agent/sessions/${encodeURIComponent(run.sessionId)}/requests?after=${run.after}`, {
       signal: run.controller.signal,
@@ -740,30 +945,29 @@ async function pollOnce(run: ActiveRun) {
     for (const request of requests) {
       if (run.stopped || active !== run) return
       run.after = Math.max(run.after, request.seq)
-      if (useProjectStore.getState().project?.id !== run.projectId) {
-        stopActiveRun("project-changed", "ended")
-        return
-      }
       setState((state) => ({
         ...state,
         activity: { ...state.activity, pendingRequests: Math.max(1, state.activity.pendingRequests) },
       }))
-      const result = await executeAgentTool({
-        projectId: run.projectId,
-        name: request.name,
-        args: request.args,
-        readOnly: run.readOnly || useProjectStore.getState().role === "viewer",
-        signal: run.controller.signal,
-      })
+      const effectiveReadOnly = run.readOnly || useProjectStore.getState().role === "viewer"
+      const kind = request.kind ?? (request.name === "get_project" || request.name === "replace_project" || request.name === "changes" ? request.name : "tool")
+      const result =
+        kind === "tool"
+          ? await executeAgentTool({
+              name: request.name,
+              args: request.args,
+              readOnly: effectiveReadOnly,
+              signal: run.controller.signal,
+            })
+          : await executeRelayRequest(request, {
+              storage: serverProjectStorage(),
+              readOnly: effectiveReadOnly,
+            })
       if (run.stopped || active !== run) return
-      if (useProjectStore.getState().project?.id !== run.projectId) {
-        stopActiveRun("project-changed", "ended")
-        return
-      }
       const posted = await fetch(`/api/agent/sessions/${encodeURIComponent(run.sessionId)}/results/${encodeURIComponent(request.id)}`, {
         method: "POST",
         headers: { "content-type": "application/json" },
-        body: JSON.stringify(result),
+        body: JSON.stringify({ ...result, project: activeProjectInfo() }),
         signal: run.controller.signal,
         cache: "no-store",
       })
@@ -773,9 +977,6 @@ async function pollOnce(run: ActiveRun) {
         if (run.stopped || active !== run) return
         finishRunEnded(run, sessionEndReason(posted.status, failure.reason))
         return
-      }
-      if (!posted.ok) {
-        // The request may have timed out before the editor answered; keep the session alive and continue.
       }
       const now = Date.now()
       setState((state) => ({
@@ -802,6 +1003,8 @@ async function heartbeatOnce(run: ActiveRun) {
   try {
     const response = await fetch(`/api/agent/sessions/${encodeURIComponent(run.sessionId)}/heartbeat`, {
       method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ project: activeProjectInfo() }),
       signal: run.controller.signal,
       cache: "no-store",
     })
@@ -825,6 +1028,19 @@ async function heartbeatOnce(run: ActiveRun) {
 }
 
 function installLifecycleListeners() {
+  if (!projectWatchInstalled) {
+    projectWatchInstalled = true
+    useProjectStore.subscribe((state, prev) => {
+      if (
+        state.project?.id !== prev.project?.id ||
+        state.project?.name !== prev.project?.name ||
+        state.project?.description !== prev.project?.description ||
+        state.role !== prev.role
+      ) {
+        agentBridgeProjectChanged(state.project?.id ?? null)
+      }
+    })
+  }
   if (typeof window === "undefined") return
   if (!pagehideInstalled) {
     pagehideInstalled = true
@@ -841,7 +1057,7 @@ function installLifecycleListeners() {
       setState(bridgeStateOnEnded(state, "pagehide", "The page was left, so the temporary link ended."))
     })
   }
-  if (!visibilityInstalled) {
+  if (!visibilityInstalled && typeof document !== "undefined") {
     visibilityInstalled = true
     document.addEventListener("visibilitychange", () => {
       if (document.visibilityState !== "visible") return
@@ -853,22 +1069,20 @@ function installLifecycleListeners() {
   }
 }
 
-/** Open the Agents panel and start a temporary link for the open project, if one isn't running. */
+/** Open the Agents panel and start a temporary link for this editor tab, if one isn't running. */
 export function openAgents() {
   useUi.getState().setCopilotOpen(true)
+  const run = active
+  if (run) {
+    agentBridgeProjectChanged()
+    return
+  }
   const project = currentProject()
   if (!project) {
-    if (active) stopActiveRun("project-changed", "idle")
     resetStateForProject(null)
     return
   }
-  const run = active
-  if (run && run.projectId === project.id) {
-    // Already live for this project; show the current link.
-    return
-  }
-  if (run) stopActiveRun("project-changed", "idle")
-  void createSessionFor(project)
+  void createSessionFor()
 }
 
 /** Close the panel when open (ending its link), otherwise open it and start a link. */
@@ -879,16 +1093,19 @@ export function toggleAgents() {
   } else openAgents()
 }
 
-/** Start (or restart) sharing for the open project from the panel's Enable agents button. */
+/** Start (or restart) sharing for this editor tab from the panel's Enable agents button. */
 export function enableAgents() {
+  const run = active
+  if (run) {
+    agentBridgeProjectChanged()
+    return
+  }
   const project = currentProject()
   if (!project) {
     resetStateForProject(null)
     return
   }
-  if (active?.projectId === project.id && active.sessionId) return
-  if (active) stopActiveRun("project-changed", "idle")
-  void createSessionFor(project)
+  void createSessionFor()
 }
 
 /** Stop sharing from the panel's Stop sharing button; the panel stays open with Enable agents. */
@@ -901,13 +1118,15 @@ export function disableAgents() {
   setState((state) => ({ ...bridgeStateOnEnded(state, "stopped"), session: null }))
 }
 
-/** Called when the project under an open panel changes: revoke the old link and require Enable agents again. */
+/**
+ * Called as the project under the open tab changes: a live link survives the switch, showing the
+ * new project and reporting it to the server. Read-only links stay read-only.
+ */
 export function agentBridgeProjectChanged(_projectId?: string | null) {
   const project = currentProject()
-  const actualId = project?.id ?? null
-  if (active && active.projectId !== actualId) stopActiveRun("project-changed", "idle")
-  const state = stateOf()
-  if (state.projectId !== actualId) resetStateForProject(project)
+  setState((state) => bridgeStateOnProjectChanged(state, project))
+  const run = active
+  if (run) void reportCurrentProject(run)
 }
 
 function closePanelRun() {
@@ -915,13 +1134,16 @@ function closePanelRun() {
   else resetStateForProject()
 }
 
-/** Panel mount lifecycle: closing/unmounting the panel revokes its link. Delayed a tick so StrictMode's double effect doesn't. */
+/**
+ * Panel mount lifecycle: closing/unmounting the panel while it is closed revokes its link. The
+ * link survives the panel unmounting briefly during a project switch because the panel stays open.
+ */
 export function panelMounted(): () => void {
   panelMounts++
   return () => {
     panelMounts--
     setTimeout(() => {
-      if (panelMounts === 0) closePanelRun()
+      if (panelMounts === 0 && !useUi.getState().copilotOpen) closePanelRun()
     }, 0)
   }
 }

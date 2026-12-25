@@ -1,27 +1,35 @@
+// @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import {
   agentBridgeToolAllowed,
+  agentBridgeToolReadOnly,
   agentLink,
   agentPrompt,
+  agentSessionCallHost,
   bridgeStateOnActivity,
   bridgeStateOnCreated,
   bridgeStateOnEnded,
   bridgeStateOnProjectChanged,
   bridgeStateOnStart,
   bridgeStatusLabel,
+  disableAgents,
+  enableAgents,
   executeAgentTool,
+  executeRelayRequest,
   initialAgentBridgeState,
   networkFailure,
   normalizeCallToolResult,
   openAgents,
+  panelMounted,
   resetAgentBridgeForTests,
   scopeAgentToolArgs,
-  scopedCallHost,
+  toggleAgents,
   useAgentBridge,
 } from "../web/agentBridge"
 import { addComponent, createProject } from "../src/model/ops"
 import { setLookRenderer, type Board3dView, type LookImage, type LookRenderer } from "../src/ai/vision/encode"
 import { projectApi } from "../src/store/projectStore"
+import { useUi } from "../src/store/uiStore"
 import { MCP_TOOLS } from "../desktop/mcp/tools"
 import { projectRecord, type OutgoingBatch, type ProjectRecord, type ProjectStorage, type StoredProject } from "../src/store/storage"
 import { serializeProject } from "../src/model/projectFile"
@@ -63,6 +71,7 @@ function storedBoard(id = "p-1", name = "Agent Board") {
   let content = serializeProject(project)
   const pushes: { id: string; batch: OutgoingBatch }[] = []
   const replaces: { id: string; baseRevision: number; record: ProjectRecord }[] = []
+  const created: { id: string; record: ProjectRecord }[] = []
   const stored = (): StoredProject => ({
     id,
     content,
@@ -72,12 +81,38 @@ function storedBoard(id = "p-1", name = "Agent Board") {
     createdAt: 1_000,
     updatedAt: 2_000,
   })
+  const summaryOf = (pid: string, record: ProjectRecord, rev: number, updatedAt: number) => ({
+    id: pid,
+    name: record.name,
+    description: record.description ?? "",
+    componentCount: record.componentCount,
+    revision: rev,
+    role: "owner" as const,
+    createdAt: 1_000,
+    updatedAt,
+  })
   const storage = {
     location: "folder" as const,
     watchList: () => () => {},
-    load: async (wanted: string) => (wanted === id ? stored() : null),
-    create: async () => {
-      throw new Error("create is not available on the temporary link")
+    list: async () => [summaryOf(id, projectRecord(project), revision, 2_000), ...created.map((c) => summaryOf(c.id, c.record, 1, 3_000))],
+    load: async (wanted: string) => {
+      if (wanted === id) return stored()
+      const made = created.find((c) => c.id === wanted)
+      if (!made) return null
+      return {
+        id: wanted,
+        content: made.record.content,
+        revision: 1,
+        formatVersion: made.record.formatVersion,
+        role: "owner",
+        createdAt: 1_000,
+        updatedAt: 3_000,
+      }
+    },
+    create: async (record: ProjectRecord) => {
+      const nextId = `p-new-${created.length + 1}`
+      created.push({ id: nextId, record })
+      return { id: nextId, revision: 1 }
     },
     push: async (wanted: string, batch: OutgoingBatch) => {
       pushes.push({ id: wanted, batch })
@@ -93,24 +128,26 @@ function storedBoard(id = "p-1", name = "Agent Board") {
       revision += 1
       return { ok: true as const, revision }
     },
+    changes: async (wanted: string, after: number) =>
+      wanted === id && after < revision ? { type: "batches" as const, role: "owner" as const, revision, batches: [] } : null,
     watchChanges: () => () => {},
     remove: async () => {},
-  } satisfies Pick<ProjectStorage, "location" | "watchList" | "load" | "create" | "push" | "replace" | "watchChanges" | "remove">
-  return { id, storage: storage as unknown as ProjectStorage, pushes, replaces, setProject: (next: Project) => { project = next; content = serializeProject(next) } }
+  } satisfies Pick<ProjectStorage, "location" | "watchList" | "list" | "load" | "create" | "push" | "replace" | "changes" | "watchChanges" | "remove">
+  return { id, storage: storage as unknown as ProjectStorage, pushes, replaces, created, setProject: (next: Project) => { project = next; content = serializeProject(next) } }
 }
 
 describe("temporary agent capability", () => {
-  it("allows project tools including read_guide, and excludes admin and export tools", () => {
-    for (const name of ["look", "get_design", "get_wiring", "search_parts", "run_checks", "simulate", "add_component", "update_project", "read_guide"]) {
+  it("allows project tools including list, open, create and read_guide, and excludes admin and export tools", () => {
+    for (const name of ["look", "get_design", "get_wiring", "search_parts", "run_checks", "simulate", "add_component", "update_project", "read_guide", "list_projects", "open_project", "create_project"]) {
       expect(agentBridgeToolAllowed(name), name).toBe(true)
     }
-    for (const name of ["list_projects", "create_project", "delete_project", "export_files"]) {
+    for (const name of ["delete_project", "get_project", "replace_project", "export_files"]) {
       expect(agentBridgeToolAllowed(name), name).toBe(false)
     }
     expect(agentBridgeToolAllowed("not_a_tool")).toBe(false)
   })
 
-  it("forces project_id to the bound project and refuses another or a bad shape", () => {
+  it("fills project_id for the active open project and refuses another project or a bad shape", () => {
     expect(scopeAgentToolArgs("look", { target: "schematic" }, "p-1")).toEqual({
       ok: true,
       args: { target: "schematic", project_id: "p-1" },
@@ -126,37 +163,57 @@ describe("temporary agent capability", () => {
     expect(scopeAgentToolArgs("get_design", { project_id: "p-2" }, "p-1")).toEqual({
       ok: false,
       status: 403,
-      error: "This link is bound to project p-1 and cannot access another project.",
+      error: "This link works on the project open in the editor tab and cannot access another project.",
     })
     expect(scopeAgentToolArgs("get_design", [], "p-1")).toEqual({ ok: false, status: 400, error: "Tool arguments must be a JSON object." })
-    expect(scopeAgentToolArgs("list_projects", {}, "p-1")).toMatchObject({ ok: false, status: 403 })
+    expect(scopeAgentToolArgs("get_design", {}, null)).toMatchObject({ ok: false, status: 409 })
+    expect(scopeAgentToolArgs("list_projects", {}, null)).toEqual({ ok: true, args: {} })
+    expect(scopeAgentToolArgs("open_project", { project: "p-2" }, null)).toEqual({ ok: true, args: { project: "p-2" } })
+    expect(scopeAgentToolArgs("create_project", { name: "New" }, "p-1")).toEqual({ ok: true, args: { name: "New" } })
+    expect(scopeAgentToolArgs("delete_project", {}, "p-1")).toMatchObject({ ok: false, status: 403 })
     expect(scopeAgentToolArgs("nope", {}, "p-1")).toMatchObject({ ok: false, status: 404 })
   })
 
-  it("refuses mutating tools on a read-only link and allows the read tools and read_guide", () => {
-    for (const name of ["get_design", "get_wiring", "search_parts", "run_checks", "simulate", "look", "read_guide"]) {
-      expect(scopeAgentToolArgs(name, {}, "p-1", true), name).toMatchObject({ ok: true })
+  it("refuses mutating and create tools on a read-only link and allows read tools, read_guide, list and open", () => {
+    for (const name of ["get_design", "get_wiring", "search_parts", "run_checks", "simulate", "look", "read_guide", "list_projects", "open_project"]) {
+      expect(scopeAgentToolArgs(name, name === "open_project" ? { project: "p-1" } : {}, "p-1", true), name).toMatchObject({ ok: true })
+      expect(agentBridgeToolReadOnly(name), name).toBe(true)
     }
-    for (const name of ["add_component", "update_project", "connect", "layout_pcb", "remove_component"]) {
+    for (const name of ["add_component", "update_project", "connect", "layout_pcb", "remove_component", "create_project"]) {
       expect(scopeAgentToolArgs(name, {}, "p-1", true), name).toMatchObject({ ok: false, status: 403, error: expect.stringMatching(/read-only/) })
+      expect(agentBridgeToolReadOnly(name), name).toBe(false)
     }
   })
 
-  it("makes a host that cannot list, create or write another project, or export", () => {
+  it("makes a host that lists projects, opens created projects and refuses another project or export", () => {
     const board = storedBoard()
-    const host = scopedCallHost(board.id, board.storage, "https://example.test/")
+    const opened: string[] = []
+    const host = agentSessionCallHost({
+      projectId: board.id,
+      storage: board.storage,
+      origin: "https://example.test/",
+      openProject: async (id) => {
+        opened.push(id)
+        return true
+      },
+    })
     expect("saveExport" in host).toBe(false)
     expect(host.projectUrl(board.id)).toBe("https://example.test/p/p-1")
     return (async () => {
       expect((await host.projects.list()).map((p) => p.id)).toEqual([board.id])
       expect(await host.projects.load("p-2")).toBeNull()
       expect((await host.projects.load(board.id))?.id).toBe(board.id)
-      await expect(host.projects.create({ name: "New", description: "", componentCount: 0, content: "{}", formatVersion: 1 })).rejects.toThrow(/limited to the open project/)
+      const created = await host.projects.create({ name: "New", description: "", componentCount: 0, content: "{}", formatVersion: 1 })
+      expect(created.id).toBe("p-new-1")
+      expect(opened).toEqual(["p-new-1"])
       expect(await host.projects.push("p-2", { clientId: "c", batch: 1, changes: [], formatVersion: 1, componentCount: 0 })).toEqual({ ok: false, reason: "forbidden" })
       expect(await host.projects.replace("p-2", 1, { name: "New", description: "", componentCount: 0, content: "{}", formatVersion: 1 })).toEqual({ ok: false, reason: "forbidden" })
       expect(board.pushes).toHaveLength(0)
       expect(board.replaces).toHaveLength(0)
-      const readOnlyHost = scopedCallHost(board.id, board.storage, "https://example.test/", true)
+      const readOnlyHost = agentSessionCallHost({ projectId: board.id, storage: board.storage, origin: "https://example.test/", readOnly: true })
+      expect(readOnlyHost.repository).toBeUndefined()
+      await expect(readOnlyHost.projects.create({ name: "New", description: "", componentCount: 0, content: "{}", formatVersion: 1 })).rejects.toThrow(/read-only/)
+      expect(await readOnlyHost.projects.load(board.id)).not.toBeNull()
       expect(await readOnlyHost.projects.push(board.id, { clientId: "c", batch: 2, changes: [], formatVersion: 1, componentCount: 0 })).toEqual({ ok: false, reason: "forbidden" })
       expect(await readOnlyHost.projects.replace(board.id, 1, { name: "New", description: "", componentCount: 0, content: "{}", formatVersion: 1 })).toEqual({ ok: false, reason: "forbidden" })
       expect(board.pushes).toHaveLength(0)
@@ -209,7 +266,7 @@ describe("temporary agent session state", () => {
       1_000,
     )
     expect(created.phase).toBe("active")
-    expect(created.session).toMatchObject({ id: "s-1", token: "tok", link: "https://example.test/agent/tok", projectId: "p-1", readOnly: true })
+    expect(created.session).toMatchObject({ id: "s-1", token: "tok", link: "https://example.test/agent/tok", readOnly: true })
     expect(created.session?.expiresAt).toBe(5_000)
     expect(bridgeStatusLabel(created)).toBe("Waiting for an agent")
 
@@ -230,7 +287,7 @@ describe("temporary agent session state", () => {
     expect(bridgeStatusLabel(failed)).toBe("Couldn't start")
   })
 
-  it("resets state for another project and keeps it when the same project stays open", () => {
+  it("keeps the active session while the open project changes or a rename lands", () => {
     const project = { id: "p-1", name: "Agent Board", description: "" }
     const created = bridgeStateOnCreated(
       bridgeStateOnStart(project),
@@ -238,11 +295,15 @@ describe("temporary agent session state", () => {
       "https://example.test",
       1_000,
     )
-    expect(bridgeStateOnProjectChanged(created, { id: "p-1", name: "Renamed" })).toBe(created)
+    const renamed = bridgeStateOnProjectChanged(created, { id: "p-1", name: "Renamed" })
+    expect(renamed).toMatchObject({ phase: "active", projectId: "p-1", projectName: "Renamed" })
+    expect(renamed.session).toEqual(created.session)
     const other = bridgeStateOnProjectChanged(created, { id: "p-2", name: "Other" })
-    expect(other).toMatchObject({ phase: "idle", projectId: "p-2", projectName: "Other", session: null })
-    expect(other.session).toBeNull()
-    expect(bridgeStateOnProjectChanged(created, null)).toMatchObject({ phase: "idle", projectId: null, session: null })
+    expect(other).toMatchObject({ phase: "active", projectId: "p-2", projectName: "Other" })
+    expect(other.session).toEqual(created.session)
+    const none = bridgeStateOnProjectChanged(created, null)
+    expect(none).toMatchObject({ phase: "active", projectId: null, projectName: "" })
+    expect(none.session).toEqual(created.session)
     expect(initialAgentBridgeState().phase).toBe("idle")
   })
 
@@ -284,11 +345,203 @@ describe("temporary agent session state", () => {
       await vi.waitFor(() => expect(useAgentBridge.getState().phase).toBe("active"))
       const post = calls.find((c) => c.url === "/api/agent/sessions")
       expect(post).toBeTruthy()
-      expect(JSON.parse(String(post!.init?.body))).toEqual({ projectId: project.id, readOnly: true })
+      expect(JSON.parse(String(post!.init?.body))).toEqual({
+        readOnly: true,
+        project: { id: project.id, name: project.name, description: "", readOnly: true },
+      })
       expect(useAgentBridge.getState().session?.readOnly).toBe(true)
       await vi.waitFor(() => expect(useAgentBridge.getState().activity.lastClientPollAt).not.toBeNull())
       expect(useAgentBridge.getState().session?.readOnly).toBe(true)
     } finally {
+      resetAgentBridgeForTests()
+      vi.unstubAllGlobals()
+      projectApi().close()
+    }
+  })
+
+  it("keeps the link active and reports the new active project when the tab switches", async () => {
+    resetAgentBridgeForTests()
+    const first = createProject("First board")
+    const second = createProject("Second board")
+    projectApi().open(first, { revision: 1, role: "owner" })
+    const heartbeats: Record<string, unknown>[] = []
+    vi.stubGlobal("fetch", async (url: string, init?: RequestInit) => {
+      const now = Date.now()
+      if (String(url) === "/api/agent/sessions" && init?.method === "POST") {
+        return Response.json({
+          id: "s-switch",
+          token: "tok-switch",
+          path: "/agent/tok-switch",
+          project: { id: first.id, name: first.name, description: "" },
+          expiresAt: now + 40_000,
+          ttlMs: 40_000,
+        })
+      }
+      if (String(url).includes("/requests")) {
+        return Response.json({
+          status: "active",
+          requests: [],
+          readOnly: false,
+          expiresAt: now + 40_000,
+          ttlMs: 40_000,
+          activity: { agentCalls: 0, lastAgentCallAt: null, lastClientPollAt: now, lastHeartbeatAt: null, lastToolAt: null, pendingRequests: 0 },
+        })
+      }
+      if (String(url).includes("/heartbeat")) {
+        heartbeats.push(JSON.parse(String(init?.body ?? "{}")))
+        return Response.json({ status: "active", readOnly: false, expiresAt: now + 40_000, ttlMs: 40_000, activity: {} })
+      }
+      if (String(url).includes("/revoke")) return Response.json({ ok: true })
+      return Response.json({})
+    })
+    try {
+      openAgents()
+      await vi.waitFor(() => expect(useAgentBridge.getState().phase).toBe("active"))
+      const sessionId = useAgentBridge.getState().session?.id
+      projectApi().open(second, { revision: 1, role: "owner" })
+      await vi.waitFor(() => expect(heartbeats.some((body) => (body.project as { id?: string } | null)?.id === second.id)).toBe(true))
+      expect(useAgentBridge.getState()).toMatchObject({ phase: "active", projectId: second.id, projectName: "Second board" })
+      expect(useAgentBridge.getState().session?.id).toBe(sessionId)
+      expect(useAgentBridge.getState().endReason).toBeNull()
+    } finally {
+      resetAgentBridgeForTests()
+      vi.unstubAllGlobals()
+      projectApi().close()
+    }
+  })
+
+  it("keeps a read-only link read-only after switching to an owner project", async () => {
+    resetAgentBridgeForTests()
+    const viewerProject = createProject("Viewer board")
+    const ownerProject = createProject("Owner board")
+    projectApi().open(viewerProject, { revision: 1, role: "viewer" })
+    const heartbeats: Record<string, unknown>[] = []
+    vi.stubGlobal("fetch", async (url: string, init?: RequestInit) => {
+      const now = Date.now()
+      if (String(url) === "/api/agent/sessions" && init?.method === "POST") {
+        return Response.json({
+          id: "s-stay-ro",
+          token: "tok-stay-ro",
+          path: "/agent/tok-stay-ro",
+          project: { id: viewerProject.id, name: viewerProject.name, description: "", readOnly: true },
+          readOnly: true,
+          expiresAt: now + 40_000,
+          ttlMs: 40_000,
+        })
+      }
+      if (String(url).includes("/requests")) {
+        return Response.json({
+          status: "active",
+          requests: [],
+          readOnly: true,
+          expiresAt: now + 40_000,
+          ttlMs: 40_000,
+          activity: { agentCalls: 0, lastAgentCallAt: null, lastClientPollAt: now, lastHeartbeatAt: null, lastToolAt: null, pendingRequests: 0 },
+        })
+      }
+      if (String(url).includes("/heartbeat")) {
+        heartbeats.push(JSON.parse(String(init?.body ?? "{}")))
+        return Response.json({ status: "active", readOnly: true, expiresAt: now + 40_000, ttlMs: 40_000, activity: {} })
+      }
+      if (String(url).includes("/revoke")) return Response.json({ ok: true })
+      return Response.json({})
+    })
+    try {
+      openAgents()
+      await vi.waitFor(() => expect(useAgentBridge.getState().phase).toBe("active"))
+      expect(useAgentBridge.getState().session?.readOnly).toBe(true)
+      projectApi().open(ownerProject, { revision: 1, role: "owner" })
+      await vi.waitFor(() => expect(heartbeats.some((body) => (body.project as { id?: string } | null)?.id === ownerProject.id)).toBe(true))
+      expect(useAgentBridge.getState()).toMatchObject({ phase: "active", projectId: ownerProject.id })
+      expect(useAgentBridge.getState().session?.readOnly).toBe(true)
+      const refused = await executeAgentTool({ name: "create_project", args: { name: "Nope" }, readOnly: useAgentBridge.getState().session?.readOnly === true })
+      expect(refused.isError).toBe(true)
+      expect(refused.result).toMatch(/read-only/)
+    } finally {
+      resetAgentBridgeForTests()
+      vi.unstubAllGlobals()
+      projectApi().close()
+    }
+  })
+
+  it("revokes the session on stop sharing, panel close, unmount and pagehide, and Enable agents starts a fresh link", async () => {
+    const originalBeacon = (navigator as unknown as { sendBeacon?: (url: string) => boolean }).sendBeacon
+    const beaconCalls: string[] = []
+    Object.defineProperty(navigator, "sendBeacon", {
+      configurable: true,
+      value: (url: string) => {
+        beaconCalls.push(url)
+        return true
+      },
+    })
+    try {
+      for (const action of ["stop", "panel", "unmount", "pagehide"] as const) {
+        resetAgentBridgeForTests()
+        useUi.getState().setCopilotOpen(false)
+        const project = createProject(`Stop ${action} board`)
+        projectApi().open(project, { revision: 1, role: "owner" })
+        const revoked: string[] = []
+        beaconCalls.length = 0
+        vi.stubGlobal("fetch", async (url: string, init?: RequestInit) => {
+          const now = Date.now()
+          if (String(url) === "/api/agent/sessions" && init?.method === "POST") {
+            return Response.json({
+              id: `s-${action}`,
+              token: `tok-${action}`,
+              path: `/agent/tok-${action}`,
+              project: { id: project.id, name: project.name, description: "" },
+              expiresAt: now + 40_000,
+              ttlMs: 40_000,
+            })
+          }
+          if (String(url).includes("/requests")) {
+            return Response.json({
+              status: "active",
+              requests: [],
+              readOnly: false,
+              expiresAt: now + 40_000,
+              ttlMs: 40_000,
+              activity: { agentCalls: 0, lastAgentCallAt: null, lastClientPollAt: now, lastHeartbeatAt: null, lastToolAt: null, pendingRequests: 0 },
+            })
+          }
+          if (String(url).includes("/heartbeat")) return Response.json({ status: "active", readOnly: false, expiresAt: now + 40_000, ttlMs: 40_000, activity: {} })
+          if (String(url).includes("/revoke")) {
+            revoked.push(String(url))
+            return Response.json({ ok: true })
+          }
+          return Response.json({})
+        })
+        openAgents()
+        await vi.waitFor(() => expect(useAgentBridge.getState().phase).toBe("active"))
+        if (action === "stop") {
+          disableAgents()
+          expect(useAgentBridge.getState()).toMatchObject({ phase: "ended", endReason: "stopped", session: null })
+        } else if (action === "panel") {
+          toggleAgents()
+          expect(useAgentBridge.getState()).toMatchObject({ phase: "idle", session: null })
+          expect(useUi.getState().copilotOpen).toBe(false)
+        } else if (action === "unmount") {
+          const unmount = panelMounted()
+          useUi.getState().setCopilotOpen(false)
+          unmount()
+          await vi.waitFor(() => expect(useAgentBridge.getState().session).toBeNull())
+          expect(useAgentBridge.getState().phase).toBe("idle")
+        } else {
+          window.dispatchEvent(new Event("pagehide"))
+          expect(useAgentBridge.getState()).toMatchObject({ phase: "ended", endReason: "pagehide", session: null })
+        }
+        await vi.waitFor(() => expect(revoked.length + beaconCalls.length).toBeGreaterThan(0))
+        if (action === "stop") {
+          enableAgents()
+          await vi.waitFor(() => expect(useAgentBridge.getState().phase).toBe("active"))
+          expect(useAgentBridge.getState().session?.token).toBe("tok-stop")
+        }
+        resetAgentBridgeForTests()
+        vi.unstubAllGlobals()
+        projectApi().close()
+      }
+    } finally {
+      Object.defineProperty(navigator, "sendBeacon", { configurable: true, value: originalBeacon })
       resetAgentBridgeForTests()
       vi.unstubAllGlobals()
       projectApi().close()
@@ -483,7 +736,7 @@ describe("the editor's tools behind the temporary link", () => {
     expect(board.replaces).toHaveLength(0)
   })
 
-  it("edits the bound project and refuses another project or an admin tool", async () => {
+  it("edits the active project and refuses another project or an admin tool", async () => {
     const board = storedBoard()
     const added = await executeAgentTool({ projectId: board.id, name: "add_component", args: { part_id: "resistor", x: 0, y: 0 }, storage: board.storage })
     expect(added.isError, added.result).toBeUndefined()
@@ -494,13 +747,151 @@ describe("the editor's tools behind the temporary link", () => {
 
     const wrong = await executeAgentTool({ projectId: board.id, name: "get_design", args: { project_id: "p-2" }, storage: board.storage })
     expect(wrong.isError).toBe(true)
-    expect(wrong.result).toContain("bound to project p-1")
-    const admin = await executeAgentTool({ projectId: board.id, name: "list_projects", args: {}, storage: board.storage })
+    expect(wrong.result).toContain("cannot access another project")
+    const missingProject = await executeAgentTool({ projectId: null, name: "get_design", args: {}, storage: board.storage })
+    expect(missingProject.isError).toBe(true)
+    expect(missingProject.result).toContain("No project is open in the editor tab")
+    const admin = await executeAgentTool({ projectId: board.id, name: "delete_project", args: { project_id: "p-2" }, storage: board.storage })
     expect(admin.isError).toBe(true)
     expect(admin.result).toContain("not available")
     const exported = await executeAgentTool({ projectId: board.id, name: "export_files", args: { format: "gerber" }, storage: board.storage })
     expect(exported.isError).toBe(true)
     expect(board.pushes).toHaveLength(1)
     expect(board.replaces).toHaveLength(0)
+  })
+
+  it("lists, opens and creates projects visibly, then targets the newly opened project", async () => {
+    projectApi().close()
+    const board = storedBoard()
+    const opened: string[] = []
+    const openProject = (id: string) => {
+      opened.push(id)
+      const made = createProject(id === board.id ? "Agent Board" : "Created Board")
+      projectApi().open({ ...made, id }, { revision: 1, role: "owner" })
+      return true
+    }
+    try {
+      const listed = await executeAgentTool({ projectId: board.id, name: "list_projects", args: {}, storage: board.storage })
+      expect(listed.isError, listed.result).toBeUndefined()
+      expect(JSON.parse(listed.result).projects).toEqual([
+        expect.objectContaining({ project_id: board.id, name: "Agent Board" }),
+      ])
+
+      const openedResult = await executeAgentTool({
+        projectId: board.id,
+        name: "open_project",
+        args: { project: "Agent Board" },
+        storage: board.storage,
+        openProject,
+      })
+      expect(openedResult.isError, openedResult.result).toBeUndefined()
+      expect(openedResult.result).toContain('Opened "Agent Board"')
+      expect(opened).toEqual([board.id])
+      expect(projectApi().project?.id).toBe(board.id)
+
+      const created = await executeAgentTool({
+        projectId: board.id,
+        name: "create_project",
+        args: { name: "Created Board", description: "From the agent" },
+        storage: board.storage,
+        openProject,
+      })
+      expect(created.isError, created.result).toBeUndefined()
+      expect(created.result).toContain('Created "Created Board"')
+      expect(created.result).toContain("p-new-1")
+      expect(created.result).toContain("opened it in the editor tab")
+      expect(opened).toEqual([board.id, "p-new-1"])
+      expect(projectApi().project?.id).toBe("p-new-1")
+
+      const targeted = await executeAgentTool({ name: "get_design", args: {}, storage: board.storage })
+      expect(targeted.isError, targeted.result).toBeUndefined()
+      expect(targeted.result).toContain("Created Board")
+      expect(board.pushes).toHaveLength(0)
+      expect(board.replaces).toHaveLength(0)
+    } finally {
+      projectApi().close()
+    }
+  })
+
+  it("lets a read-only link list and open projects but refuses creating one", async () => {
+    projectApi().close()
+    const board = storedBoard()
+    const opened: string[] = []
+    const openProject = (id: string) => {
+      opened.push(id)
+      const made = createProject("Agent Board")
+      projectApi().open({ ...made, id }, { revision: 1, role: "viewer" })
+      return true
+    }
+    try {
+      const listed = await executeAgentTool({ projectId: null, name: "list_projects", args: {}, readOnly: true, storage: board.storage })
+      expect(listed.isError, listed.result).toBeUndefined()
+      expect(listed.result).toContain(board.id)
+
+      const openedResult = await executeAgentTool({
+        projectId: null,
+        name: "open_project",
+        args: { project: "Agent Board" },
+        readOnly: true,
+        storage: board.storage,
+        openProject,
+      })
+      expect(openedResult.isError, openedResult.result).toBeUndefined()
+      expect(opened).toEqual([board.id])
+
+      const created = await executeAgentTool({ projectId: board.id, name: "create_project", args: { name: "Nope" }, readOnly: true, storage: board.storage })
+      expect(created.isError).toBe(true)
+      expect(created.result).toMatch(/read-only/)
+      expect(board.created).toHaveLength(0)
+    } finally {
+      projectApi().close()
+    }
+  })
+
+  it("relays project get, replace, changes and refuses mismatched, missing or read-only content requests", async () => {
+    projectApi().close()
+    const board = storedBoard()
+    const made = createProject("Agent Board")
+    projectApi().open({ ...made, id: board.id }, { revision: 1, role: "owner" })
+    try {
+      const got = await executeRelayRequest({ kind: "get_project", name: "get_project", args: { expectedProjectId: board.id } }, { storage: board.storage })
+      expect(got.isError).toBeUndefined()
+      expect(JSON.parse(got.result)).toMatchObject({ id: board.id, revision: 1, url: `/p/${board.id}` })
+
+      const changes = await executeRelayRequest({ kind: "changes", name: "changes", args: { expectedProjectId: board.id, after: 0 } }, { storage: board.storage })
+      expect(changes.isError).toBeUndefined()
+      expect(JSON.parse(changes.result)).toMatchObject({ type: "batches", revision: 1 })
+
+      const record = projectRecord(createProject("Renamed Board"))
+      const replaced = await executeRelayRequest(
+        { kind: "replace_project", name: "replace_project", args: { expectedProjectId: board.id, baseRevision: 1, record } },
+        { storage: board.storage },
+      )
+      expect(replaced.isError).toBeUndefined()
+      expect(JSON.parse(replaced.result)).toMatchObject({ ok: true, revision: 2 })
+      expect(board.replaces).toHaveLength(1)
+
+      const roReplace = await executeRelayRequest(
+        { kind: "replace_project", name: "replace_project", args: { expectedProjectId: board.id, baseRevision: 2, record } },
+        { storage: board.storage, readOnly: true },
+      )
+      expect(roReplace.isError).toBe(true)
+      expect(roReplace.result).toContain("read-only")
+
+      const mismatch = await executeRelayRequest(
+        { kind: "get_project", name: "get_project", args: { expectedProjectId: "p-other" } },
+        { storage: board.storage },
+      )
+      expect(mismatch.isError).toBe(true)
+      expect(mismatch.result).toContain("changed")
+
+      projectApi().close()
+      const missing = await executeRelayRequest({ kind: "get_project", name: "get_project", args: { expectedProjectId: board.id } }, { storage: board.storage })
+      expect(missing.isError).toBe(true)
+      expect(missing.result).toContain("No project is open in the editor tab")
+      expect(board.replaces).toHaveLength(1)
+    } finally {
+      projectApi().close()
+    }
   })
 })

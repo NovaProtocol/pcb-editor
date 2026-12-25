@@ -39,6 +39,10 @@ export function serverProjectStorage(): ProjectStorage {
   return {
     location: "server",
     installedApp: false,
+    async list() {
+      const response = await fetch("/api/projects", { cache: "no-store" })
+      return jsonOf<StoredProjectSummary[]>(response)
+    },
     watchList(listener, onError) {
       let closed = false
       let timer: ReturnType<typeof setTimeout> | undefined
@@ -88,6 +92,10 @@ export function serverProjectStorage(): ProjectStorage {
         body: JSON.stringify({ baseRevision, record }),
       })
       return jsonOf<SaveOutcome>(response)
+    },
+    async changes(id, after) {
+      const response = await fetch(`${projectUrl(id)}/changes?after=${after}`, { cache: "no-store" })
+      return jsonOf<ChangesEvent | null>(response)
     },
     watchChanges(id, after, listener, onError) {
       let cursor = after

@@ -230,35 +230,36 @@ The legacy `/mcp` endpoint is off by default: `/mcp` returns 404 and the server 
 
 ### Temporary agent link
 
-The web editor can hand an agent a temporary link to the project that is open in the browser. Open a project, click **Enable agents** (or the Agents panel entry), copy the link or prompt, and give it to the agent. There is no account, API key, MCP client setup or server-side credential for this path; the link itself is the short-lived capability.
+The web editor can hand an agent a temporary link to the editor tab that is open in the browser. Open a project, click **Enable agents** (or the Agents panel entry), copy the link or prompt, and give it to the agent. There is no account, API key, MCP client setup or server-side credential for this path; the link itself is the short-lived capability.
 
-- **Live only while the editor is open.** Opening the panel creates an in-memory session on the server and shows the link. The browser checks in with a heartbeat and polls for tool calls while the Agents panel is open on that project. Closing the panel, clicking **Stop sharing**, switching to another project, leaving the page, or a missed heartbeat revokes or expires the link; pending tool calls fail. Each open tab/project has its own independent live session (up to 64; the oldest is replaced beyond that), so starting another link does not end an existing one. Sessions are kept in server memory only and are gone after a restart. The panel reports the real end reason (expired, revoked, replaced, or server restarted) rather than calling every end expired.
+- **Live only while the editor tab is sharing.** Opening the panel creates an in-memory session on the server and shows the link. The browser checks in with a heartbeat and polls for tool calls while the Agents panel is open in that tab. Closing the panel, clicking **Stop sharing**, leaving the page, or a missed heartbeat revokes or expires the link; pending tool calls fail. Switching projects, whether manually or through the agent, keeps the link alive. Each open tab has its own independent live session (up to 64; the oldest is replaced beyond that), so starting another link does not end an existing one. Sessions are kept in server memory only and are gone after a restart. The panel reports the real end reason (expired, revoked, replaced, or server restarted) rather than calling every end expired.
 - **Works with browser-based agents too.** `/agent/<token>/*` sends CORS headers and answers `OPTIONS` preflight with 204 (no token validation, no credentials; the link token is the bearer capability), so a browser-based or extension agent can call it with `fetch`. Admin `/api/*` routes have no CORS headers.
-- **Bound to one project.** The link reaches only the project that was open when sharing started; there are no list, create, delete, export or admin tools on it, and another project id is refused. It can read the project, its changes and the design and topic guides (`read_guide`), search parts and run the project tools; it cannot change which project it is bound to. It can also read the shared parts repository and, on a writable link, upload model files and add, update or remove repository parts (or call `save_part_to_repository` with a project part id).
-- **Limited to your access.** When the open project is view-only for you, the session is created read-only: `GET /tools` lists only `read_guide`, `get_design`, `get_wiring`, `search_parts`, `run_checks`, `simulate` and `look`, and edit, rename, project replacement and repository writes return 403.
-- **Runs the editor's own project tools in the browser.** While the session is live, the browser executes the agent's tool calls with the same tools the editor uses, so `look` draws real schematic, PCB and 3D pictures and edits land in the project. Results (text plus any base64 images) go back to the waiting HTTP request. Unknown, admin and out-of-scope tools are refused; a tool call that isn't answered in time returns 504.
-- **Self-describing link.** `GET /agent/<token>` returns JSON (or Markdown with `Accept: text/markdown`) listing the bound project, scope, expiry, endpoints and `curl` examples. `GET /agent/<token>/tools` lists the available tools and their arguments; `project_id` is filled in automatically.
+- **Follows the project open in the tab.** The browser is authoritative for the one active project in the tab. The link can list projects (`GET /projects` or `POST /tools/list_projects`), open an existing project by id or name (`POST /tools/open_project`), and, on a writable link, create and open a blank or copied project (`POST /tools/create_project`). Opening or creating switches the live editor visibly without a refresh and keeps the link active. Every reading and editing tool runs on the project currently open in the tab; a different `project_id` is refused, and tools that need a project return 409 while none is open. Project deletion, exports and server files are not reachable. It can read the active project, its changes and the design and topic guides (`read_guide`), search parts and run the project tools. It can also read the shared parts repository and, on a writable link, upload model files and add, update or remove repository parts (or call `save_part_to_repository` with a project part id).
+- **Limited to your access.** When the open project is view-only for you, the session is created read-only: it can list and open projects and `GET /tools` lists only `read_guide`, `list_projects`, `open_project`, `get_design`, `get_wiring`, `search_parts`, `run_checks`, `simulate` and `look`. Edit, rename, project creation, project replacement and repository writes return 403, and the link stays read-only across project switches. A writable link that opens a view-only project also treats it as read-only while that project is open.
+- **Runs the editor's own project tools in the browser.** While the session is live, the browser executes the agent's tool calls with the same tools the editor uses, so `look` draws real schematic, PCB and 3D pictures and edits land in the active project. Project content reads and writes are relayed to the open tab rather than read directly by the server. Results (text plus any base64 images) go back to the waiting HTTP request. Unknown, admin and out-of-scope tools are refused; a tool call that isn't answered in time returns 504.
+- **Self-describing link.** `GET /agent/<token>` returns JSON (or Markdown with `Accept: text/markdown`) listing the active project, tab scope, expiry, endpoints and `curl` examples. `GET /agent/<token>/tools` lists the available tools and their arguments; `project_id` is filled in for the active project automatically.
 
 Session API used by the page (same origin, no auth beyond possession of the session id; the agent never sees the session id):
 
 | Method and path | Purpose |
 |---|---|
-| `POST /api/agent/sessions` | Start an independent live session for `{"projectId": "<id>", "readOnly"?: boolean}`; returns `{"id","token","path","project","readOnly","expiresAt","ttlMs"}`. Open tabs keep independent sessions (one per tab/project; capped at 64, oldest replaced) |
-| `POST /api/agent/sessions/:id/heartbeat` | Refresh expiry and read status/activity |
-| `GET /api/agent/sessions/:id/requests?after=N` | Refresh expiry and list pending tool calls after sequence `N` |
-| `POST /api/agent/sessions/:id/results/:requestId` | Answer a pending tool call with `{"result", "isError"?, "images"?}` |
+| `POST /api/agent/sessions` | Start an independent live session for `{"project"?: {"id","name","description","readOnly"?: boolean} \| null, "readOnly"?: boolean}` (legacy `{"projectId": "<id>"}` is still accepted); returns `{"id","token","path","project","readOnly","expiresAt","ttlMs"}`. Open tabs keep independent sessions (one per tab; capped at 64, oldest replaced) |
+| `POST /api/agent/sessions/:id/heartbeat` | Refresh expiry, report the tab's active project, and read status/activity |
+| `GET /api/agent/sessions/:id/requests?after=N` | Refresh expiry and list pending tool calls and relay requests after sequence `N` |
+| `POST /api/agent/sessions/:id/results/:requestId` | Answer a pending tool call or relay request with `{"result", "isError"?, "images"?, "project"?}` |
 | `POST /api/agent/sessions/:id/revoke` | End the session and fail pending calls |
 
 Agent API (the link token; unknown token 401, ended/revoked/expired link 410):
 
 | Method and path | Purpose |
 |---|---|
-| `GET /agent/:token` | Self-describing instructions, scope, expiry, endpoints, examples and tool guidance |
-| `GET /agent/:token/project` | Read the bound project's stored file and revision |
-| `PUT /agent/:token/project` | Replace the bound project from `{"baseRevision"?, "content"}` or `{"baseRevision"?, "record"}`; 409 on conflict; 403 on a read-only link |
-| `GET /agent/:token/changes?after=N` | Poll changes to the bound project after revision `N` |
+| `GET /agent/:token` | Self-describing instructions, active project, scope, expiry, endpoints, examples and tool guidance |
+| `GET /agent/:token/projects` | List projects on the server: id, name, description, part count and dates |
+| `GET /agent/:token/project` | Read the active project's stored file and revision from the open tab |
+| `PUT /agent/:token/project` | Replace the active project from `{"baseRevision"?, "content"}` or `{"baseRevision"?, "record"}`; 409 on conflict; 403 on a read-only link; 409 when no project is open |
+| `GET /agent/:token/changes?after=N` | Poll changes to the active project after revision `N` from the open tab |
 | `GET /agent/:token/tools` | List the allowed project tools with schemas |
-| `POST /agent/:token/tools/:name` | Run a project tool; waits for the open editor's answer and returns `{"result", "isError"?, "images"?}` |
+| `POST /agent/:token/tools/:name` | Run a project tool, `list_projects`, `open_project` or `create_project`; waits for the open editor's answer and returns `{"result", "isError"?, "images"?}` |
 | `GET /agent/:token/parts` | List the shared parts repository |
 | `POST /agent/:token/parts` | Add a repository part; 201 with the stored entry; 403 on a read-only link |
 | `GET /agent/:token/parts/:id` | Read one repository part; 404 when absent |
@@ -270,13 +271,22 @@ Agent API (the link token; unknown token 401, ended/revoked/expired link 410):
 Start sharing in the UI and copy the link, then:
 
 ```sh
-# what the link can do, its bound project and expiry
+# what the link can do, the active project and expiry
 curl -s http://127.0.0.1:7095/agent/<token>
 
 # or read it as Markdown
 curl -s -H 'accept: text/markdown' http://127.0.0.1:7095/agent/<token>
 
-# read the bound project and available tools
+# list projects, open one in the live editor tab, or create and open a new one
+curl -s http://127.0.0.1:7095/agent/<token>/projects
+curl -s -X POST http://127.0.0.1:7095/agent/<token>/tools/list_projects \
+  -H 'content-type: application/json' --data-binary '{}'
+curl -s -X POST http://127.0.0.1:7095/agent/<token>/tools/open_project \
+  -H 'content-type: application/json' --data-binary '{"project":"LED blinker"}'
+curl -s -X POST http://127.0.0.1:7095/agent/<token>/tools/create_project \
+  -H 'content-type: application/json' --data-binary '{"name":"New board"}'
+
+# read the active project and available tools
 curl -s http://127.0.0.1:7095/agent/<token>/project
 curl -s http://127.0.0.1:7095/agent/<token>/tools
 
@@ -292,7 +302,7 @@ curl -s -X POST http://127.0.0.1:7095/agent/<token>/tools/look \
 curl -s -X POST http://127.0.0.1:7095/agent/<token>/tools/read_guide \
   -H 'content-type: application/json' --data-binary '{"topic":"design"}'
 
-# inspect the design, wiring, parts and checks
+# inspect the design, wiring, parts and checks on the active project
 curl -s -X POST http://127.0.0.1:7095/agent/<token>/tools/get_design \
   -H 'content-type: application/json' --data-binary '{}'
 curl -s -X POST http://127.0.0.1:7095/agent/<token>/tools/get_wiring \
@@ -308,11 +318,11 @@ curl -s -X PUT --data-binary @model.glb http://127.0.0.1:7095/agent/<token>/mode
 curl -s -X POST http://127.0.0.1:7095/agent/<token>/parts \
   -H 'content-type: application/json' --data-binary @part-entry.json
 
-# rename the bound project (project_id is filled in automatically)
+# rename the active project (project_id is filled in automatically)
 curl -s -X POST http://127.0.0.1:7095/agent/<token>/tools/update_project \
   -H 'content-type: application/json' --data-binary '{"name":"LED blinker"}'
 
-# read and replace the full project file (baseRevision guards against overwriting newer edits)
+# read and replace the full active project file (baseRevision guards against overwriting newer edits)
 curl -s http://127.0.0.1:7095/agent/<token>/project
 curl -s -X PUT http://127.0.0.1:7095/agent/<token>/project \
   -H 'content-type: application/json' --data-binary @replace-body.json

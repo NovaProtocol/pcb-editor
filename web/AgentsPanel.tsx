@@ -102,7 +102,7 @@ export function AgentsPanel() {
   useEffect(() => panelMounted(), [])
   useEffect(() => {
     agentBridgeProjectChanged(project?.id ?? null)
-  }, [project?.id])
+  }, [project?.id, project?.name, project?.description])
 
   useEffect(() => {
     if (!feedback) return
@@ -116,7 +116,7 @@ export function AgentsPanel() {
         <PanelHeader />
         <div className="px-3.5 py-4 text-[12.5px] leading-[1.55] text-ink-2">
           <p className="font-medium text-ink">No project open</p>
-          <p className="mt-1 text-ink-3">Open a project to give an agent temporary access to it.</p>
+          <p className="mt-1 text-ink-3">Open a project to give an agent temporary access in this editor tab.</p>
         </div>
       </div>
     )
@@ -157,20 +157,21 @@ export function AgentsPanel() {
         {state.phase === "idle" && (
           <div className="mt-3">
             <p className="break-words [overflow-wrap:anywhere]">
-              Give an agent temporary access to <span className="break-words font-medium text-ink [overflow-wrap:anywhere]">{project.name}</span>. The link works only
-              on this project, and only while this panel stays open.
+              Give an agent temporary access in this editor tab. The link works on whichever project is open here, and only
+              while this panel stays open.
             </p>
             {viewer && (
               <p className="mt-2 break-words rounded-[8px] border border-line bg-chrome px-2.5 py-2 text-[11.5px] leading-snug text-ink-2">
-                <span className="font-medium text-ink">View only:</span> this project is read-only, so the link can read it, look at
-                boards and run checks, but cannot edit it.
+                <span className="font-medium text-ink">View only:</span> the current project is read-only for you, so the link
+                is read-only: it can list and open projects and run read-only tools, but cannot edit or create projects.
               </p>
             )}
             <Button variant="primary" className="mt-3 w-full justify-center" onClick={enableAgents}>
               {AGENT_UI.enable}
             </Button>
             <p className="mt-2.5 text-[11.5px] leading-snug text-ink-3">
-              Kept in memory only. Closing this panel, switching project or leaving the page ends the link.
+              Kept in memory only. Closing this panel, stopping sharing or leaving the page ends the link. Switching projects
+              keeps it alive.
             </p>
           </div>
         )}
@@ -185,12 +186,13 @@ export function AgentsPanel() {
         {active && session && (
           <>
             <p className="mt-2 break-words [overflow-wrap:anywhere] text-[12px] text-ink-3">
-              Only <span className="break-words font-medium text-ink-2 [overflow-wrap:anywhere]">{project.name}</span> is shared.
+              The agent works on whichever project is open in this editor tab.{" "}
+              <span className="break-words font-medium text-ink-2 [overflow-wrap:anywhere]">{project.name}</span> is open now.
             </p>
             {readOnly && (
               <p className="mt-2 break-words rounded-[8px] border border-line bg-chrome px-2.5 py-2 text-[11.5px] leading-snug text-ink-2">
-                <span className="font-medium text-ink">View only:</span> this link can read this project and run read-only tools; it
-                cannot edit, rename or replace it.
+                <span className="font-medium text-ink">View only:</span> this link can list projects, open an existing project and
+                run read-only tools; it cannot edit projects or create new ones, and it stays read-only across switches.
               </p>
             )}
             <div className="mt-3">
@@ -255,7 +257,8 @@ export function AgentsPanel() {
               </button>
             </div>
             <p className="mt-2.5 text-[11px] leading-snug text-ink-3">
-              Ends when you close this panel, stop sharing, switch project, leave the page, or the editor stops checking in.
+              Ends when you stop sharing, close this panel, leave the page, or the editor stops checking in. Switching projects
+              keeps it alive.
             </p>
           </>
         )}
@@ -267,7 +270,9 @@ export function AgentsPanel() {
               {AGENT_UI.enable}
             </Button>
             <p className="mt-2.5 break-words [overflow-wrap:anywhere] text-[11.5px] leading-snug text-ink-3">
-              A new link will work only on {project.name}.{viewer ? " It will be view only." : ""}
+              A new link will work across projects in this editor tab;{" "}
+              <span className="break-words font-medium text-ink-2 [overflow-wrap:anywhere]">{project.name}</span> is open now.
+              {viewer ? " It will be view only." : ""}
             </p>
           </div>
         )}

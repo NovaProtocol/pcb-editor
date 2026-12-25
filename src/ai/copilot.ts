@@ -13,7 +13,7 @@ import type { LookImage } from "./vision/encode"
 import { KEEP_IMAGES, MAX_LOOKS_PER_REQUEST, newLookBudget } from "./vision/limits"
 import { LOOK_LIMIT_SUMMARY } from "./lookTool"
 import { pictureMessage, pruneImages } from "./vision/messages"
-import { DESIGN_GUIDE, designNotes, EDITOR_GUIDE, LOOKING_GUIDE, WEB_GUIDE } from "./designGuide"
+import { HOSTED_DESIGN_GUIDE, designNotes, HOSTED_EDITOR_GUIDE, LOOKING_GUIDE, WEB_GUIDE } from "./designGuide"
 import { attachedOnlyPrompt, attachmentMessage, type Attachment } from "./attachments"
 import { chooseModel, thinkingFor } from "./modelChoice"
 
@@ -26,13 +26,13 @@ export { hasKicadSymbols, KICAD_NET_NOTE, SHEETS_NOTE, UNITS_NOTE } from "./desi
 export const MAX_ITERATIONS = 64
 const SYSTEM_PROMPT = `You are Sakura, the design copilot inside Cherry Blossom, a browser-based schematic and PCB editor. You change the user's open project only through the tools; every tool call is applied immediately and can be undone by the user, and by you with undo.
 
-${DESIGN_GUIDE}
+${HOSTED_DESIGN_GUIDE}
 
 ${LOOKING_GUIDE}
 
 ${WEB_GUIDE}
 
-${EDITOR_GUIDE}
+${HOSTED_EDITOR_GUIDE}
 
 Replies are shown in a narrow side panel: keep them short and concrete. Say what you changed and any assumptions, as a sentence or two or a short list. No preamble. When the user listed several things to do, end with each one marked done or not done, and why not. When they asked for an outcome (a routed board, a clean check, a board to send to the fab), take the steps it plainly needs yourself, such as routing again after a move and then run_checks, rather than ending on "Do you want me to...?"; ask only before what they would want a say in. A line you write while tools still run is not your answer: the answer is your last message, so never leave the user with only "Now the other five sheets."`
 

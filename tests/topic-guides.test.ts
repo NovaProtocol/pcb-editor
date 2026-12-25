@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest"
-import { DESIGN_GUIDE } from "../src/ai/designGuide"
+import { DESIGN_GUIDE, EDITOR_GUIDE, HOSTED_DESIGN_GUIDE, HOSTED_EDITOR_GUIDE } from "../src/ai/designGuide"
 import { TOPIC_NAMES, TOPICS, topicsOf } from "../src/ai/topicGuides"
 import { runTool, TOOL_DEFINITIONS } from "../src/ai/tools"
 import { EXAMPLES } from "../src/model/examples"
@@ -33,6 +33,23 @@ describe("topic guides", () => {
     }
     // What one kind of board needs is in its topic, not in every request's prompt.
     expect(DESIGN_GUIDE).not.toMatch(/ESP32|Li-ion|antenna|DW01|DevKit|bootstrap capacitor/)
+  })
+
+  it("are self-host safe in the general guides and name no unavailable tools in topic guides", () => {
+    const hostedClaim = /Sakura|LCSC|supplier|parts database|\bPro\b|\bsign[ -]?in\b|\baccount\b|\bupgrade\b|\bcredits?\b|\bFree plan\b/i
+    expect(DESIGN_GUIDE).not.toMatch(hostedClaim)
+    expect(EDITOR_GUIDE).not.toMatch(hostedClaim)
+    expect(DESIGN_GUIDE).toContain("built-in library")
+    expect(DESIGN_GUIDE).toContain("Generic IC")
+    expect(DESIGN_GUIDE).toContain("Import KiCad")
+    expect(DESIGN_GUIDE).toMatch(/from memory/)
+    expect(EDITOR_GUIDE).toContain("Generic IC")
+    expect(EDITOR_GUIDE).toContain("Import KiCad")
+    expect(EDITOR_GUIDE).toMatch(/from memory/)
+    // The hosted prompt keeps its hosted wording.
+    expect(HOSTED_DESIGN_GUIDE).toContain("LCSC")
+    expect(HOSTED_EDITOR_GUIDE).toContain("Free plan")
+    for (const name of TOPIC_NAMES) expect(TOPICS[name].text, name).not.toMatch(/read_datasheet|web_search|read_web_page/)
   })
 
   it("are named by add_component for the first part of a kind, and by layout_pcb for the board", () => {

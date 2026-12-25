@@ -762,7 +762,7 @@ const editBlockTool: ToolSpec = {
 const searchPartsTool: ToolSpec = {
   name: "search_parts",
   description:
-    "Search this project's own parts and the library of basic parts by name, function, MPN, value or package (e.g. \"10k 0603\", \"mosfet\", \"6 pin header\"). The library has no chips or modules: find_part finds those. Returns part ids, pins, footprints and default properties, plus the properties and footprint the query named (suggested_props, suggested_footprint) to pass to add_component. An empty query lists every part.",
+    "Search this project's own parts and the library of basic parts by name, function, MPN, value or package (e.g. \"10k 0603\", \"mosfet\", \"6 pin header\"). The library has no chips or modules: make one with create_part. Returns part ids, pins, footprints and default properties, plus the properties and footprint the query named (suggested_props, suggested_footprint) to pass to add_component. An empty query lists every part.",
   input_schema: {
     type: "object",
     properties: { query: { type: "string", description: "Search terms" } },
@@ -1509,7 +1509,7 @@ function removeLoose(project: Project): { project: Project; taken: Taken[]; kept
 const noConnectTool: ToolSpec = {
   name: "set_no_connect",
   description:
-    "Mark pins as left unconnected on purpose (a no-connect flag, the cross on the pin), so Checks stops reporting them; clear true takes the flag off. For a chip's unused pins, a connector's spare contacts, a module's pins you don't use. Refused for a pin that is wired to anything: remove_wiring it first.",
+    "Mark pins as left unconnected on purpose (a no-connect flag, the cross on the pin), so Checks stop reporting them; clear true takes the flag off. For a chip's unused pins, a connector's spare contacts, a module's pins you don't use. Refused for a pin that is wired to anything: remove_wiring it first.",
   input_schema: {
     type: "object",
     properties: {
@@ -1650,7 +1650,7 @@ function nextStep(project: Project, refs: PinRef[], netName: string, blocked: Pi
 const runChecksTool: ToolSpec = {
   name: "run_checks",
   description:
-    "Run electrical and PCB checks against the design rules: unconnected pins, electrical mistakes (an LED with no series resistor, a two-pin part with both pins on one net, a pin that only reaches a label no other pin has), shorts, clearance, unrouted connections, parts off the board, trace width, drill size and annular ring, hole spacing, copper too near the edge, vias in pads, floating and dangling copper, silkscreen over pads and pours cut in pieces; and project parts whose pinout or footprint wasn't built from or checked against supplier data.",
+    "Run electrical and PCB checks against the design rules: unconnected pins, electrical mistakes (an LED with no series resistor, a two-pin part with both pins on one net, a pin that only reaches a label no other pin has), shorts, clearance, unrouted connections, parts off the board, trace width, drill size and annular ring, hole spacing, copper too near the edge, vias in pads, floating and dangling copper, silkscreen over pads and pours cut in pieces; and project parts whose pinout or footprint is unverified.",
   input_schema: { type: "object", properties: {} },
   run: (project) => {
     const conn = getConnectivity(project)

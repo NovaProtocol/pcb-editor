@@ -43,7 +43,7 @@ const AGENT_TIP: Tip = {
 const TIPS: Tip[] = [
   {
     title: "Place a part",
-    body: "Search for anything, like a 10k 0603, a 555 or an LCSC number. Click a part, then click the sheet to drop it.",
+    body: "Search the library or paste a part number, like a 10k 0603 or a 555. Click a part, then click the sheet to drop it.",
     // The workstation layout's library is in the left column, the card to its right; the classic one's a tab of the right panel, the card to its left.
     targets: [{ selector: '[data-tip="parts"]', side: () => (isWorkstation() ? "right" : "left") }],
     enter: () => uiApi().openPanel("parts"),

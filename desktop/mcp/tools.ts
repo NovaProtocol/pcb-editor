@@ -48,8 +48,20 @@ const DESTRUCTIVE_TOOLS = new Set(["remove_component", "remove_wiring", "clear_r
 /** A sentence added to a Sakura tool's description where a call here works differently. */
 const NOTES: Record<string, string> = {
   tidy_schematic: "Here each call is a request of its own: give blocks, or whole_sheet on a sheet that was empty when the user asked. With neither it tidies nothing on a sheet that has parts.",
-  create_part: "This app has no supplier lookup: give pins and footprint from the datasheet (lcsc can't be used), and tell the user the part is unverified.",
-  set_3d_model: "url and lcsc can't be used here (this app is offline): remove, rotate and offset_mm work.",
+}
+
+/**
+ * Descriptions for tools whose hosted words offer supplier, parts-database or web capabilities this server and the
+ * temporary web agent link don't have. Names, schemas and behavior stay the same; the hosted copilot keeps its own.
+ */
+const DESCRIPTIONS: Record<string, string> = {
+  create_part:
+    "Make a part the library doesn't have (an IC, sensor, regulator, connector, discrete...), store it in this project and return its part_id for add_component. Use it only when search_parts has nothing suitable. " +
+    "This link has no part lookup, so the part-number and stored-part arguments can't be used: pass name, pins (numbered as on the datasheet, unused ones too) and a footprint or land from the datasheet; the part is marked unverified, so tell the user to check it. " +
+    "from_memory true builds from your own pins and footprint when no datasheet is available, also marked unverified. as_given true builds the user's own pins and land when they ask for it their way.",
+  set_3d_model:
+    "Adjust a part's 3D model on its footprint: rotate (degrees about x, y, z, added to what it has) or offset_mm (millimetres, added), or remove true to take a custom model away. " +
+    "This link has no web fetch or part lookup, so the link and part-number arguments can't be used: give the user a model link to add in the editor's Inspector instead. Check the result with look target 3d refs [ref].",
 }
 
 const PROJECT_ID: JsonSchema = { type: "string", description: "The project's id, from list_projects or create_project." }
@@ -99,7 +111,7 @@ export type ExportFormat = keyof typeof EXPORT_FORMATS
 const OWN_TOOLS: McpTool[] = [
   tool(
     "read_guide",
-    `Read Cherry Blossom's design guide before designing, laying out, routing or reviewing: the rules Sakura, its copilot, follows. A topic guide (${TOPIC_NAMES.join(", ")}) holds what one kind of circuit or board needs: read it before you design or lay one out (layout_pcb, create_part and add_component name the ones a design's parts call for). topic: ${Object.entries(GUIDES)
+    `Read Cherry Blossom's design guide before designing, laying out, routing or reviewing: the rules the editor's copilot and tools follow. A topic guide (${TOPIC_NAMES.join(", ")}) holds what one kind of circuit or board needs: read it before you design or lay one out (layout_pcb, create_part and add_component name the ones a design's parts call for). topic: ${Object.entries(GUIDES)
       .map(([k, g]) => `${k} (${g.about})`)
       .join("; ")}. Default design.`,
     { type: "object", properties: { topic: { type: "string", enum: Object.keys(GUIDES), description: "Which guide. Default design." } } },
@@ -164,7 +176,7 @@ function projectTool(spec: ToolSpec): McpTool {
   const projectless = PROJECTLESS_TOOLS.has(spec.name)
   return tool(
     spec.name,
-    NOTES[spec.name] ? `${spec.description} ${NOTES[spec.name]}` : spec.description,
+    DESCRIPTIONS[spec.name] ?? (NOTES[spec.name] ? `${spec.description} ${NOTES[spec.name]}` : spec.description),
     {
       ...schema,
       properties: { project_id: projectless ? { ...PROJECT_ID, description: "The project's id; not needed for a lookup." } : PROJECT_ID, ...schema.properties },

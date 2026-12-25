@@ -22,6 +22,7 @@ import {
 import { addComponent, createProject } from "../src/model/ops"
 import { setLookRenderer, type Board3dView, type LookImage, type LookRenderer } from "../src/ai/vision/encode"
 import { projectApi } from "../src/store/projectStore"
+import { MCP_TOOLS } from "../desktop/mcp/tools"
 import { projectRecord, type OutgoingBatch, type ProjectRecord, type ProjectStorage, type StoredProject } from "../src/store/storage"
 import { serializeProject } from "../src/model/projectFile"
 import type { Project } from "../src/model/types"
@@ -169,6 +170,28 @@ describe("temporary agent capability", () => {
       images: [{ mediaType: "image/png", base64: "abc" }],
     })
     expect(normalizeCallToolResult({ content: [{ type: "text", text: "bad" }], isError: true })).toEqual({ result: "bad", isError: true })
+  })
+})
+
+describe("self-hosted agent link copy", () => {
+  it("lists neutral tool descriptions and self-hosted guides without hosted claims", async () => {
+    const hostedClaim = /Sakura|LCSC|supplier|parts database|\bPro\b|\bsign[ -]?in\b|\baccount\b|\bupgrade\b|\bcredits?\b|\bFree plan\b/i
+    for (const tool of MCP_TOOLS) expect(tool.description, tool.name).not.toMatch(hostedClaim)
+    const noConnect = MCP_TOOLS.find((t) => t.name === "set_no_connect")!
+    expect(noConnect.description).toContain("Checks stop reporting them")
+    expect(noConnect.description).not.toContain("Checks stops")
+    const board = storedBoard()
+    for (const topic of ["design", "editor", "power", "carrier-boards"]) {
+      const out = await executeAgentTool({ projectId: board.id, name: "read_guide", args: { topic }, storage: board.storage })
+      expect(out.isError, out.result).toBeUndefined()
+      expect(out.result, topic).not.toMatch(hostedClaim)
+      expect(out.result, topic).not.toMatch(/read_datasheet|web_search|read_web_page/)
+    }
+    const design = await executeAgentTool({ projectId: board.id, name: "read_guide", args: { topic: "design" }, storage: board.storage })
+    expect(design.result).toContain("built-in library")
+    expect(design.result).toContain("Generic IC")
+    expect(design.result).toContain("Import KiCad")
+    expect(design.result).toMatch(/from memory/)
   })
 })
 

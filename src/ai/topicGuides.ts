@@ -32,7 +32,7 @@ export const TOPICS: Record<TopicName, TopicGuide> = {
 - Size it for the peak current, not the average: radios (an ESP32's Wi-Fi peaks near 500 mA), motors at start, LEDs all on.
 
 ## Parts and values
-- Every value from the datasheet's application section (read_datasheet section application), cited: input and output capacitors (some LDOs need a ceramic or a minimum ESR to be stable), the feedback divider by the datasheet's formula, soft-start, enable.
+- Every value from the datasheet's application section, cited: input and output capacitors (some LDOs need a ceramic or a minimum ESR to be stable), the feedback divider by the datasheet's formula, soft-start, enable.
 - The inductor: the value the datasheet gives, a shielded power inductor rated above the peak switch current (the output current plus half the ripple, or the switch current limit) with low resistance, in the size the datasheet suggests. Never a generic chip inductor.
 - Ceramic capacitors X5R or X7R, rated 1.5 to 2 times the rail (a ceramic loses much of its capacitance near its rated voltage), with bulk capacitance at the input.
 
@@ -129,7 +129,7 @@ export const TOPICS: Record<TopicName, TopicGuide> = {
     summary: "boards a dev board or module plugs into (ESP32 DevKit, Arduino Nano, Raspberry Pi Pico, Pi HATs, shields)",
     text: `# Carrier boards
 
-- Which variant, its pin order and its row spacing come from the maker's page or drawing (web_search, read_web_page), not from memory, and the reply says which variant and where the pinout came from. Row spacings differ between variants and clones (ESP32 DevKits are 22.86 or 25.4 mm across, an Arduino Nano 15.24 mm, a Raspberry Pi Pico 17.78 mm). A Raspberry Pi HAT is 65 x 56.5 mm with its 2x20 header and M2.5 holes where the HAT drawing puts them; an Arduino shield keeps the Uno's header positions, with the 0.16 inch step between D7 and D8.
+- Which variant, its pin order and its row spacing come from the maker's page or drawing, not from memory, and the reply says which variant and where the pinout came from. Row spacings differ between variants and clones (ESP32 DevKits are 22.86 or 25.4 mm across, an Arduino Nano 15.24 mm, a Raspberry Pi Pico 17.78 mm). A Raspberry Pi HAT is 65 x 56.5 mm with its 2x20 header and M2.5 holes where the HAT drawing puts them; an Arduino shield keeps the Uno's header positions, with the 0.16 inch step between D7 and D8.
 - One socket part per row, as long as the row (Socket 1x15), each socket pin's net named for the dev board's pin (3V3, GND, GPIO23), never by position.
 - On the board the sockets sit where the rows land with the dev board face up: as far apart as its rows, each socket's pin 1 under its row's first pin, the row on its left on the left.
 - Nothing tall (an electrolytic, a connector) or meant to be seen or pressed (an LED, a button) between the sockets, under the plugged-in board. A Wi-Fi dev board's antenna end hangs over the edge or over a pour-free area (read_guide rf).

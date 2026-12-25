@@ -11,6 +11,7 @@ import { ACCEPTED_EXTENSIONS, IMPORT_FORMATS, type DesignFormat } from "../kicad
 import { useKicadImport } from "../kicadImport/useKicadImport"
 import { AccountMenu } from "../panels/AccountMenu"
 import { SettingsMenu } from "../panels/SettingsMenu"
+import { agentBridgeCapability } from "../store/agentBridge"
 import type { ProjectPlace } from "../store/places"
 import {
   actionFailure,
@@ -441,6 +442,8 @@ export function Dashboard({ storage, places }: { storage: ProjectStorage; places
   const [deleting, setDeleting] = useState<StoredProjectSummary | null>(null)
   const [dropping, setDropping] = useState(false)
   const view = useUi((s) => s.settings.projectsView)
+  const bridge = agentBridgeCapability()
+  const BridgeTopBar = bridge?.TopBar
   const fileRef = useRef<HTMLInputElement>(null)
   const kicadRef = useRef<HTMLInputElement>(null)
   const kicad = useKicadImport(storage)
@@ -489,6 +492,19 @@ export function Dashboard({ storage, places }: { storage: ProjectStorage; places
     window.addEventListener("keydown", onKey)
     return () => window.removeEventListener("keydown", onKey)
   }, [])
+
+  // The web host's temporary Agents link is tab-scoped, so the home page offers the same shortcut as the editor.
+  useEffect(() => {
+    if (!bridge) return
+    const onKey = (e: KeyboardEvent) => {
+      if (e.ctrlKey && !e.metaKey && !e.shiftKey && !e.altKey && e.key.toLowerCase() === "l") {
+        e.preventDefault()
+        bridge.toggle()
+      }
+    }
+    window.addEventListener("keydown", onKey)
+    return () => window.removeEventListener("keydown", onKey)
+  }, [bridge])
 
   /** Run a dashboard action, turning its failure into the error line. */
   const attempt = (doing: string, action: () => Promise<unknown>) => {
@@ -576,6 +592,7 @@ export function Dashboard({ storage, places }: { storage: ProjectStorage; places
             Cherry Blossom
           </a>
           <span className="flex-1" />
+          {BridgeTopBar && <BridgeTopBar />}
           <SettingsMenu />
           <ImportMenu onProjectFile={() => fileRef.current?.click()} onDesign={pickDesign} />
           <Button variant="primary" onClick={newProject}>

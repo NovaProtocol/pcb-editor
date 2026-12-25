@@ -11,6 +11,8 @@ import { connectAgentBridge, type AgentBridgeCapability } from "../src/store/age
 import { projectApi } from "../src/store/projectStore"
 import { useUi } from "../src/store/uiStore"
 import { EditorSession } from "../src/pages/EditorSession"
+import { Dashboard } from "../src/pages/Dashboard"
+import { fakeStorage, stubLocalStorage } from "./kicad-import-helpers"
 import { AgentsPanel, AgentsTopBar } from "../web/AgentsPanel"
 import { createWebAgentBridge, resetAgentBridgeForTests, useAgentBridge } from "../web/agentBridge"
 
@@ -36,15 +38,17 @@ interface FakeAgentServer {
   posts: number
   revoked: string[]
   heartbeats: Record<string, unknown>[]
+  creates: Record<string, unknown>[]
 }
 
 function fakeAgentServer(): FakeAgentServer {
-  const server: FakeAgentServer = { posts: 0, revoked: [], heartbeats: [] }
+  const server: FakeAgentServer = { posts: 0, revoked: [], heartbeats: [], creates: [] }
   vi.stubGlobal("fetch", async (input: string, init?: RequestInit) => {
     const url = String(input)
     const now = Date.now()
     if (url === "/api/agent/sessions" && init?.method === "POST") {
       server.posts += 1
+      server.creates.push(JSON.parse(String(init.body ?? "{}")))
       return Response.json({
         id: `s-${server.posts}`,
         token: `tok-${server.posts}`,
@@ -101,6 +105,30 @@ afterEach(() => {
 })
 
 describe("Agents in the top bar", () => {
+  it("shows the Agents control on the home page only on the bridge and starts a tab link with no project open", async () => {
+    stubLocalStorage()
+    vi.stubGlobal("IntersectionObserver", class { observe() {} disconnect() {} })
+    const storage = fakeStorage({ location: "server" }).storage
+    projectApi().close()
+    connectAgentBridge(null)
+    mount(<Dashboard storage={storage} />)
+    expect(byLabel("Agents")).toBeNull()
+
+    const server = fakeAgentServer()
+    connectAgentBridge(createWebAgentBridge({ Panel: AgentsPanel, TopBar: AgentsTopBar }))
+    mount(<Dashboard storage={storage} />)
+    const trigger = byLabel("Agents")
+    expect(trigger).toBeTruthy()
+    expect(trigger?.closest("header")).toBeTruthy()
+    expect(railLabels()).toEqual([])
+    click(trigger)
+    await vi.waitFor(() => expect(useAgentBridge.getState().phase).toBe("active"))
+    expect(server.posts).toBe(1)
+    expect(server.creates[0]).toMatchObject({ projectId: null })
+    expect(document.getElementById("agents-topbar-panel")).toBeTruthy()
+    expect(document.body.textContent).toContain("No project is open right now")
+  })
+
   it("removes the Agents/Link button from the left ActivityRail on the bridge while desktop keeps Sakura", () => {
     connectAgentBridge(bridgeStub())
     mount(<ActivityRail />)

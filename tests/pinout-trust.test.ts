@@ -1,4 +1,5 @@
-import { describe, expect, it } from "vitest"
+import { afterEach, describe, expect, it } from "vitest"
+import { connectManagedAi } from "../src/ai/managedAi"
 import { describeSource, verifyProjectParts } from "../src/ai/partTools"
 import { executeTool, runTool } from "../src/ai/tools"
 import { customPartId, registerProjectParts } from "../src/model/customParts"
@@ -124,15 +125,32 @@ describe("I checked this", () => {
 })
 
 describe("where a part's pinout came from", () => {
-  it("names the supplier, the parts database, the datasheet, the user or Sakura's memory", () => {
-    expect(pinoutSource({ source: memory })).toEqual({ origin: "memory", label: "Sakura's memory", detail: memory.note })
-    expect(pinoutSource({})).toEqual({ origin: "memory", label: "Sakura's memory" })
-    expect(pinoutSource({ source: { ...memory, datasheet: { at: "x", lcsc: "C45343185", pages: [3, 4] } } })).toMatchObject({ origin: "datasheet", detail: "Sakura compared every pin with LCSC C45343185's datasheet, p. 3, 4" })
-    const supplier: PartSource = { pins: "supplier", land: "supplier", supplier: { lcsc: "C2765186", mpn: "TYPE-C-31-M-12", confidence: "consensus", vendors: 2, fetchedAt: "" } }
+  afterEach(() => connectManagedAi(null))
+
+  const supplier: PartSource = { pins: "supplier", land: "supplier", supplier: { lcsc: "C2765186", mpn: "TYPE-C-31-M-12", confidence: "consensus", vendors: 2, fetchedAt: "" } }
+  const kicad: PartSource = { pins: "database", land: "database", database: { origin: "kicad", key: "Connector_USB:USB_C_Receptacle", licence: "CC-BY-SA-4.0", attribution: "KiCad" } }
+
+  it("names origins neutrally without a Sakura host", () => {
+    connectManagedAi(null)
+    expect(pinoutSource({ source: memory })).toEqual({ origin: "memory", label: "memory", detail: memory.note })
+    expect(pinoutSource({})).toEqual({ origin: "memory", label: "memory" })
+    expect(pinoutSource({ source: { ...memory, datasheet: { at: "x", lcsc: "C45343185", pages: [3, 4] } } })).toMatchObject({
+      origin: "datasheet",
+      detail: "Compared every pin with LCSC C45343185's datasheet, p. 3, 4",
+    })
     expect(pinoutSource({ source: supplier })).toEqual({ origin: "supplier", label: "Supplier (LCSC C2765186)", detail: "supplier drawings agree" })
-    const kicad: PartSource = { pins: "database", land: "database", database: { origin: "kicad", key: "Connector_USB:USB_C_Receptacle", licence: "CC-BY-SA-4.0", attribution: "KiCad" } }
     expect(pinoutSource({ source: kicad })).toEqual({ origin: "database", label: "Parts database", detail: "KiCad library Connector_USB:USB_C_Receptacle" })
     expect(pinoutSource({ source: { ...supplier, pins: "user" } })).toMatchObject({ origin: "user", label: "Set by hand" })
+  })
+
+  it("keeps Sakura's wording on the desktop host with managed AI", () => {
+    connectManagedAi({ getAccessToken: async () => "token-1" })
+    expect(pinoutSource({ source: memory })).toEqual({ origin: "memory", label: "Sakura's memory", detail: memory.note })
+    expect(pinoutSource({})).toEqual({ origin: "memory", label: "Sakura's memory" })
+    expect(pinoutSource({ source: { ...memory, datasheet: { at: "x", lcsc: "C45343185", pages: [3, 4] } } })).toMatchObject({
+      origin: "datasheet",
+      detail: "Sakura compared every pin with LCSC C45343185's datasheet, p. 3, 4",
+    })
   })
 })
 

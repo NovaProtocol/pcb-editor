@@ -4,6 +4,7 @@ import { createRoot, type Root } from "react-dom/client"
 import { afterEach, beforeEach, describe, expect, it } from "vitest"
 import { addComponent, createProject } from "../src/model/ops"
 import { CleanupButton } from "../src/panels/CleanupButton"
+import { ExportDialog } from "../src/panels/ExportDialog"
 import { OwnAiNotice } from "../src/panels/OwnAiNotice"
 import { SakuraPill } from "../src/panels/SakuraPill"
 import { CopilotSkeleton } from "../src/panels/CopilotSkeleton"
@@ -41,6 +42,21 @@ describe("human-first web editor copy", () => {
     expect(label).toBe("Clean up")
     expect(document.body.textContent).not.toMatch(/Sakura|Pro\b|AI\b|credits/i)
     expect(document.body.textContent).not.toContain("Clean up with AI")
+    // Open the preview too: the free plan hint must not come back inside the preview card.
+    const clean = document.querySelector<HTMLButtonElement>('button[aria-label="Clean up"]')!
+    act(() => void clean.dispatchEvent(new MouseEvent("click", { bubbles: true })))
+    const preview = document.querySelector('[role="dialog"][aria-label="Clean up"]')
+    expect(preview).toBeTruthy()
+    expect(preview!.textContent).not.toMatch(/AI version on Pro|Sakura|Pro\b/i)
+  })
+
+  it("describes the project export file without accounts or account-owned models", () => {
+    mount(<ExportDialog onClose={() => {}} onDone={() => {}} />)
+    const project = document.querySelector('[data-format="project"]')!
+    act(() => void project.dispatchEvent(new MouseEvent("click", { bubbles: true })))
+    expect(document.body.textContent).toContain("another project or editor")
+    expect(document.body.textContent).toContain("kept by the host")
+    expect(document.body.textContent).not.toMatch(/account/i)
   })
 
   it("hides the hosted assistant pill, notice and loading skeleton on the agent bridge", () => {

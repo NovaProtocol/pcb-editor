@@ -64,9 +64,10 @@ describe("which Clean up the toolbar offers", () => {
     expect(useAccount.getState().status).toBe("signedOut")
   })
 
-  it("offers the free version, and the Pro hint, with no host session at all", async () => {
+  it("offers the free version without a Pro hint when the host has no managed AI", async () => {
     connectManagedAi(null)
-    expect(await modeNow()).toEqual({ kind: "free", proHint: true })
+    reply = () => Response.json(me({ tier: "free", name: "Free", managedAi: false, allowedModels: [] }))
+    expect(await modeNow()).toEqual({ kind: "free", proHint: false })
     expect(asked).toEqual([])
   })
 

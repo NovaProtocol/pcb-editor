@@ -12,9 +12,9 @@ export function header(n: number, female = false): PartDef {
   const pins = Array.from({ length: n }, (_, i) => ({ number: String(i + 1), name: String(i + 1) }))
   return {
     id: `header_1x${n}${female ? "_f" : ""}`,
-    name: `${female ? "Socket" : "Pin Header"} 1x${n}`,
+    name: `${female ? "Female Header" : "Pin Header"} 1x${n}`,
     category: "Connectors",
-    description: `2.54 mm ${female ? "female socket" : "male pin header"}, ${n} positions`,
+    description: `2.54 mm ${female ? "female header" : "male pin header"}, ${n} positions`,
     refPrefix: "J",
     pins: pins.map((p) => ({ ...p, kind: "passive" })),
     symbol: makeBoxSymbol({ right: pins }),
@@ -31,9 +31,9 @@ export function dualHeader(n: number, extra: { name?: string; description?: stri
   const pins = Array.from({ length: count }, (_, i) => ({ number: String(i + 1), name: String(i + 1) }))
   return {
     id: `header_2x${n}${female ? "_f" : ""}`,
-    name: extra.name ?? `${female ? "Socket" : "Pin Header"} 2x${n}`,
+    name: extra.name ?? `${female ? "Female Header" : "Pin Header"} 2x${n}`,
     category: "Connectors",
-    description: extra.description ?? `2.54 mm dual-row ${female ? "female socket" : "male pin header"}, ${count} positions`,
+    description: extra.description ?? `2.54 mm dual-row ${female ? "female header" : "male pin header"}, ${count} positions`,
     refPrefix: "J",
     pins: pins.map((p) => ({ ...p, kind: "passive" })),
     // Odd pins down the left and even pins down the right, as the header reads from above.

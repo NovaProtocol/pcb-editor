@@ -1,7 +1,8 @@
 import { describe, expect, it } from "vitest"
 import { DIP_SOCKET_NARROW, DIP_SOCKET_WIDE, JST_EXISTING_VERTICAL, JST_SERIES, type JstSeries } from "../src/model/connectorSizes"
-import { DUAL_HEADER_ROWS } from "../src/model/headerSizes"
+import { DUAL_HEADER_ROWS, HEADER_COUNTS } from "../src/model/headerSizes"
 import { PARTS } from "../src/model/library"
+import { CONNECTOR_PARTS, CONNECTOR_SUBFAMILIES, groupConnectorParts } from "../src/model/partsConnectors"
 import { libraryModel } from "../src/model/libraryModels"
 import { getFootprint } from "../src/model/footprints"
 import { searchLibrary } from "../src/model/search"
@@ -31,8 +32,8 @@ describe("expanded female dual-row sockets", () => {
     for (const n of DUAL_HEADER_ROWS) {
       const id = `header_2x${n}_f`
       const p = part(id)
-      expect(p.name).toBe(`Socket 2x${n}`)
-      expect(p.description).toContain("dual-row female socket")
+      expect(p.name).toBe(`Female Header 2x${n}`)
+      expect(p.description).toContain("dual-row female header")
       expect(p.keywords).toEqual(expect.arrayContaining(["socket", "female header", "connector"]))
       expect(p.footprints).toEqual([`pinrow${2 * n}_rows2_female`])
       expectPins(p, 2 * n)
@@ -158,8 +159,9 @@ describe("expanded JST connectors", () => {
 })
 
 describe("connector search keywords", () => {
+  const hits = (query: string) => searchLibrary(query).map((hit) => hit.part.id)
+
   it("finds the new sockets and connectors by their everyday names", () => {
-    const hits = (query: string) => searchLibrary(query).map((hit) => hit.part.id)
     expect(hits("female header")).toEqual(expect.arrayContaining(["header_1x4_f", "header_2x4_f"]))
     expect(hits("socket")).toEqual(expect.arrayContaining(["header_2x4_f", "socket_dip8"]))
     expect(hits("ic socket")).toEqual(expect.arrayContaining(["socket_dip8", "socket_dip24_w15.24mm"]))
@@ -169,5 +171,77 @@ describe("connector search keywords", () => {
       expect(hits("jst"), "jst").toEqual(expect.arrayContaining([`jst_${series}_4`]))
       expect(hits(series), series).toEqual(expect.arrayContaining([`jst_${series}_4`]))
     }
+    for (const [query, id] of [
+      ["microsd", "microsd"],
+      ["micro usb", "micro_usb"],
+      ["usb-c", "usb_c"],
+      ["qwiic", "qwiic"],
+      ["stemma qt", "qwiic"],
+      ["phoenix", "phoenix_mkds_2"],
+      ["mkds", "phoenix_mkds_2"],
+      ["barrel jack", "barrel_jack"],
+      ["screw terminal", "screw_terminal_2"],
+      ["female header 1x4", "header_1x4_f"],
+    ] as const) {
+      expect(hits(query), query).toContain(id)
+    }
+  })
+
+  it("names female headers as headers and keeps IC sockets distinct", () => {
+    for (const n of HEADER_COUNTS) {
+      expect(part(`header_1x${n}`).name).toBe(`Pin Header 1x${n}`)
+      expect(part(`header_1x${n}_f`).name).toBe(`Female Header 1x${n}`)
+    }
+    for (const n of DUAL_HEADER_ROWS) {
+      expect(part(`header_2x${n}_f`).name).toBe(`Female Header 2x${n}`)
+    }
+    expect(part("socket_dip8").name).toBe("IC Socket DIP-8")
+    expect(part("socket_dip24_w15.24mm").name).toBe("IC Socket DIP-24 Wide")
+    expect(hits("female header")).toEqual(expect.arrayContaining(["header_1x4_f", "header_2x4_f"]))
+    expect(hits("female header").every((id) => /female_header|female$|_f$/.test(id) || byId.get(id)?.name.startsWith("Female Header"))).toBe(true)
+  })
+
+  it("uses one casing and pin format per connector family without changing ids or aliases", () => {
+    for (const p of CONNECTOR_PARTS) {
+      expect(p.name, p.id).toMatch(/^[A-Z0-9]/)
+    }
+    for (const p of CONNECTOR_PARTS) {
+      if (/^header_1x|^header_2x/.test(p.id)) expect(p.name, p.id).toMatch(/^(Pin Header|Female Header) (1x|2x)\d+$|^ISP Header 2x3$/)
+      if (p.id.startsWith("socket_dip")) expect(p.name, p.id).toMatch(/^IC Socket DIP-\d+( Wide)?$/)
+      if (p.id.startsWith("jst_")) expect(p.name, p.id).toMatch(/^JST (PH|XH|SH|GH|EH) \d+P( Right-Angle)?$/)
+      if (p.id.startsWith("screw_terminal_") || p.id.startsWith("phoenix_")) expect(p.name, p.id).toMatch(/^(Screw Terminal|Phoenix (MKDS|PT|MC|MSTBA)) \d+P$/)
+    }
+    expect(part("micro_usb").name).toBe("Micro-USB B Receptacle")
+    expect(part("microsd").name).toBe("MicroSD Socket")
+    expect(part("usb_c").name).toBe("USB-C Receptacle")
+    expect(part("barrel_jack").name).toBe("DC Barrel Jack")
+    expect(part("qwiic").name).toBe("Qwiic / STEMMA QT (JST SH 4P right-angle, I2C)")
+  })
+
+  it("groups every connector into one subfamily and keeps all of them reachable", () => {
+    expect(PARTS).toHaveLength(260)
+    expect(CONNECTOR_PARTS).toHaveLength(236)
+    const groups = groupConnectorParts(CONNECTOR_PARTS)
+    expect(groups.map((g) => g.title)).toEqual([...CONNECTOR_SUBFAMILIES])
+    expect(groups.reduce((n, g) => n + g.parts.length, 0)).toBe(236)
+    expect(new Set(groups.flatMap((g) => g.parts.map((p) => p.id))).size).toBe(236)
+    for (const group of groups) expect(group.parts.length, group.title).toBeGreaterThan(0)
+  })
+
+  it("explains Qwiic as the right-angle I2C variant with pin 5 mounting tabs", () => {
+    const q = part("qwiic")
+    const generic = part("jst_sh_4_horizontal")
+    expect(q.name).toContain("right-angle")
+    expect(q.name).toContain("I2C")
+    expect(q.description).toMatch(/same connector as JST SH 4P Right-Angle/i)
+    expect(q.description).toMatch(/mounting tabs/i)
+    expect(q.description).toMatch(/pin 5, MP/i)
+    expect(q.description).toMatch(/plain pins 1\.\.4/)
+    expect(q.pins.map((pin) => pin.number)).toEqual(["1", "2", "3", "4", "5"])
+    expect(q.pins.find((pin) => pin.number === "5")?.name).toBe("MP")
+    expect(generic.name).toBe("JST SH 4P Right-Angle")
+    expect(generic.pins.map((pin) => pin.number)).toEqual(["1", "2", "3", "4"])
+    expect(q.mpn).toBe(generic.mpn)
+    expect(hits("jst sh 4")).toEqual(expect.arrayContaining(["jst_sh_4", "jst_sh_4_horizontal", "qwiic"]))
   })
 })

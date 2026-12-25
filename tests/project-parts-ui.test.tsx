@@ -92,7 +92,9 @@ describe("the library panel's built-in parts", () => {
     expect(text()).toContain('Can\'t find "ne555"?')
     expect(button("Create it with Sakura")).toBeTruthy()
     expect(button("Import KiCad files")).toBeTruthy()
-    expect(text()).toMatch(/basic parts first, then in our parts database .*, then at LCSC/)
+    expect(button("Build a Generic IC")).toBeTruthy()
+    expect(text()).toContain("Search finds built-in parts")
+    expect(text()).not.toMatch(/parts database|LCSC/)
   })
 })
 
@@ -224,7 +226,7 @@ describe("the part editor", () => {
     act(() => uiApi().openPartEditor(ldo.id, { tab: "pins" }))
     expect(byLabel<HTMLInputElement>("Pin 3 name")).toBeTruthy()
     // A part no supplier or database vouches for is unverified: Checks reports it, and the header says so.
-    expect(text()).toMatch(/Pinout from Sakura's memory/)
+    expect(text()).toMatch(/Pinout from memory/)
     expect(text()).toContain("Unverified")
     click(button("I checked this"))
     expect(live().parts![0].source?.verified?.at).toBeTruthy()

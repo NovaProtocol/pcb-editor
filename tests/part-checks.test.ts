@@ -1,10 +1,13 @@
-import { describe, expect, it } from "vitest"
+import { afterEach, describe, expect, it } from "vitest"
+import { connectManagedAi } from "../src/ai/managedAi"
 import { runTool } from "../src/ai/tools"
 import { customPartId, registerProjectParts } from "../src/model/customParts"
 import { addComponent, createProject, updateComponent } from "../src/model/ops"
 import { partFindings } from "../src/model/partChecks"
 import { parseProjectFile, serializeProject } from "../src/model/projectFile"
 import type { CustomPartSpec, PartSource, Project } from "../src/model/types"
+
+afterEach(() => connectManagedAi(null))
 
 // What the Checks panel and run_checks say about project parts, and how a part's provenance is
 // kept in the project file.
@@ -47,6 +50,19 @@ describe("part provenance in the Checks panel", () => {
     ])
     const memory = partFindings(withPart({ pins: "memory", land: "memory", note: "No supplier record for TPS61023" }))
     expect(memory[0].message).toBe("U1 (TPS61023): pinout and footprint not verified against a supplier; made from memory (No supplier record for TPS61023)")
+  })
+
+  it("reports a datasheet comparison neutrally without a Sakura host, and names Sakura on desktop", () => {
+    const source: PartSource = { pins: "memory", land: "memory", datasheet: { at: "x", lcsc: "C919459", pages: [1] } }
+    connectManagedAi(null)
+    expect(partFindings(withPart(source))[0].message).toBe(
+      "U1 (TPS61023): pinout and footprint not verified against a supplier; made from memory; its pins were compared with the datasheet (p.1, LCSC C919459), which is not a supplier check",
+    )
+    connectManagedAi({ getAccessToken: async () => "token-1" })
+    expect(partFindings(withPart(source))[0].message).toBe(
+      "U1 (TPS61023): pinout and footprint not verified against a supplier; made from memory; Sakura compared its pins with the datasheet (p.1, LCSC C919459), which is not a supplier check",
+    )
+    connectManagedAi(null)
   })
 
   it("makes a part a supplier contradicts an error, with what disagrees", () => {

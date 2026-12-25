@@ -2,6 +2,7 @@
 import { act, type ReactElement } from "react"
 import { createRoot, type Root } from "react-dom/client"
 import { afterEach, beforeEach, describe, expect, it } from "vitest"
+import { connectManagedAi } from "../src/ai/managedAi"
 import { createProject } from "../src/model/ops"
 import type { CustomPartSpec } from "../src/model/types"
 import { PinoutTrust, TrustActions } from "../src/panels/PinoutTrust"
@@ -49,6 +50,7 @@ beforeEach(() => {
 })
 afterEach(() => {
   connectAgentBridge(null)
+  connectManagedAi(null)
   act(() => root.unmount())
   host.remove()
   projectApi().close()
@@ -67,8 +69,9 @@ describe("pinout trust copy", () => {
     expect(document.body.textContent).not.toContain("Sakura")
   })
 
-  it("keeps the desktop copy and tooltip when there is no bridge", () => {
+  it("keeps the desktop copy and tooltip when there is no bridge and managed AI is present", () => {
     connectAgentBridge(null)
+    connectManagedAi({ getAccessToken: async () => "token-1" })
     const part = spec(contradicted)
     mount(<TrustActions spec={part} onFix={() => {}} />)
     const checked = button("I checked this")!
@@ -82,7 +85,7 @@ describe("pinout trust copy", () => {
     const part = spec({ pins: "memory", land: "memory", note: "Typed in by hand" })
     bridgeOn()
     mount(<PinoutTrust spec={part} />)
-    expect(document.body.textContent).toContain("Pinout from the editor's memory")
+    expect(document.body.textContent).toContain("Pinout from memory")
     expect(document.body.textContent).not.toContain("Sakura")
     expect(document.querySelector('[data-testid="pinout-trust"] span')?.getAttribute("title")).toBe("Typed in by hand")
   })

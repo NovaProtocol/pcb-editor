@@ -159,8 +159,8 @@ export const FORMATS: FormatInfo[] = [
     brief: "Project file",
     icon: <FileJson size={16} />,
     short: "Cherry Blossom .json you can import later",
-    detail: "The whole project as a Cherry Blossom file: a backup, or a copy to import into another account.",
-    contents: ["One .json file. 3D model files you added stay in your account and are not in it."],
+    detail: "The whole project as a Cherry Blossom file: a backup, or a copy to import into another project or editor.",
+    contents: ["One .json file. 3D model files you added are kept by the host and are not in it."],
     ext: ".json",
   },
 ]

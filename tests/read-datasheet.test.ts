@@ -235,7 +235,7 @@ describe("recording a datasheet comparison", () => {
     expect(findings).toHaveLength(1)
     expect(findings[0].severity).toBe("warning")
     expect(findings[0].message).toContain("not verified against a supplier")
-    expect(findings[0].message).toContain("Sakura compared its pins with the datasheet (p.1, LCSC C6186), which is not a supplier check")
+    expect(findings[0].message).toContain("its pins were compared with the datasheet (p.1, LCSC C6186), which is not a supplier check")
   })
 
   it("survives saving and opening the project file, and a damaged note is dropped", () => {

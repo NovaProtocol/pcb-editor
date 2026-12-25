@@ -1,9 +1,9 @@
 import { Check, TriangleAlert } from "lucide-react"
 import { useMemo, useState } from "react"
+import { namesSakura } from "../model/partChecks"
 import { checkedText, clearChecked, contradictedBy, markChecked, pinoutSource, untrustedParts } from "../model/partTrust"
 import type { CustomPartSpec, Project } from "../model/types"
 import { useEditorAccount } from "../store/account"
-import { agentBridgeCapability } from "../store/agentBridge"
 import { projectApi, useProjectStore } from "../store/projectStore"
 import { uiApi } from "../store/uiStore"
 
@@ -41,9 +41,9 @@ export function PinoutTrust({
   const me = useEditorAccount()?.user?.id
   const flagged = useUntrusted(spec.id)
   const source = pinoutSource(spec)
-  const bridge = !!agentBridgeCapability()
-  const sourceLabel = bridge && source.label === "Sakura's memory" ? "the editor's memory" : source.label
-  const sourceDetail = bridge && source.detail ? source.detail.replace(/\bSakura\b/g, "The editor") : source.detail
+  const neutral = !namesSakura()
+  const sourceLabel = neutral && source.label === "Sakura's memory" ? "memory" : source.label
+  const sourceDetail = neutral && source.detail ? source.detail.replace(/\bSakura\b/g, "The editor") : source.detail
   const verified = spec.source?.verified
   return (
     <div className={`text-[11.5px] leading-snug text-ink-3 ${className}`} data-testid="pinout-trust">
@@ -105,8 +105,7 @@ export function TrustActions({
   const mark = useMarkChecked()
   const [asking, setAsking] = useState(false)
   const against = contradictedBy(spec)
-  const bridge = !!agentBridgeCapability()
-  const checksAnd = bridge ? "Checks won't report the difference" : "Checks and Sakura will stop reporting it"
+  const checksAnd = namesSakura() ? "Checks and Sakura will stop reporting it" : "Checks won't report the difference"
   const button = `rounded-md bg-chrome-2 px-2 py-0.5 text-ink disabled:opacity-50 ${quiet ? "text-[11.5px] hover:bg-surface" : "text-[12px] hover:bg-chrome"}`
   if (asking && against) {
     return (

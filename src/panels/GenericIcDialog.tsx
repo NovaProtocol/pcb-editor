@@ -1,5 +1,5 @@
 import { Cpu, X } from "lucide-react"
-import { useEffect, useMemo, useRef, useState } from "react"
+import { useEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from "react"
 import { SymbolPreview } from "../editor/schematic/SymbolView"
 import { registerProjectFootprints } from "../model/footprints"
 import {
@@ -42,6 +42,7 @@ export function GenericIcDialog({ onClose }: { onClose: () => void }) {
   const [customPinCount, setCustomPinCount] = useState(String(initial.pinCount))
   const [refused, setRefused] = useState<string[] | null>(null)
   const box = useRef<HTMLDivElement>(null)
+  const nameInput = useRef<HTMLInputElement>(null)
 
   const selected = useMemo(() => findGenericIcPackage(catalogFootprint) ?? catalog[0]?.packages[0], [catalogFootprint, catalog])
   const input: GenericIcInput = useMemo(() => {
@@ -78,7 +79,11 @@ export function GenericIcDialog({ onClose }: { onClose: () => void }) {
   const canAdd = preview.ok && !!project && !viewer && !refused
 
   useEffect(() => {
-    if (!box.current?.contains(document.activeElement)) box.current?.focus()
+    const previous = document.activeElement instanceof HTMLElement ? document.activeElement : null
+    nameInput.current?.focus()
+    return () => {
+      if (previous && previous !== document.body && previous.isConnected) previous.focus()
+    }
   }, [])
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -93,6 +98,33 @@ export function GenericIcDialog({ onClose }: { onClose: () => void }) {
   const touch = (fn: () => void) => {
     fn()
     setRefused(null)
+  }
+
+  const trapTab = (e: ReactKeyboardEvent<HTMLDivElement>) => {
+    e.stopPropagation()
+    if (e.key !== "Tab" || dropdownOpen()) return
+    const root = box.current
+    if (!root) return
+    const items = [...root.querySelectorAll<HTMLElement>('button:not([disabled]), input:not([disabled]), textarea:not([disabled]), select:not([disabled]), [href], [tabindex]:not([tabindex="-1"])')].filter(
+      (el) => el.tabIndex >= 0 && !el.hasAttribute("hidden") && !el.closest('[aria-hidden="true"]'),
+    )
+    if (!items.length) {
+      e.preventDefault()
+      root.focus()
+      return
+    }
+    const first = items[0]
+    const last = items[items.length - 1]
+    const active = document.activeElement as HTMLElement | null
+    if (e.shiftKey) {
+      if (active === first || !root.contains(active)) {
+        e.preventDefault()
+        last.focus()
+      }
+    } else if (active === last || !root.contains(active)) {
+      e.preventDefault()
+      first.focus()
+    }
   }
 
   const add = () => {
@@ -139,7 +171,7 @@ export function GenericIcDialog({ onClose }: { onClose: () => void }) {
         aria-modal="true"
         aria-labelledby="generic-ic-title"
         tabIndex={-1}
-        onKeyDown={(e) => e.stopPropagation()}
+        onKeyDown={trapTab}
         className="flex max-h-[calc(100vh-2rem)] w-full max-w-[720px] animate-pop-in flex-col overflow-hidden rounded-[var(--radius-panel)] border border-line bg-surface shadow-dialog outline-none"
       >
         <header className="flex items-center gap-3 border-b border-line px-5 py-4">
@@ -148,7 +180,7 @@ export function GenericIcDialog({ onClose }: { onClose: () => void }) {
             <h2 id="generic-ic-title" className="text-[15px] font-semibold">
               Generic IC
             </h2>
-            <p className="mt-0.5 text-[12px] text-ink-3">Any chip package as a box symbol with numbered pins. No custom part needed.</p>
+            <p className="mt-0.5 text-[12px] text-ink-3">Builds a saved project part from a generated box symbol with numbered pins.</p>
           </div>
           <IconButton label="Close" onClick={onClose}>
             <X size={16} />
@@ -159,6 +191,7 @@ export function GenericIcDialog({ onClose }: { onClose: () => void }) {
           <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
             <Field label="Name">
               <input
+                ref={nameInput}
                 className="field h-8 w-full px-2"
                 aria-label="Generic IC name"
                 value={name}
@@ -269,6 +302,9 @@ export function GenericIcDialog({ onClose }: { onClose: () => void }) {
                 <p className="mt-1 text-ink-3">
                   Reference {preview.part.refPrefix}, category {preview.part.category}, box symbol with passive pins.
                 </p>
+              )}
+              {preview.footprint && preview.check?.ok && !preview.model && (
+                <p className="mt-1 text-ink-3">No 3D model; 2D pads only</p>
               )}
               {problems.length > 0 && (
                 <ul role="alert" className="mt-2 list-disc space-y-1 pl-4 text-danger">

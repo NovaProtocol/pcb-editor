@@ -1,8 +1,9 @@
 import { buildCustomPart, customPartId, customPartProblems } from "./customParts"
 import { getFootprint, isValidFootprint, registerProjectFootprints } from "./footprints"
 import { PARTS, registerPart } from "./library"
+import { libraryModel } from "./libraryModels"
 import { addComponent, freeSchematicSpot } from "./ops"
-import type { ComponentInstance, CustomPartSpec, PartDef, Project } from "./types"
+import type { ComponentInstance, CustomPartSpec, Model3D, PartDef, Project } from "./types"
 
 // The Generic IC builder: any chip package as a rectangular box symbol with numbered pins,
 // a selected footprint, and no hand-authored part needed. Packages whose pads number 1..N
@@ -471,6 +472,8 @@ export interface GenericIcPreview {
   check: FootprintPinCheck | null
   /** Built box symbol's ports by side, when the draft builds. */
   symbol: { pinCount: number; left: number; right: number; top: number; bottom: number } | null
+  /** The built-in 3D model the footprint has, or null when it has none (2D pads only). */
+  model: Model3D | null
   part: PartDef | null
   draft: GenericIcDraft | null
 }
@@ -481,6 +484,7 @@ export function genericIcPreview(input: GenericIcInput): GenericIcPreview {
   const pinCount = Number(input.pinCount)
   const footprint = (input.footprint ?? "").trim()
   const packageLabel = input.packageLabel?.trim() || footprint
+  const model = footprint ? libraryModel("generic-ic-preview", footprint) : null
   if (!result.ok) {
     return {
       ok: false,
@@ -491,6 +495,7 @@ export function genericIcPreview(input: GenericIcInput): GenericIcPreview {
       footprint,
       check: result.check ?? null,
       symbol: null,
+      model,
       part: null,
       draft: null,
     }
@@ -521,6 +526,7 @@ export function genericIcPreview(input: GenericIcInput): GenericIcPreview {
     footprint,
     check: result.check,
     symbol,
+    model,
     part,
     draft: result.draft,
   }
@@ -588,8 +594,7 @@ export function addGenericIcToProject(project: Project, input: GenericIcInput): 
   return { ok: true, project: placed.project, spec, part, component: placed.component, addedPart: !reuse && !existing }
 }
 
-/** Whether a Parts search query is asking for the Generic IC builder. */
+/** Whether a Parts search query is asking for the Generic IC builder: a standalone generic/ic/chip word or phrase. */
 export function isGenericIcQuery(query: string): boolean {
-  const q = query.trim().toLowerCase().replace(/\s+/g, " ")
-  return ["ic", "ics", "chip", "chips", "generic ic", "generic ics", "generic chip", "generic chips", "generic ic builder", "custom ic"].includes(q)
+  return /\b(?:generic|ics?|chips?)\b/.test(query.trim().toLowerCase())
 }

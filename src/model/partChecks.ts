@@ -1,3 +1,5 @@
+import { managedAiHost } from "../ai/managedAi"
+import { agentBridgeCapability } from "../store/agentBridge"
 import { fromKicad } from "./checkRules"
 import { buildCustomPart, customPartProblems, registerProjectParts } from "./customParts"
 import { findPart } from "./library"
@@ -21,6 +23,11 @@ import type { ComponentInstance, CustomPartSpec, Project } from "./types"
 // Nor, whatever it was built from, one the user checked against its datasheet and said so ("I
 // checked this", `PartSource.verified`): a supplier's record of a near part (a `-66` variant) can't
 // outvote the datasheet of the user's own (issue #230).
+
+/** Whether this host's copy names Sakura in part provenance: the desktop app with managed AI, not the temporary agent bridge or a host without managed AI. */
+export function namesSakura(): boolean {
+  return !!managedAiHost() && !agentBridgeCapability()
+}
 
 export interface PartFinding {
   partId: string
@@ -133,8 +140,13 @@ export function partFindings(project: Project): PartFinding[] {
                   : src?.note
                     ? `made from memory (${src.note})`
                     : "made from memory"
-        // Sakura's read of a datasheet is said, and does not settle it: it is not a supplier check.
-        const sheet = src?.datasheet ? `; Sakura compared its pins with the datasheet (p.${src.datasheet.pages.join(", ")}, ${/^https?:/i.test(src.datasheet.lcsc) ? src.datasheet.lcsc : `LCSC ${src.datasheet.lcsc}`}), which is not a supplier check` : ""
+        // A read of a datasheet is said, and does not settle it: it is not a supplier check.
+        const where = src?.datasheet ? `p.${src.datasheet.pages.join(", ")}, ${/^https?:/i.test(src.datasheet.lcsc) ? src.datasheet.lcsc : `LCSC ${src.datasheet.lcsc}`}` : ""
+        const sheet = src?.datasheet
+          ? namesSakura()
+            ? `; Sakura compared its pins with the datasheet (${where}), which is not a supplier check`
+            : `; its pins were compared with the datasheet (${where}), which is not a supplier check`
+          : ""
         if (spec.pins.length > 2 || isPolarized(spec)) add("warning", `${label}: pinout and footprint not verified against a supplier; ${why}${sheet}`)
         else add("warning", `${label}: footprint ${spec.footprint} not checked against a supplier land; ${why}`)
       }

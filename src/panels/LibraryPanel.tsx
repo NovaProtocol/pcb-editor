@@ -1,9 +1,11 @@
 import { ChevronRight, Cpu, Pencil, Search, Sparkles, Trash2, Upload, X } from "lucide-react"
 import { useEffect, useMemo, useRef, useState, type DragEvent } from "react"
+import { supplierParts } from "../ai/supplierParts"
 import { SymbolPreview } from "../editor/schematic/SymbolView"
 import { projectPartDefs } from "../model/customParts"
 import { isGenericIcQuery } from "../model/genericIc"
 import { CATEGORIES, PARTS } from "../model/library"
+import { groupConnectorParts } from "../model/partsConnectors"
 import { unusedParts } from "../model/projectParts"
 import { searchLibrary, type PartHit } from "../model/search"
 import type { PartDef } from "../model/types"
@@ -20,6 +22,18 @@ import { removeProjectParts } from "./partActions"
 import { usePartPlace, wantsSupplier } from "./partSearch"
 import { SupplierResults, supplierPicker, useSupplierSearch } from "./SupplierResults"
 
+interface LibrarySubgroup {
+  title: string
+  parts: PartDef[]
+}
+
+interface LibraryGroup {
+  title: string
+  parts: PartDef[]
+  own: boolean
+  subfamilies?: LibrarySubgroup[]
+}
+
 export function LibraryPanel() {
   const workstation = useWorkstation()
   const [query, setQuery] = useState("")
@@ -29,7 +43,6 @@ export function LibraryPanel() {
   const startPlacing = useUi((s) => s.startPlacing)
   const projectParts = useProjectStore((s) => s.project?.parts)
   const viewer = useProjectStore((s) => s.role === "viewer")
-  const bridge = !!agentBridgeCapability()
   const projectSymbols = useProjectStore((s) => s.project?.symbols)
   const own = useMemo(() => projectPartDefs({ parts: projectParts, symbols: projectSymbols }), [projectParts, projectSymbols])
   // The parts placed in the project, as one string: a drag changes the components, not which parts they are, and must not redraw the panel.
@@ -70,11 +83,19 @@ export function LibraryPanel() {
   const total = hits.length + storedHits.length + supplier.candidates.length
   const indexPlace = usePartPlace(indexPicker)
   const supplierPlace = usePartPlace(supplierPicker)
-  const groups = useMemo(() => {
+  const groups = useMemo<LibraryGroup[]>(() => {
     if (searching) return []
     return [
       { title: "This project", parts: own, own: true },
-      ...CATEGORIES.map((category) => ({ title: category, parts: PARTS.filter((p) => p.category === category), own: false })),
+      ...CATEGORIES.map((category) => {
+        const parts = PARTS.filter((p) => p.category === category)
+        return {
+          title: category,
+          parts,
+          own: false,
+          ...(category === "Connectors" && { subfamilies: groupConnectorParts(parts) }),
+        }
+      }),
     ].filter((g) => g.parts.length)
   }, [own, searching])
   const listRef = useRef<HTMLDivElement>(null)
@@ -86,6 +107,16 @@ export function LibraryPanel() {
       if (!next.delete(title)) next.add(title)
       return next
     })
+  // Connector subfamilies start folded: the catalog's 236 connectors are one click each away, not a wall of rows.
+  const [openSubfamilies, setOpenSubfamilies] = useState<ReadonlySet<string>>(() => new Set())
+  const toggleSubfamily = (key: string) =>
+    setOpenSubfamilies((prev) => {
+      const next = new Set(prev)
+      if (!next.delete(key)) next.add(key)
+      return next
+    })
+  const partsSource = supplierParts()
+  const partsDatabase = !!partsSource?.index
 
   // Imported parts show under This project: the search is cleared and the group opened for them.
   const kicad = useKicadImport((ids) => {
@@ -301,6 +332,7 @@ export function LibraryPanel() {
               query={query.trim()}
               prominent={(!hits.length || !!hits[0].partial) && !storedHits.length && !supplier.candidates.length}
               onImport={viewer || kicad.busy ? undefined : () => importInput.current?.click()}
+              onGenericIc={viewer ? undefined : () => setGenericOpen(true)}
             />
           </>
         ) : (
@@ -319,21 +351,59 @@ export function LibraryPanel() {
                     <span className="text-[11px] font-normal text-ink-3">{g.parts.length}</span>
                   </button>
                 </h3>
-                {open && (
-                  <ul>
-                    {g.parts.map((p) => (
-                      <PartRow
-                        key={p.id}
-                        part={p}
-                        active={placing?.partId === p.id}
-                        onPlace={() => {
-                          if (!viewer) startPlacing(p.id)
-                        }}
-                        actions={g.own ? ownActions(p) : undefined}
-                      />
-                    ))}
-                  </ul>
-                )}
+                {open &&
+                  (g.subfamilies ? (
+                    <div className="pl-1">
+                      {g.subfamilies.map((sub) => {
+                        const subKey = `${g.title}:${sub.title}`
+                        const subOpen = openSubfamilies.has(subKey)
+                        return (
+                          <section key={sub.title} className={subOpen ? "mb-1.5" : "mb-0.5"}>
+                            <h4>
+                              <button
+                                type="button"
+                                aria-expanded={subOpen}
+                                onClick={() => toggleSubfamily(subKey)}
+                                className="flex w-full min-w-0 items-center gap-1 rounded-[6px] px-1.5 py-1 text-left text-[11.5px] font-[600] text-ink-3 transition-colors hover:text-ink"
+                              >
+                                <ChevronRight size={11} className={`shrink-0 text-ink-3 transition-transform ${subOpen ? "rotate-90" : ""}`} />
+                                <span className="flex-1 truncate">{sub.title}</span>
+                                <span className="text-[11px] font-normal text-ink-3">{sub.parts.length}</span>
+                              </button>
+                            </h4>
+                            {subOpen && (
+                              <ul>
+                                {sub.parts.map((p) => (
+                                  <PartRow
+                                    key={p.id}
+                                    part={p}
+                                    active={placing?.partId === p.id}
+                                    onPlace={() => {
+                                      if (!viewer) startPlacing(p.id)
+                                    }}
+                                  />
+                                ))}
+                              </ul>
+                            )}
+                          </section>
+                        )
+                      })}
+                    </div>
+                  ) : (
+                    <ul>
+                      {g.parts.map((p) => (
+                        <PartRow
+                          key={p.id}
+                          part={p}
+                          active={placing?.partId === p.id}
+                          onPlace={() => {
+                            if (!viewer) startPlacing(p.id)
+                          }}
+                          actions={g.own ? ownActions(p) : undefined}
+                        />
+                      ))}
+                    </ul>
+                  ))}
               </section>
             )
           })
@@ -342,11 +412,17 @@ export function LibraryPanel() {
       <p className="border-t border-line px-3 py-2 text-[11px] leading-snug text-ink-3">
         {dropping
           ? "Drop KiCad symbol, footprint and 3D model files, or a zip of them, to import the part."
-          : searching
-            ? bridge
-              ? 'Search finds basic parts by name or number, like "NE555", or by value and package, like "10k 0603". Use Generic IC or Import KiCad part for a part the library does not have.'
-              : "We look in the basic parts first, then in our parts database (KiCad's libraries and the LCSC parts we keep), then at LCSC for a part number neither has."
-            : 'These are the basic parts. Search finds any other by name or number, like "NE555", or by value and package, like "10k 0603". Click a part, then the schematic, to place it.'}
+          : !partsSource
+            ? searching
+              ? 'Search finds built-in parts by name or number, like "NE555", or by value and package, like "10k 0603". Use Generic IC or Import KiCad part for a part the library does not have.'
+              : 'These are the built-in parts. Search finds them by name or number, like "NE555", or by value and package, like "10k 0603". Click a part, then the schematic, to place it. For anything else, use Generic IC or Import KiCad part.'
+            : searching
+              ? partsDatabase
+                ? "We look in the basic parts first, then in our parts database (KiCad's libraries and the LCSC parts we keep), then at LCSC for a part number neither has."
+                : 'Search finds basic parts by name or number, like "NE555", or by value and package, like "10k 0603", then asks LCSC for a part number the library does not have.'
+              : partsDatabase
+                ? 'These are the basic parts. Search finds any other by name or number, like "NE555", or by value and package, like "10k 0603". Click a part, then the schematic, to place it.'
+                : 'These are the basic parts. Search also asks LCSC for a part number the library does not have. Click a part, then the schematic, to place it.'}
       </p>
     </aside>
     {genericOpen && <GenericIcDialog onClose={() => setGenericOpen(false)} />}
@@ -359,10 +435,11 @@ export function LibraryPanel() {
  * supplier data or the datasheet, or import the part's own KiCad files. `onImport` is absent for a
  * viewer, who adds nothing, and while an import runs.
  */
-function NotFound({ query, prominent, onImport }: { query: string; prominent: boolean; onImport?: () => void }) {
+function NotFound({ query, prominent, onImport, onGenericIc }: { query: string; prominent: boolean; onImport?: () => void; onGenericIc?: () => void }) {
   const busy = useCopilot((s) => s.runningProject !== null)
   const bridge = agentBridgeCapability()
   const ask = () => askCopilot(`Add a ${query.slice(0, 80)} to the schematic. If the parts library doesn't have it, create the part.`)
+  const outline = "inline-flex h-7 items-center gap-1.5 rounded-full border border-line px-3 text-[12px] font-medium text-ink-2 transition-colors hover:bg-chrome-2 hover:text-ink"
   if (!prominent) {
     const row = "flex w-full items-center gap-1.5 rounded-[8px] px-1.5 py-1.5 text-left text-[12px] text-ink-2 transition-colors hover:bg-surface hover:text-ink disabled:opacity-50"
     return (
@@ -371,6 +448,12 @@ function NotFound({ query, prominent, onImport }: { query: string; prominent: bo
           <button disabled={busy} onClick={ask} className={row}>
             <Sparkles size={13} className="shrink-0 text-brand" />
             <span className="truncate">Not here? Ask Sakura to create it</span>
+          </button>
+        )}
+        {onGenericIc && (
+          <button onClick={onGenericIc} className={row}>
+            <Cpu size={13} className="shrink-0 text-ink-3" />
+            <span className="truncate">Build a Generic IC</span>
           </button>
         )}
         {onImport && (
@@ -386,15 +469,20 @@ function NotFound({ query, prominent, onImport }: { query: string; prominent: bo
     return (
       <div className="mx-1 mt-3 rounded-[var(--radius-panel)] border border-line bg-surface p-3 text-center">
         <p className="text-[12px] text-ink-2">Can't find "{query}"?</p>
-        {onImport && (
-          <button
-            onClick={onImport}
-            className="mx-auto mt-2.5 inline-flex h-7 items-center gap-1.5 rounded-full border border-line px-3 text-[12px] font-medium text-ink-2 transition-colors hover:bg-chrome-2 hover:text-ink"
-          >
-            <Upload size={13} />
-            Import KiCad files
-          </button>
-        )}
+        <div className="mt-2.5 flex flex-wrap items-center justify-center gap-1.5">
+          {onGenericIc && (
+            <button onClick={onGenericIc} className={outline}>
+              <Cpu size={13} />
+              Build a Generic IC
+            </button>
+          )}
+          {onImport && (
+            <button onClick={onImport} className={outline}>
+              <Upload size={13} />
+              Import KiCad files
+            </button>
+          )}
+        </div>
       </div>
     )
   }
@@ -412,15 +500,20 @@ function NotFound({ query, prominent, onImport }: { query: string; prominent: bo
       <p className="mt-2 text-[11px] leading-snug text-ink-3">
         {busy ? "Sakura is busy. Try again when it finishes." : "It builds the symbol and footprint from supplier data or the datasheet."}
       </p>
-      {onImport && (
-        <button
-          onClick={onImport}
-          className="mx-auto mt-2.5 inline-flex h-7 items-center gap-1.5 rounded-full border border-line px-3 text-[12px] font-medium text-ink-2 transition-colors hover:bg-chrome-2 hover:text-ink"
-        >
-          <Upload size={13} />
-          Import KiCad files
-        </button>
-      )}
+      <div className="mt-2.5 flex flex-wrap items-center justify-center gap-1.5">
+        {onGenericIc && (
+          <button onClick={onGenericIc} className={outline}>
+            <Cpu size={13} />
+            Build a Generic IC
+          </button>
+        )}
+        {onImport && (
+          <button onClick={onImport} className={outline}>
+            <Upload size={13} />
+            Import KiCad files
+          </button>
+        )}
+      </div>
     </div>
   )
 }

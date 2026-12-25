@@ -1,4 +1,4 @@
-import { partFindings } from "./partChecks"
+import { namesSakura, partFindings } from "./partChecks"
 import type { CustomPartSpec, PartSource, Project } from "./types"
 
 // How far a project part's pinout can be trusted, as the user reads it beside the part (the Inspector,
@@ -29,12 +29,13 @@ const CONFIDENCE: Record<string, string> = {
 export function pinoutSource(spec: Pick<CustomPartSpec, "source">): PinoutSource {
   const s = spec.source
   if (!s || s.pins === "memory") {
-    // Sakura compared every pin with the datasheet's table: still not a supplier's record, but more than memory.
+    // Every pin was compared with the datasheet's table: still not a supplier's record, but more than memory.
     if (s?.datasheet) {
       const where = /^https?:/i.test(s.datasheet.lcsc) ? "a PDF" : `LCSC ${s.datasheet.lcsc}'s`
-      return { origin: "datasheet", label: "Datasheet", detail: `Sakura compared every pin with ${where} datasheet, p. ${s.datasheet.pages.join(", ")}` }
+      const compared = namesSakura() ? "Sakura compared" : "Compared"
+      return { origin: "datasheet", label: "Datasheet", detail: `${compared} every pin with ${where} datasheet, p. ${s.datasheet.pages.join(", ")}` }
     }
-    return { origin: "memory", label: "Sakura's memory", ...(s?.note && { detail: s.note }) }
+    return { origin: "memory", label: namesSakura() ? "Sakura's memory" : "memory", ...(s?.note && { detail: s.note }) }
   }
   switch (s.pins) {
     case "supplier":

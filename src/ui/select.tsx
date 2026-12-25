@@ -44,6 +44,7 @@ export function Select({
   id,
   "aria-label": ariaLabel,
   "aria-labelledby": ariaLabelledBy,
+  "aria-describedby": ariaDescribedBy,
 }: {
   value: string
   /** The value the user chose: called on their choice only, and only for a value that isn't already the one shown. */
@@ -66,6 +67,7 @@ export function Select({
   id?: string
   "aria-label"?: string
   "aria-labelledby"?: string
+  "aria-describedby"?: string
 }) {
   const [open, setOpen] = useState(false)
   const flat = options.flatMap((entry) => (isGroup(entry) ? entry.options : [entry]))
@@ -112,6 +114,7 @@ export function Select({
         data-value={current ?? ""}
         aria-label={ariaLabel}
         aria-labelledby={ariaLabelledBy}
+        aria-describedby={ariaDescribedBy}
         title={title}
         onKeyDown={closeOnEscape}
         className={`dropdown group ${fit ? "w-auto" : ""} ${mono ? "mono" : ""} ${className}`}

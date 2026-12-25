@@ -124,9 +124,10 @@ describe("the Generic IC package catalog", () => {
     const initial = defaultGenericIcInput()
     expect(initial).toMatchObject({ name: DEFAULT_GENERIC_IC_NAME, footprint: "dip8", pinCount: 8, pinNames: "" })
     expect(validateGenericIcInput(initial).ok).toBe(true)
-    expect(isGenericIcQuery("generic ic")).toBe(true)
-    expect(isGenericIcQuery("IC")).toBe(true)
-    expect(isGenericIcQuery("ne555")).toBe(false)
+    for (const q of ["generic ic", "IC", "generic", "chips", "generic ic builder", "my generic chip", "custom ic"]) {
+      expect(isGenericIcQuery(q), q).toBe(true)
+    }
+    for (const q of ["ne555", "pic", "microchip", "bme280"]) expect(isGenericIcQuery(q), q).toBe(false)
   })
 })
 
@@ -333,9 +334,17 @@ describe("adding a Generic IC to a project", () => {
     expect(preview.check?.padNumbers).toEqual(["1", "2", "3", "4", "5"])
     expect(preview.symbol?.pinCount).toBe(5)
     expect(preview.packageLabel).toBe(pkg("sot23_5").label)
+    expect(preview.model?.id).toBe("10.0.7/Package_TO_SOT_SMD.3dshapes/SOT-23-5.step")
     const bad = genericIcPreview({ name: "Bad", footprint: "sot23_5", pinCount: 4 })
     expect(bad.ok).toBe(false)
     expect(bad.problems.length).toBeGreaterThan(0)
     expect(bad.symbol).toBeNull()
+  })
+
+  it("reports when the selected footprint has no built-in 3D model", () => {
+    expect(genericIcPreview(inputFor("dip8")).model?.id).toBe("10.0.7/Package_DIP.3dshapes/DIP-8_W7.62mm.step")
+    expect(genericIcPreview(inputFor("dip40")).model).toBeNull()
+    expect(genericIcPreview(inputFor("dfn48_p0.4mm_w5.6mm")).model).toBeNull()
+    expect(genericIcPreview({ name: "Bad", footprint: "nope99", pinCount: 8 }).model).toBeNull()
   })
 })

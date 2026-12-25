@@ -312,13 +312,19 @@ export function ModelControls({
       {model && (
         <>
           <Field label="Mounting">
-            <Select value={currentMount} options={mountOptions} onValueChange={chooseMount} aria-label="Mounting" />
+            <Select
+              value={currentMount}
+              options={mountOptions}
+              onValueChange={chooseMount}
+              aria-label="Mounting"
+              aria-describedby={(!femaleOk || !dipOk) ? "mounting-help" : undefined}
+            />
           </Field>
           {(!femaleOk || !dipOk) && (
-            <p className="text-[11px] leading-snug text-ink-3">
+            <p id="mounting-help" className="text-[11px] leading-snug text-ink-3">
               {[
-                !femaleOk ? "On female socket needs a footprint with plated through-hole pads." : "",
-                !dipOk ? "On IC socket needs a DIP footprint." : "",
+                !femaleOk ? "On female socket: needs a footprint with plated through-hole pads." : "",
+                !dipOk ? "On IC socket: DIP footprints only." : "",
               ]
                 .filter(Boolean)
                 .join(" ")}

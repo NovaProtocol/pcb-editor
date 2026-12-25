@@ -4,6 +4,31 @@ import { connector, dualHeader, header, numbered, passive } from "./partKit"
 import { makeBoxSymbol } from "./symbols"
 import type { PartDef } from "./types"
 
+/** The subfamilies Connectors are browsed under in the library panel, in display order. */
+export const CONNECTOR_SUBFAMILIES = ["Headers", "IC Sockets", "JST & Qwiic", "Terminal Blocks", "USB / Barrel / Other"] as const
+
+export type ConnectorSubfamily = (typeof CONNECTOR_SUBFAMILIES)[number]
+
+/** The connector subfamily a part belongs to, for grouping the library panel without changing its id or search. */
+export function connectorSubfamily(part: Pick<PartDef, "id">): ConnectorSubfamily {
+  const id = part.id
+  if (id.startsWith("header_")) return "Headers"
+  if (id.startsWith("socket_dip")) return "IC Sockets"
+  if (id.startsWith("jst_") || id === "qwiic") return "JST & Qwiic"
+  if (id.startsWith("screw_terminal_") || id.startsWith("phoenix_")) return "Terminal Blocks"
+  return "USB / Barrel / Other"
+}
+
+/** Connector parts grouped into their subfamilies, keeping every part and the display order. */
+export function groupConnectorParts(parts: readonly PartDef[]): { title: ConnectorSubfamily; parts: PartDef[] }[] {
+  const by = new Map<ConnectorSubfamily, PartDef[]>(CONNECTOR_SUBFAMILIES.map((title) => [title, []]))
+  for (const part of parts) by.get(connectorSubfamily(part))!.push(part)
+  return CONNECTOR_SUBFAMILIES.flatMap((title) => {
+    const group = by.get(title)!
+    return group.length ? [{ title, parts: group }] : []
+  })
+}
+
 /** DIP IC socket: pins down the left from pin 1 and up the right, as the chip it holds. */
 function dipSocket(n: number, wide = false): PartDef {
   const pins = Array.from({ length: n }, (_, i) => ({ number: String(i + 1), name: String(i + 1) }))
@@ -161,8 +186,9 @@ export const CONNECTOR_PARTS: PartDef[] = [
   ...CONNECTOR_EXPANSION,
   connector({
     id: "qwiic",
-    name: "Qwiic / STEMMA QT",
-    description: "JST SH 1.0 mm 4-pin I2C connector (GND, 3V3, SDA, SCL), SMD",
+    name: "Qwiic / STEMMA QT (JST SH 4P right-angle, I2C)",
+    description:
+      "JST SH 1.0 mm 4-pin right-angle I2C connector (GND, 3V3, SDA, SCL), SMD. The same connector as JST SH 4P Right-Angle, with both mounting tabs tied to a fifth pin (pin 5, MP); the generic JST SH 4P part has plain pins 1..4 and no MP pin.",
     footprints: ["qwiic_jst_sh_4"],
     pins: [
       ["2", "3V3"],
@@ -206,7 +232,7 @@ export const CONNECTOR_PARTS: PartDef[] = [
   }),
   connector({
     id: "micro_usb",
-    name: "Micro-USB B",
+    name: "Micro-USB B Receptacle",
     description: "Micro-USB B receptacle, SMD, shell overhangs the board edge",
     footprints: ["micro_usb_b"],
     pins: [
@@ -238,8 +264,8 @@ export const CONNECTOR_PARTS: PartDef[] = [
   }),
   connector({
     id: "microsd",
-    name: "microSD Socket",
-    description: "microSD card socket, push-push with card detect, SMD",
+    name: "MicroSD Socket",
+    description: "MicroSD card socket, push-push with card detect, SMD",
     footprints: ["microsd_dm3at"],
     pins: [
       ["1", "DAT2"],

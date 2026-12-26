@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, test } from "vitest"
 import { bomCsv, BOM_HEADER } from "../src/export/bom"
 import { costTotals, lineCost, priceBreakFor, round2, round4, unitPriceText } from "../src/model/digikeyCost"
-import type { CachedDigiKeyProduct, DigiKeyPriceBreak } from "../src/model/digikey"
+import { isDigiKeyMpnMatch, normalizeDigiKeyMpn, type CachedDigiKeyProduct, type DigiKeyPriceBreak } from "../src/model/digikey"
 import { customPartId } from "../src/model/customParts"
 import { addComponent, createProject } from "../src/model/ops"
 import { installRepositoryEntries, parseRepositoryEntry, type RepositoryPartEntry } from "../src/model/partsRepository"
@@ -258,7 +258,7 @@ describe("BOM pricing by line MPN through cached DigiKey data", () => {
     const options = await loadBomPricing(project, 10)
     expect(searches).toEqual([{ query: MPN, options: { limit: 25 } }])
     expect(products).toEqual(["455-1721-1-ND"])
-    expect(useDigiKey.getState().mpnLookups[MPN]).toMatchObject({ status: "resolved", partNumber: "455-1721-1-ND", autoChosen: true })
+    expect(useDigiKey.getState().mpnLookups[normalizeDigiKeyMpn(MPN)]).toMatchObject({ status: "resolved", partNumber: "455-1721-1-ND", autoChosen: true })
 
     const csv = bomCsv(project, options)
     const rows = csv.trimEnd().split("\n")
@@ -273,6 +273,46 @@ describe("BOM pricing by line MPN through cached DigiKey data", () => {
     expect(bomCsv(project, again)).toBe(csv)
     expect(searches).toHaveLength(1)
     expect(products).toHaveLength(1)
+  })
+
+  test("matches a JST MPN with a parenthetical suffix to the stripped DigiKey MPN and rejects different bases or hyphen suffixes", async () => {
+    const searches: string[] = []
+    const products: string[] = []
+    const source = {
+      status: async () => ({ configured: true, tokenCached: true, tokenExpiresAt: null, partCacheCount: 0, searchCacheCount: 0, datasheetCacheCount: 0, lastError: null }),
+      search: async (query: string) => {
+        searches.push(query)
+        if (query === "B4B-PH-K-S") return searchResponse(query, [searchResult("455-1799-ND", "B4B-PH-K-S-DK", 1, 0.25)])
+        return searchResponse(query, [searchResult("455-1707-ND", "B5B-PH-K-S", 1, 0.25)])
+      },
+      product: async (partNumber: string) => {
+        products.push(partNumber)
+        return { product: mpnProduct(partNumber, "B5B-PH-K-S", [nm(1, 0.25)]), cached: true, stale: false, warning: null }
+      },
+    } as unknown as DigiKeySource
+    connectDigiKeySource(source)
+
+    expect(isDigiKeyMpnMatch("B5B-PH-K-S", "B5B-PH-K-S (RoHS)")).toBe(true)
+    expect(isDigiKeyMpnMatch("B5B-PH-K-S", "B5B-PH-K-S[LF]")).toBe(true)
+    expect(isDigiKeyMpnMatch("B5B-PH-K-S-DK", "B5B-PH-K-S(LF)(SN)")).toBe(false)
+    expect(isDigiKeyMpnMatch("B6B-PH-K-S", "B5B-PH-K-S(LF)(SN)")).toBe(false)
+    const lookup = await useDigiKey.getState().resolveMpn("B5B-PH-K-S(LF)(SN)")
+    expect(lookup).toMatchObject({ status: "resolved", partNumber: "455-1707-ND" })
+    expect(products).toEqual(["455-1707-ND"])
+    let project = createProject("JST Board")
+    project = addComponent(project, "jst_ph_5", { ref: "J1", props: { mpn: "B5B-PH-K-S(LF)(SN)" } }).project
+    const csv = bomCsv(project, await loadBomPricing(project, 1))
+    const j1 = csv.trimEnd().split("\n").find((row) => row.startsWith("J1,"))!
+    expect(j1).toContain("B5B-PH-K-S(LF)(SN),455-1707-ND,0.25,0.25,0.25,priced,")
+    expect(csv).toContain("1 priced, 0 not counted")
+    expect(searches).toHaveLength(1)
+    expect(products).toHaveLength(1)
+
+    const wrongBase = await useDigiKey.getState().resolveMpn("B6B-PH-K-S(LF)(SN)")
+    expect(wrongBase).toMatchObject({ status: "not_found", partNumber: null })
+    const extraSuffix = await useDigiKey.getState().resolveMpn("B4B-PH-K-S")
+    expect(extraSuffix).toMatchObject({ status: "not_found", partNumber: null })
+    expect(searches).toEqual(["B5B-PH-K-S(LF)(SN)", "B6B-PH-K-S(LF)(SN)", "B4B-PH-K-S"])
   })
 
   test("keeps non-exact MPNs unlinked and product load failures missing without refetching cached negative lookups", async () => {

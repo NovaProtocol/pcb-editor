@@ -174,6 +174,39 @@ export function normalizeDigiKeyQuery(query: string): string {
   return query.trim().replace(/\s+/g, " ").toUpperCase()
 }
 
+const MPN_GROUP_SUFFIX = /[([{][^)\]}\r\n]*[)\]}]/g
+
+/**
+ * Normalize a manufacturer part number for matching: trim, lowercase, remove parenthetical or
+ * bracketed suffix groups such as (LF)(SN) or (RoHS), drop trailing separators left by a removed
+ * group, and collapse whitespace. Different base MPNs (or extra hyphen suffixes like -DK) stay
+ * different.
+ */
+export function normalizeDigiKeyMpn(value: string): string {
+  return value
+    .trim()
+    .toLowerCase()
+    .replace(MPN_GROUP_SUFFIX, " ")
+    .replace(/\s+/g, " ")
+    .trim()
+    .replace(/[-_]+$/, "")
+    .trim()
+}
+
+/**
+ * True when a candidate MPN matches a query MPN after normalization. The parenthetical/package
+ * suffix is stripped from the query side too, so B5B-PH-K-S matches B5B-PH-K-S(LF)(SN), while
+ * B5B-PH-K-S does not match B6B-PH-K-S or B5B-PH-K-S-DK.
+ */
+export function isDigiKeyMpnMatch(candidate: string, query: string): boolean {
+  const a = normalizeDigiKeyMpn(candidate)
+  const b = normalizeDigiKeyMpn(query)
+  if (!a || !b) return false
+  if (a === b) return true
+  const queryBase = normalizeDigiKeyMpn(query.replace(/(?:\s*[([{][^)\]}\r\n]*[)\]}]|\s+)+$/g, ""))
+  return !!queryBase && a === queryBase
+}
+
 export function isDigiKeyPartNumber(value: string): boolean {
   return DIGIKEY_PART_NUMBER_PATTERN.test(value)
 }

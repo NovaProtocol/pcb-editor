@@ -2,6 +2,7 @@ import { Loader2, X } from "lucide-react"
 import { useEffect, useRef, useState } from "react"
 import {
   DIGIKEY_PART_NUMBER_PATTERN,
+  isDigiKeyMpnMatch,
   normalizeDigiKeyQuery,
   type CachedDigiKeyProduct,
   type DigiKeyLinkErrorBody,
@@ -169,7 +170,7 @@ export function PartRepositoryForm({ base, existing, onClose, onSaved }: PartRep
       }
       const normalized = normalizeDigiKeyQuery(trimmed)
       const exactPn = results.filter((result) => normalizeDigiKeyQuery(result.partNumber) === normalized)
-      const exactMpn = results.filter((result) => normalizeDigiKeyQuery(result.mpn) === normalized)
+      const exactMpn = results.filter((result) => isDigiKeyMpnMatch(result.mpn, trimmed))
       const chosen = exactPn.length === 1 ? exactPn[0] : exactPn.length === 0 && exactMpn.length === 1 ? exactMpn[0] : null
       if (chosen) {
         setSearching(false)

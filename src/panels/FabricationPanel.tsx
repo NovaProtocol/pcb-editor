@@ -5,7 +5,7 @@ import { oshParkQuote, pricedAs, quoteBoard } from "../export/fabQuote"
 import { sendToOshPark } from "../export/oshPark"
 import { pcbwayUpload } from "../export/pcbway"
 import { bomLines } from "../export/bom"
-import { normalizeDigiKeyQuery } from "../model/digikey"
+import { normalizeDigiKeyMpn } from "../model/digikey"
 import { costTotals, lineCost, normalizeBoardCount } from "../model/digikeyCost"
 import { onBoard } from "../model/partFlags"
 import { formatLength } from "../model/rules"
@@ -234,7 +234,7 @@ function ComponentCost({ project }: { project: Project }) {
       const entry = repositoryEntryForPart(entries, { partId: line.partId, mpn: line.mpn })
       if (entry) continue
       const trimmed = line.mpn.trim()
-      const key = normalizeDigiKeyQuery(trimmed)
+      const key = normalizeDigiKeyMpn(trimmed)
       if (key && !unique.has(key)) unique.set(key, trimmed)
     }
     return [...unique.values()].sort()
@@ -292,7 +292,7 @@ function ComponentCost({ project }: { project: Project }) {
   const mpnPending = lines.some((line) => {
     const entry = repositoryEntryForPart(entries, { partId: line.partId, mpn: line.mpn })
     if (entry) return false
-    const key = normalizeDigiKeyQuery(line.mpn)
+    const key = normalizeDigiKeyMpn(line.mpn)
     if (!key) return false
     const lookup = mpnLookups[key]
     return !lookup || lookup.status === "pending"

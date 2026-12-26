@@ -373,11 +373,11 @@ describe("component cost in the Fabrication tab", () => {
     const MPN = "B2B-PH-K-S(LF)(SN)"
     fx.searchImpl = async (query) =>
       searchResponse(query, [
-        searchResult({ partNumber: "455-1721-2-ND", mpn: MPN, unitPriceUsd: 0.05, priceBreaks: [{ quantity: 2000, unitPriceUsd: 0.05, currency: "USD" }] }),
-        searchResult({ partNumber: "455-1721-6-ND", mpn: MPN, unitPriceUsd: 0.16, priceBreaks: [{ quantity: 1, unitPriceUsd: 0.16, currency: "USD" }] }),
+        searchResult({ partNumber: "455-1721-2-ND", mpn: "B2B-PH-K-S", unitPriceUsd: 0.05, priceBreaks: [{ quantity: 2000, unitPriceUsd: 0.05, currency: "USD" }] }),
+        searchResult({ partNumber: "455-1721-6-ND", mpn: "B2B-PH-K-S", unitPriceUsd: 0.16, priceBreaks: [{ quantity: 1, unitPriceUsd: 0.16, currency: "USD" }] }),
         searchResult({
           partNumber: "455-1721-1-ND",
-          mpn: MPN.toLowerCase(),
+          mpn: "b2b-ph-k-s",
           unitPriceUsd: 0.14,
           priceBreaks: [
             { quantity: 1, unitPriceUsd: 0.14, currency: "USD" },
@@ -894,6 +894,14 @@ describe("DigiKey-backed add form and relink UI", () => {
     expect(repositoryEntryForPart([linked], { id: `${PART.id}@sub` })?.id).toBe(PART.id)
     expect(repositoryEntryForPart([other, second], { id: "missing-id", mpn: "OTHER-MPN" })).toBeNull()
     expect(repositoryEntryForPart([linked], { id: "resistor" })).toBeNull()
+    const jstBase = { ...BASE, name: "JST Suffix", props: { mpn: "B5B-PH-K-S(LF)(SN)" } }
+    const jst = parseRepositoryEntry({ id: customPartId(jstBase), spec: jstBase })
+    const strippedBase = { ...BASE, name: "JST Stripped", props: { mpn: "B5B-PH-K-S" } }
+    const stripped = parseRepositoryEntry({ id: customPartId(strippedBase), spec: strippedBase })
+    expect(repositoryEntryForPart([jst], { id: "missing-id", mpn: "B5B-PH-K-S" })?.id).toBe(jst.id)
+    expect(repositoryEntryForPart([stripped], { id: "missing-id", mpn: "B5B-PH-K-S (RoHS)" })?.id).toBe(stripped.id)
+    expect(repositoryEntryForPart([jst], { id: "missing-id", mpn: "B6B-PH-K-S(LF)(SN)" })).toBeNull()
+    expect(repositoryEntryForPart([jst], { id: "missing-id", mpn: "B5B-PH-K-S-DK" })).toBeNull()
   })
 
   it("clears the product loading state when a new query supersedes a PN fallback", async () => {

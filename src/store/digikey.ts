@@ -1,7 +1,8 @@
 import { create } from "zustand"
 import { bomLines, type BomCsvOptions } from "../export/bom"
 import {
-  normalizeDigiKeyQuery,
+  isDigiKeyMpnMatch,
+  normalizeDigiKeyMpn,
   pickPreferredDigiKeyVariant,
   type CachedDigiKeyProduct,
   type DigiKeyLinkErrorBody,
@@ -223,7 +224,7 @@ export const useDigiKey = create<DigiKeyState>((set, get) => ({
   },
   async resolveMpn(mpn) {
     const trimmed = mpn.trim()
-    const key = normalizeDigiKeyQuery(trimmed)
+    const key = normalizeDigiKeyMpn(trimmed)
     if (!key) return { status: "not_found", partNumber: null }
     const existing = get().mpnLookups[key]
     if (existing && existing.status !== "pending") return existing
@@ -240,7 +241,7 @@ export const useDigiKey = create<DigiKeyState>((set, get) => ({
       try {
         const response = await source!.search(trimmed, { limit: 25 })
         if (mine !== generation) return { status: "failed", partNumber: null, error: "DigiKey connection changed." }
-        const matches = response.results.filter((result) => typeof result.mpn === "string" && normalizeDigiKeyQuery(result.mpn) === key)
+        const matches = response.results.filter((result) => typeof result.mpn === "string" && isDigiKeyMpnMatch(result.mpn, trimmed))
         const chosen = pickPreferredDigiKeyVariant(matches)
         if (!chosen) {
           const lookup: DigiKeyMpnLookup = { status: "not_found", partNumber: null }
@@ -274,7 +275,7 @@ export const useDigiKey = create<DigiKeyState>((set, get) => ({
     const unique = new Map<string, string>()
     for (const mpn of mpns) {
       const trimmed = mpn.trim()
-      const key = normalizeDigiKeyQuery(trimmed)
+      const key = normalizeDigiKeyMpn(trimmed)
       if (key && !unique.has(key)) unique.set(key, trimmed)
     }
     await Promise.all([...unique.values()].map((mpn) => get().resolveMpn(mpn)))
@@ -368,11 +369,11 @@ export function repositoryEntryForPart(entries: readonly RepositoryPartEntry[], 
   const id = repositoryIdForPart(rawId)
   const byId = entries.find((entry) => entry.id === id)
   if (byId) return byId
-  const mpn = normalizeDigiKeyQuery(part.mpn ?? part.props?.mpn ?? "")
-  if (!mpn) return null
+  const mpn = part.mpn ?? part.props?.mpn ?? ""
+  if (!normalizeDigiKeyMpn(mpn)) return null
   const matches = entries.filter((entry) => {
     const candidate = typeof entry.spec.props?.mpn === "string" ? entry.spec.props.mpn : ""
-    return normalizeDigiKeyQuery(candidate) === mpn
+    return isDigiKeyMpnMatch(candidate, mpn)
   })
   return matches.length === 1 ? matches[0] : null
 }
@@ -401,7 +402,7 @@ export function resolveBomLineDigiKey(
     const partNumber = entry.digikey.partNumber
     return { entry, partNumber, product: digikey.products[partNumber] ?? null, source: "repository", lookup: null, linked: true }
   }
-  const key = normalizeDigiKeyQuery(line.mpn)
+  const key = normalizeDigiKeyMpn(line.mpn)
   if (!entry && key) {
     const lookup = digikey.mpnLookups?.[key] ?? null
     if (lookup?.partNumber && (lookup.status === "resolved" || lookup.status === "failed")) {
@@ -413,7 +414,7 @@ export function resolveBomLineDigiKey(
   return { entry, partNumber: null, product: null, source: null, lookup: null, linked: false }
 }
 
-const bomLineKey = (line: { partId: string; mpn: string }): string => `${line.partId}\u0000${normalizeDigiKeyQuery(line.mpn)}`
+const bomLineKey = (line: { partId: string; mpn: string }): string => `${line.partId}\u0000${normalizeDigiKeyMpn(line.mpn)}`
 
 /**
  * Resolve BOM line DigiKey pricing through the connected client store: repository entries first,

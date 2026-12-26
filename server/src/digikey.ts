@@ -3,6 +3,8 @@ import path from "node:path"
 import {
   DIGIKEY_PART_NUMBER_PATTERN,
   DIGIKEY_SHA256_PATTERN,
+  isDigiKeyMpnMatch,
+  normalizeDigiKeyMpn,
   normalizeDigiKeyQuery,
   type CachedDigiKeyProduct,
   type CachedDigiKeySearch,
@@ -919,7 +921,7 @@ export class DigiKeyService {
     }
     const aliases = await this.readAliases()
     const normalized = normalizeDigiKeyQuery(trimmed)
-    const aliased = aliases.aliases[normalized]
+    const aliased = aliases.aliases[normalized] ?? aliases.aliases[normalizeDigiKeyQuery(normalizeDigiKeyMpn(trimmed))]
     if (aliased) {
       const response = await this.getProduct(aliased, { recheck: options.recheck === true })
       return { product: response.product, cached: response.cached, canonical: response.product.partNumber }
@@ -936,7 +938,7 @@ export class DigiKeyService {
     let autoChosen = false
     let match = search.results.find((r) => r.partNumber.toLowerCase() === trimmed.toLowerCase())
     if (!match) {
-      const mpnMatches = search.results.filter((r) => normalizeDigiKeyQuery(r.mpn) === normalized)
+      const mpnMatches = search.results.filter((r) => isDigiKeyMpnMatch(r.mpn, trimmed))
       if (mpnMatches.length > 1) {
         if (!options.batchVariant) {
           throw new DigiKeyError(409, "ambiguous", "Multiple DigiKey parts match this query.", {
@@ -985,7 +987,7 @@ export class DigiKeyService {
     let requestedPartNumber: string | null = null
     let cachedFallback: CachedDigiKeyProduct | null = null
     let autoChosen = false
-    const aliased = aliases.aliases[normalized]
+    const aliased = aliases.aliases[normalized] ?? aliases.aliases[normalizeDigiKeyQuery(normalizeDigiKeyMpn(trimmed))]
     if (aliased) {
       requestedPartNumber = aliased
       cachedFallback = await this.readCachedProduct(aliased)
@@ -1001,7 +1003,7 @@ export class DigiKeyService {
       const search = await this.search(trimmed, { limit: 25 })
       let match = search.results.find((r) => r.partNumber.toLowerCase() === trimmed.toLowerCase())
       if (!match) {
-        const mpnMatches = search.results.filter((r) => normalizeDigiKeyQuery(r.mpn) === normalized)
+        const mpnMatches = search.results.filter((r) => isDigiKeyMpnMatch(r.mpn, trimmed))
         if (mpnMatches.length > 1) {
           match = pickBatchRelinkVariant(mpnMatches) ?? undefined
           if (!match) {
@@ -1321,12 +1323,12 @@ export class DigiKeyService {
     const byId = new Map(entries.map((entry) => [entry.id, entry]))
     const byMpn = new Map<string, string[]>()
     for (const entry of entries) {
-      const normalized = typeof entry.spec.props?.mpn === "string" ? normalizeDigiKeyQuery(entry.spec.props.mpn) : ""
+      const normalized = typeof entry.spec.props?.mpn === "string" ? normalizeDigiKeyMpn(entry.spec.props.mpn) : ""
       if (!normalized) continue
       byMpn.set(normalized, [...(byMpn.get(normalized) ?? []), entry.id])
     }
     for (const spec of project.parts ?? []) {
-      const normalized = typeof spec.props?.mpn === "string" ? normalizeDigiKeyQuery(spec.props.mpn) : ""
+      const normalized = typeof spec.props?.mpn === "string" ? normalizeDigiKeyMpn(spec.props.mpn) : ""
       if (!normalized) continue
       if (byId.has(spec.id)) {
         affected.add(spec.id)
@@ -1480,10 +1482,10 @@ export class DigiKeyService {
     if (partNumber) return { response: await this.getProduct(partNumber, { recheck }) }
     if (!mpn) throw new DigiKeyError(400, "invalid", "Give partNumber, mpn or repositoryPartId.")
     const aliases = await this.readAliases()
-    const aliased = aliases.aliases[normalizeDigiKeyQuery(mpn)]
+    const aliased = aliases.aliases[normalizeDigiKeyQuery(mpn)] ?? aliases.aliases[normalizeDigiKeyQuery(normalizeDigiKeyMpn(mpn))]
     if (aliased) return { response: await this.getProduct(aliased, { recheck }) }
     const search = await this.search(mpn, { limit: 25 })
-    const matches = search.results.filter((r) => r.mpn.toLowerCase() === mpn.toLowerCase())
+    const matches = search.results.filter((r) => isDigiKeyMpnMatch(r.mpn, mpn))
     if (matches.length > 1) {
       throw new DigiKeyError(409, "ambiguous", "Multiple DigiKey parts match this MPN.", {
         candidates: matches.map((r) => ({ partNumber: r.partNumber, mpn: r.mpn, package: r.package, stock: r.stock })),

@@ -1027,6 +1027,32 @@ describe("DigiKey save with entry and relink", () => {
     expect(cached.product.packaging).toBe("Box")
   })
 
+  test("relinkRepositoryParts matches a repository MPN with a parenthetical suffix to the stripped DigiKey MPN", async () => {
+    const dataDir = path.join(root, "relink-mpn-suffix")
+    const repository = await seedRepositoryEntries(dataDir, [
+      { id: "jst-1", spec: partSpec("jst-1", "JST Header", { mpn: "B5B-PH-K-S(LF)(SN)" }) },
+    ])
+    const jstPn = "455-1707-ND"
+    const { fetch } = makeFetch((url, init) => {
+      if (url.includes("/keyword") && String(init.body ?? "").includes("B5B-PH-K-S")) {
+        return jsonResponse(searchRaw([productRaw({ partNumber: jstPn, mpn: "B5B-PH-K-S", unitPrice: 0.25 })]))
+      }
+      if (url.includes("/productdetails")) {
+        return jsonResponse(productRaw({ partNumber: jstPn, mpn: "B5B-PH-K-S", unitPrice: 0.25 }))
+      }
+      return undefined
+    })
+    const svc = service({ dataDir, fetch, repository })
+    const result = await svc.relinkRepositoryParts({ ids: ["jst-1"] })
+    expect(result).toMatchObject({ linked: 1, ambiguous: 0, notFound: 0, noMpn: 0, failed: 0 })
+    expect(result.results[0]).toMatchObject({ id: "jst-1", status: "linked", partNumber: jstPn })
+    const linked = repository.get("jst-1")!
+    expect(linked.digikey?.partNumber).toBe(jstPn)
+    expect(linked.digikey?.mpn).toBe("B5B-PH-K-S")
+    expect(linked.spec.props.mpn).toBe("B5B-PH-K-S(LF)(SN)")
+    await expect(svc.resolveByQuery("B6B-PH-K-S(LF)(SN)")).rejects.toMatchObject({ status: 404, code: "not_found" })
+  })
+
   test("manual link route still returns 409 with candidates for an ambiguous MPN", async () => {
     const dataDir = path.join(root, "manual-ambiguous")
     const repository = await seedRepositoryEntries(dataDir, [{ id: "manual-1", spec: partSpec("manual-1", "Manual", {}) }])
@@ -1069,6 +1095,7 @@ describe("DigiKey save with entry and relink", () => {
         partSpec("repo_existing-1", "Existing", { mpn: MPN }),
         partSpec("board_new-abc", "New Board Part", { mpn: "TPS61040DBVR" }),
         partSpec("board_dup-xyz", "Duplicate Mpn", { mpn: MPN }),
+        partSpec("board_suffix-abc", "Suffix Mpn", { mpn: `${MPN}(LF)(SN)` }),
         partSpec("board_nompn-1", "No Mpn", {}),
       ],
     }
@@ -1079,6 +1106,7 @@ describe("DigiKey save with entry and relink", () => {
     expect(result.linked).toBe(2)
     expect(result.failed).toBe(0)
     expect(repository.get("board_dup-xyz")).toBeNull()
+    expect(repository.get("board_suffix-abc")).toBeNull()
     expect(repository.get("board_nompn-1")).toBeNull()
     expect(repository.get("resistor")).toBeNull()
     expect(repository.get("board_new-abc")?.id).toBe("board_new-abc")

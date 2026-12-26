@@ -49,6 +49,7 @@ export interface DigiKeyRelinkItem {
   mpn: string
   status: "linked" | "already" | "ambiguous" | "not_found" | "no_mpn" | "failed"
   partNumber?: string
+  autoChosen?: boolean
   candidates?: DigiKeyLinkErrorBody["candidates"]
   error?: string
 }

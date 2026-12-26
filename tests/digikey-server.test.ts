@@ -72,6 +72,25 @@ const productRaw = (options: { unitPrice?: number; datasheetUrl?: string | null;
   }
 }
 
+const packagingRaw = (
+  mpn: string,
+  variants: { partNumber: string; breaks: { quantity: number; unitPrice: number }[]; stock?: number }[],
+) => ({
+  Product: {
+    ManufacturerProductNumber: mpn,
+    Manufacturer: { Name: "TE Connectivity" },
+    Description: { ProductDescription: "Electromechanical relay" },
+    ProductUrl: `https://www.digikey.com/en/products/detail/x/${variants[0]?.partNumber ?? ""}`,
+    ProductVariations: variants.map((variant) => ({
+      DigiKeyProductNumber: variant.partNumber,
+      QuantityAvailable: variant.stock ?? 100,
+      MountingType: "Surface Mount",
+      PackageType: { Name: "Tape & Reel" },
+      StandardPricing: variant.breaks.map((b) => ({ BreakQuantity: b.quantity, UnitPrice: b.unitPrice })),
+    })),
+  },
+})
+
 const searchRaw = (products: unknown[]) => ({ Products: products.map((p) => (p as { Product?: unknown }).Product ?? p) })
 
 interface Call {
@@ -783,11 +802,11 @@ describe("DigiKey save with entry and relink", () => {
     })
     const svc = service({ dataDir, fetch, repository })
     const result = await svc.relinkRepositoryParts({})
-    expect(result).toMatchObject({ linked: 1, already: 0, ambiguous: 1, notFound: 1, noMpn: 0, failed: 1 })
+    expect(result).toMatchObject({ linked: 2, already: 0, ambiguous: 0, notFound: 1, noMpn: 0, failed: 1 })
     const statusOf = (id: string) => result.results.find((r) => r.id === id)?.status
     expect(statusOf("single-1")).toBe("linked")
-    expect(statusOf("ambig-1")).toBe("ambiguous")
-    expect(result.results.find((r) => r.id === "ambig-1")?.candidates?.length).toBeGreaterThan(1)
+    expect(statusOf("ambig-1")).toBe("linked")
+    expect(result.results.find((r) => r.id === "ambig-1")).toMatchObject({ partNumber: "296-1-ND", autoChosen: true })
     expect(statusOf("notfound-1")).toBe("not_found")
     expect(statusOf("fail-1")).toBe("failed")
     const linked = repository.get("single-1")!
@@ -803,7 +822,7 @@ describe("DigiKey save with entry and relink", () => {
     expect(linked.digikey?.datasheetSha256).toBeTruthy()
     expect(linked.spec.props).toMatchObject({ mpn: MPN, manufacturer: "Texas Instruments", package: "10-VSSOP", datasheet: PDF_URL })
     expect(linked.spec.description).toBe("IC ADC 16BIT SIGMA-DELTA 10VSSOP")
-    expect(repository.get("ambig-1")?.digikey).toBeUndefined()
+    expect(repository.get("ambig-1")?.digikey?.partNumber).toBe("296-1-ND")
     expect(repository.get("notfound-1")?.digikey).toBeUndefined()
     expect(repository.get("fail-1")?.digikey).toBeUndefined()
     expect(repository.get("fail-1")?.spec.props).toEqual({ mpn: "FAILUP" })
@@ -815,6 +834,86 @@ describe("DigiKey save with entry and relink", () => {
     expect(explicit.noMpn).toBe(1)
     expect(explicit.failed).toBe(1)
     await expect(svc.relinkRepositoryParts({ ids: Array.from({ length: 101 }, (_, i) => `p${i}`) })).rejects.toMatchObject({ status: 400 })
+  })
+
+  test("relinkRepositoryParts picks the lowest-price qty-1 cut-tape variant for a shared MPN", async () => {
+    const dataDir = path.join(root, "relink-qty1")
+    const repository = await seedRepositoryEntries(dataDir, [
+      { id: "relay-1", spec: partSpec("relay-1", "Relay", { mpn: "EE2-5TNUH-L" }) },
+    ])
+    const { fetch } = makeFetch((url, init) => {
+      if (url.includes("/keyword") && String(init.body ?? "").includes("EE2-5TNUH-L")) {
+        return jsonResponse(
+          searchRaw([
+            packagingRaw("EE2-5TNUH-L", [
+              { partNumber: "399-11020-2-ND", breaks: [{ quantity: 500, unitPrice: 2.30172 }], stock: 5000 },
+              { partNumber: "399-11020-1-ND", breaks: [{ quantity: 1, unitPrice: 3.14 }, { quantity: 10, unitPrice: 2.9 }], stock: 100 },
+              { partNumber: "399-11020-6-ND", breaks: [{ quantity: 1, unitPrice: 3.25 }], stock: 900 },
+            ]),
+          ]),
+        )
+      }
+      if (url.includes("/productdetails")) {
+        const decoded = decodeURIComponent(url.split("/search/")[1].split("/productdetails")[0])
+        return jsonResponse(productRaw({ partNumber: decoded, mpn: "EE2-5TNUH-L" }))
+      }
+      return undefined
+    })
+    const svc = service({ dataDir, fetch, repository })
+    const result = await svc.relinkRepositoryParts({})
+    expect(result).toMatchObject({ linked: 1, ambiguous: 0, notFound: 0, noMpn: 0, failed: 0 })
+    expect(result.results[0]).toMatchObject({ id: "relay-1", status: "linked", partNumber: "399-11020-1-ND", autoChosen: true })
+    expect(repository.get("relay-1")?.digikey?.partNumber).toBe("399-11020-1-ND")
+  })
+
+  test("relinkRepositoryParts picks the smallest first break quantity when no variant is qty-1", async () => {
+    const dataDir = path.join(root, "relink-minqty")
+    const repository = await seedRepositoryEntries(dataDir, [
+      { id: "bulk-1", spec: partSpec("bulk-1", "Bulk Part", { mpn: "BULKMPN" }) },
+    ])
+    const { fetch } = makeFetch((url, init) => {
+      if (url.includes("/keyword") && String(init.body ?? "").includes("BULKMPN")) {
+        return jsonResponse(
+          searchRaw([
+            packagingRaw("BULKMPN", [
+              { partNumber: "296-BULK-3-ND", breaks: [{ quantity: 500, unitPrice: 0.9 }], stock: 1000 },
+              { partNumber: "296-BULK-2-ND", breaks: [{ quantity: 3000, unitPrice: 0.76856 }], stock: 9000 },
+              { partNumber: "296-BULK-1-ND", breaks: [{ quantity: 100, unitPrice: 1.2 }], stock: 50 },
+            ]),
+          ]),
+        )
+      }
+      if (url.includes("/productdetails")) {
+        const decoded = decodeURIComponent(url.split("/search/")[1].split("/productdetails")[0])
+        return jsonResponse(productRaw({ partNumber: decoded, mpn: "BULKMPN" }))
+      }
+      return undefined
+    })
+    const svc = service({ dataDir, fetch, repository })
+    const result = await svc.relinkRepositoryParts({})
+    expect(result).toMatchObject({ linked: 1, ambiguous: 0, notFound: 0, noMpn: 0, failed: 0 })
+    expect(result.results[0]).toMatchObject({ id: "bulk-1", status: "linked", partNumber: "296-BULK-1-ND", autoChosen: true })
+    expect(repository.get("bulk-1")?.digikey?.partNumber).toBe("296-BULK-1-ND")
+  })
+
+  test("manual link route still returns 409 with candidates for an ambiguous MPN", async () => {
+    const dataDir = path.join(root, "manual-ambiguous")
+    const repository = await seedRepositoryEntries(dataDir, [{ id: "manual-1", spec: partSpec("manual-1", "Manual", {}) }])
+    const svc = service({ dataDir, fetch: makeFetch().fetch, repository })
+    const server = await startRoutes(svc)
+    try {
+      const response = await fetch0(`${server.base}/api/parts/manual-1/digikey`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ query: "AMBIG" }),
+      })
+      expect(response.status).toBe(409)
+      expect(response.body).toMatchObject({ code: "ambiguous", candidates: expect.any(Array) })
+      expect((response.body.candidates as unknown[]).length).toBeGreaterThan(1)
+      expect(repository.get("manual-1")?.digikey).toBeUndefined()
+    } finally {
+      await server.close()
+    }
   })
 
   test("relinkBoardParts saves missing project parts with stable ids, skips built-ins and same-MPN entries, then links", async () => {

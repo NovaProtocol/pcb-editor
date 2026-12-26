@@ -322,6 +322,31 @@ describe("the files", () => {
     }
   })
 
+  it("downloads a BOM with a manual props.price line and without a props.excludeFromBom part", async () => {
+    let project = createProject("bom custom")
+    project = addComponent(project, "resistor", { ref: "R1", props: { resistance: "10k", price: "6.00" }, pcb: { placed: true } }).project
+    project = addComponent(project, "resistor", { ref: "R2", props: { resistance: "22k", excludeFromBom: "yes" }, pcb: { placed: true } }).project
+    show(project)
+    act(() => button("Export Bill of materials")!.click())
+    const bar = document.createElement("div")
+    document.body.append(bar)
+    const barRoot = createRoot(bar)
+    act(() => barRoot.render(<ExportDialogHost open onClose={() => {}} />))
+    try {
+      act(() => bar.querySelector<HTMLButtonElement>('button[aria-label="Download Bill of materials"]')!.click())
+      await until(() => bar.querySelector('[role="status"].absolute')?.textContent === "Exported the bill of materials.")
+      const csv = await text(saved[0].blob)
+      expect(csv).toContain("R1")
+      expect(csv).toContain("price=6.00")
+      expect(csv).toContain(",custom,")
+      expect(csv).not.toContain("R2")
+      expect(csv).toContain("1 priced, 0 not counted")
+    } finally {
+      act(() => barRoot.unmount())
+      bar.remove()
+    }
+  })
+
   it("lets a viewer export, and change nothing of the board", async () => {
     show(built("esp32-robot"))
     act(() => useProjectStore.setState({ role: "viewer" }))

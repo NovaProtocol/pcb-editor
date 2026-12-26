@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest"
+import JSZip from "jszip"
 import { bomCsv } from "../src/export/bom"
 import { buildFabricationFiles, buildFabricationZip, projectFileName } from "../src/export/bundle"
 import { drillHoles, excellonDrill, npthHoles } from "../src/export/excellon"
@@ -372,6 +373,27 @@ describe("bundle", () => {
   it("zips the fabrication files", async () => {
     const blob = await buildFabricationZip(sampleProject())
     expect(blob.size).toBeGreaterThan(500)
+  })
+
+  it("leaves props.excludeFromBom parts out of bom.csv and the zip, prices custom lines and keeps excluded parts in pnp.csv", async () => {
+    let p = createProject("skip board")
+    p = addComponent(p, "resistor", { ref: "R1", props: { resistance: "10k" }, pcb: { x: 0, y: 0, placed: true } }).project
+    p = addComponent(p, "resistor", { ref: "R2", props: { resistance: "22k", excludeFromBom: "true" }, pcb: { x: 5, y: 0, placed: true } }).project
+    p = addComponent(p, "resistor", { ref: "R3", props: { resistance: "33k", price: "6.00" }, pcb: { x: 10, y: 0, placed: true } }).project
+    const files = buildFabricationFiles(p)
+    expect(files["bom.csv"]).toContain("R1")
+    expect(files["bom.csv"]).not.toContain("R2")
+    expect(files["bom.csv"]).toContain("price=6.00")
+    expect(files["bom.csv"]).toContain(",custom,")
+    expect(files["pnp.csv"]).toContain("R1")
+    expect(files["pnp.csv"]).toContain("R2")
+    expect(files["pnp.csv"]).toContain("R3")
+    const zip = await JSZip.loadAsync(await buildFabricationZip(p))
+    const bom = await zip.file("bom.csv")!.async("string")
+    expect(bom).not.toContain("R2")
+    expect(bom).toContain("R3")
+    expect(bom).toContain(",custom,")
+    expect(await zip.file("pnp.csv")!.async("string")).toContain("R2")
   })
 })
 

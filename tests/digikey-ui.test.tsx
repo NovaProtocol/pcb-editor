@@ -451,6 +451,68 @@ describe("component cost in the Fabrication tab", () => {
     act(() => useProjectStore.setState({ role: "viewer" }))
     expect(byLabel<HTMLInputElement>("Board count")!.disabled).toBe(true)
   })
+
+  it("sets and clears a manual price inline on every ref of a BOM line and marks it Custom", async () => {
+    const fx = fixture([])
+    let project = createProject("custom price panel")
+    project = addComponent(project, "resistor", { ref: "R1", props: { resistance: "10k" } }).project
+    project = addComponent(project, "resistor", { ref: "R2", props: { resistance: "10k" } }).project
+    await showFabrication(fx, project)
+    await until(() => (byLabel("Components missing from DigiKey")?.textContent ?? "").includes("R1, R2: not linked"))
+    const input = byLabel<HTMLInputElement>("Set price ($)")!
+    expect(input.placeholder).toBe("Set price ($)")
+    act(() => type(input, "6.00"))
+    act(() => input.dispatchEvent(new FocusEvent("focusout", { bubbles: true })))
+    await until(() => document.querySelector('[data-testid="fab-component-cost-board"]')?.textContent === "Component cost $12.00 / board")
+    expect(projectApi().project!.components.every((c) => c.props.price === "6.00")).toBe(true)
+    expect(byLabel("Components missing from DigiKey")?.textContent).toContain("R1, R2: Custom $6.00")
+    expect(byLabel<HTMLInputElement>("Set price ($)")!.value).toBe("6.00")
+    expect(document.querySelector('[data-testid="fab-component-cost-breakdown"]')?.textContent).toBe("1 of 1 components priced")
+
+    const again = byLabel<HTMLInputElement>("Set price ($)")!
+    act(() => type(again, "-2"))
+    act(() => again.dispatchEvent(new FocusEvent("focusout", { bubbles: true })))
+    await flush()
+    expect(projectApi().project!.components.every((c) => c.props.price === "6.00")).toBe(true)
+    expect(again.value).toBe("6.00")
+
+    act(() => type(again, ""))
+    act(() => again.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true })))
+    await until(() => document.querySelector('[data-testid="fab-component-cost-breakdown"]')?.textContent === "0 of 1 components priced, 1 missing")
+    expect(projectApi().project!.components.every((c) => !("price" in c.props))).toBe(true)
+    expect(byLabel("Components missing from DigiKey")?.textContent).toContain("R1, R2: not linked")
+  })
+
+  it("excludes every component of a missing line from the BOM in one undoable edit and keeps them on the board", async () => {
+    const fx = fixture([])
+    let project = createProject("exclude panel")
+    project = addComponent(project, "resistor", { ref: "R1", props: { resistance: "10k" } }).project
+    project = addComponent(project, "resistor", { ref: "R2", props: { resistance: "10k" } }).project
+    await showFabrication(fx, project)
+    await until(() => (byLabel("Components missing from DigiKey")?.textContent ?? "").includes("R1, R2: not linked"))
+    click(byLabel("Exclude from BOM"))
+    await until(() => !byLabel("Components missing from DigiKey"))
+    const excluded = projectApi().project!
+    expect(excluded.components).toHaveLength(2)
+    expect(excluded.components.every((c) => c.props.excludeFromBom === "true")).toBe(true)
+    expect(excluded.components.every((c) => !c.flags?.notOnBoard)).toBe(true)
+    act(() => projectApi().undo())
+    await until(() => (byLabel("Components missing from DigiKey")?.textContent ?? "").includes("R1, R2: not linked"))
+    expect(projectApi().project!.components.every((c) => !c.props.excludeFromBom)).toBe(true)
+    expect(projectApi().project!.components).toHaveLength(2)
+  })
+
+  it("prices a manual line with an MPN without searching DigiKey", async () => {
+    const fx = fixture([])
+    let project = createProject("custom mpn panel")
+    project = addComponent(project, "jst_ph_2", { ref: "J4", props: { mpn: "B2B-PH-K-S", price: "6.50" } }).project
+    await showFabrication(fx, project)
+    await until(() => document.querySelector('[data-testid="fab-component-cost-board"]')?.textContent === "Component cost $6.50 / board")
+    expect(fx.calls.search).toHaveLength(0)
+    expect(fx.calls.product).toHaveLength(0)
+    expect(byLabel("Components missing from DigiKey")?.textContent).toContain("J4: Custom $6.50")
+    expect(document.querySelector('[data-testid="fab-component-cost-breakdown"]')?.textContent).toBe("1 of 1 components priced")
+  })
 })
 
 describe("DigiKey link in the parts repository dialog", () => {

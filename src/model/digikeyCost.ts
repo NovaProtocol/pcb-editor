@@ -1,6 +1,6 @@
 import type { CachedDigiKeyProduct, DigiKeyPriceBreak } from "./digikey"
 
-export type DigiKeyLineStatus = "priced" | "unlinked" | "missing" | "no price"
+export type DigiKeyLineStatus = "priced" | "custom" | "unlinked" | "missing" | "no price"
 
 export interface DigiKeyLineCost {
   status: DigiKeyLineStatus
@@ -36,6 +36,15 @@ export function normalizeBoardCount(value: unknown): number {
   return typeof value === "number" && Number.isInteger(value) && value >= 1 && value <= 100000 ? value : 1
 }
 
+/** A manual USD unit price from `props.price`: a non-negative decimal string, else null. */
+export function parseCustomPrice(value: unknown): number | null {
+  if (typeof value !== "string") return null
+  const text = value.trim()
+  if (!/^(?:\d+(?:\.\d+)?|\.\d+)$/.test(text)) return null
+  const price = Number(text)
+  return Number.isFinite(price) && price >= 0 ? price : null
+}
+
 /** The price break with the largest quantity at or below `batchQty`; null when none applies. */
 export function priceBreakFor(breaks: readonly DigiKeyPriceBreak[], batchQty: number): DigiKeyPriceBreak | null {
   if (!Number.isFinite(batchQty) || batchQty < 1) return null
@@ -52,9 +61,21 @@ export function lineCost(
   boardCountInput: number,
   product: CachedDigiKeyProduct | null | undefined,
   linked: boolean,
+  customPrice?: number | null,
 ): DigiKeyLineCost {
   const boardCount = normalizeBoardCount(boardCountInput)
   const batchQty = qtyPerBoard * boardCount
+  if (typeof customPrice === "number" && Number.isFinite(customPrice) && customPrice >= 0) {
+    const lineBatchCostUsd = round2(batchQty * customPrice)
+    return {
+      status: "custom",
+      qtyPerBoard,
+      batchQty,
+      unitPriceUsd: customPrice,
+      lineBatchCostUsd,
+      lineBoardCostUsd: round4(lineBatchCostUsd / boardCount),
+    }
+  }
   if (!linked) {
     return { status: "unlinked", qtyPerBoard, batchQty, unitPriceUsd: null, lineBatchCostUsd: null, lineBoardCostUsd: null }
   }
@@ -83,7 +104,7 @@ export function costTotals(lines: readonly DigiKeyLineCost[], boardCountInput: n
   let totalPricedQtyPerBoard = 0
   let totalPricedBatchQty = 0
   for (const line of lines) {
-    if (line.status !== "priced" || line.lineBatchCostUsd === null) continue
+    if ((line.status !== "priced" && line.status !== "custom") || line.lineBatchCostUsd === null) continue
     priced += 1
     batchSum += line.lineBatchCostUsd
     totalPricedQtyPerBoard += line.qtyPerBoard

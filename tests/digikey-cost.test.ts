@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, test } from "vitest"
-import { bomCsv, BOM_HEADER } from "../src/export/bom"
-import { costTotals, lineCost, priceBreakFor, round2, round4, unitPriceText } from "../src/model/digikeyCost"
+import { bomCsv, bomLines, BOM_HEADER } from "../src/export/bom"
+import { costTotals, lineCost, parseCustomPrice, priceBreakFor, round2, round4, unitPriceText } from "../src/model/digikeyCost"
 import { isDigiKeyMpnMatch, normalizeDigiKeyMpn, type CachedDigiKeyProduct, type DigiKeyPriceBreak } from "../src/model/digikey"
 import { customPartId } from "../src/model/customParts"
 import { addComponent, createProject } from "../src/model/ops"
@@ -45,6 +45,29 @@ describe("DigiKey pricing math", () => {
     expect(split.lineBoardCostUsd).toBe(0.0133)
     expect(round2(0.005)).toBe(0.01)
     expect(round4(1.23456)).toBe(1.2346)
+  })
+
+  test("a manual price overrides DigiKey data, keeps the same rounding and counts as priced", () => {
+    const product = { priceBreaks: [nm(10, 1)] } as CachedDigiKeyProduct
+    const custom = lineCost(2, 3, product, true, 6)
+    expect(custom).toEqual({ status: "custom", qtyPerBoard: 2, batchQty: 6, unitPriceUsd: 6, lineBatchCostUsd: 36, lineBoardCostUsd: 12 })
+    expect(lineCost(1, 1, null, false, 0)).toMatchObject({ status: "custom", unitPriceUsd: 0, lineBatchCostUsd: 0, lineBoardCostUsd: 0 })
+    // 7 * 3 * 0.0125 = 0.2625 rounds to 0.26; per board keeps four decimals.
+    const rounded = lineCost(7, 3, null, false, 0.0125)
+    expect(rounded).toMatchObject({ status: "custom", lineBatchCostUsd: 0.26, lineBoardCostUsd: 0.0867 })
+    expect(parseCustomPrice(" 6.00 ")).toBe(6)
+    expect(parseCustomPrice("0")).toBe(0)
+    expect(parseCustomPrice(".5")).toBe(0.5)
+    for (const bad of ["", "-1", "1e2", "6,5", "abc", "Infinity", "NaN"]) expect(parseCustomPrice(bad)).toBeNull()
+
+    const lines = [lineCost(1, 3, { priceBreaks: [nm(1, 1)] } as CachedDigiKeyProduct, true), custom, lineCost(1, 3, null, false)]
+    const totals = costTotals(lines, 3)
+    expect(totals.priced).toBe(2)
+    expect(totals.notCounted).toBe(1)
+    expect(totals.totalBatchCostUsd).toBe(39)
+    expect(totals.totalBoardCostUsd).toBe(13)
+    expect(totals.totalPricedQtyPerBoard).toBe(3)
+    expect(totals.totalPricedBatchQty).toBe(9)
   })
 
   test("markers unlinked, missing and no price lines and totals divide the summed batch cost", () => {
@@ -177,6 +200,79 @@ describe("BOM CSV with pricing", () => {
     expect(boardRow[9]).toBe("2.05")
     expect(boardRow[12]).toBe("Batch total 20.50 / 10 boards")
     installRepositoryEntries([])
+  })
+
+  test("prices a line by props.price, keeps the Properties entry, empties DigiKey PN and writes custom status", () => {
+    let project = createProject("Custom priced")
+    project = addComponent(project, "resistor", { ref: "R1", props: { resistance: "10k", price: "6.00" } }).project
+    project = addComponent(project, "resistor", { ref: "R2", props: { resistance: "10k", price: "6.00" } }).project
+    const csv = bomCsv(project, { boardCount: 2 })
+    const rows = csv.trimEnd().split("\n")
+    const line = rows.find((row) => row.startsWith('"R1, R2"'))!
+    expect(line).toContain("price=6.00")
+    expect(line).toContain(",,6,12.00,24.00,custom,Fixed resistor")
+    expect(rows[rows.length - 2]).toContain(',24.00,"1 priced, 0 not counted",')
+    expect(rows[rows.length - 1]).toContain("Batch total 24.00 / 2 boards")
+    // An explicit DigiKey link and product with no qty-1 break do not override the manual price.
+    const link = { partNumber: "296-34936-1-ND", mpn: "ADS1115IDGSR", query: "ADS1115IDGSR", linkedAt: 100 }
+    installRepositoryEntries([costedEntry(link)])
+    let linked = createProject("Custom over linked")
+    linked = addComponent(linked, COST_PART, { ref: "U1", props: { price: "6.00" } }).project
+    const products = new Map([["296-34936-1-ND", costProduct([nm(10, 1)])]])
+    const linkedCsv = bomCsv(linked, { boardCount: 1, products })
+    const u1 = linkedCsv.trimEnd().split("\n").find((row) => row.startsWith("U1,"))!
+    expect(u1).toContain("ADS1115IDGSR,,6,6.00,6.00,custom,")
+    expect(u1).not.toContain("296-34936-1-ND")
+    expect(linkedCsv).toContain("1 priced, 0 not counted")
+    installRepositoryEntries([])
+  })
+
+  test("excludes props.excludeFromBom truthy values from bomLines and BOM CSV but keeps falsy ones", () => {
+    for (const value of ["1", "true", "TRUE", "yes", "Yes", " true "]) {
+      let project = createProject("Excluded")
+      project = addComponent(project, "resistor", { ref: "R1", props: { resistance: "10k", excludeFromBom: value } }).project
+      project = addComponent(project, "resistor", { ref: "R2", props: { resistance: "22k" } }).project
+      expect(bomLines(project).map((line) => line.refs)).toEqual([["R2"]])
+      const csv = bomCsv(project)
+      expect(csv).not.toContain("R1")
+      expect(csv).toContain("R2")
+      // The component stays in the project.
+      expect(project.components).toHaveLength(2)
+      expect(project.components.some((c) => c.ref === "R1")).toBe(true)
+    }
+    for (const value of ["0", "false", "no", "exclude", ""]) {
+      let project = createProject("Included")
+      project = addComponent(project, "resistor", { ref: "R1", props: { resistance: "10k", excludeFromBom: value } }).project
+      expect(bomLines(project).map((line) => line.refs)).toEqual([["R1"]])
+    }
+  })
+
+  test("loadBomPricing skips excluded lines and does not look up manual prices through DigiKey", async () => {
+    let searches = 0
+    let products = 0
+    const source = {
+      status: async () => ({ configured: true, tokenCached: true, tokenExpiresAt: null, partCacheCount: 0, searchCacheCount: 0, datasheetCacheCount: 0, lastError: null }),
+      search: async (query: string) => {
+        searches += 1
+        return { query, normalizedQuery: query.toUpperCase(), results: [], cached: false, fetchedAt: 1, stale: false, warning: null }
+      },
+      product: async () => {
+        products += 1
+        throw new Error("should not load a product")
+      },
+    } as unknown as DigiKeySource
+    connectDigiKeySource(source)
+    let project = createProject("No lookups")
+    project = addComponent(project, "jst_ph_2", { ref: "J1", props: { mpn: "CUSTOM-MPN", price: "6.00" } }).project
+    project = addComponent(project, "jst_ph_2", { ref: "J2", props: { mpn: "EXCLUDED-MPN", excludeFromBom: "yes" } }).project
+    const csv = bomCsv(project, await loadBomPricing(project, 1))
+    expect(searches).toBe(0)
+    expect(products).toBe(0)
+    const rows = csv.trimEnd().split("\n")
+    expect(rows.some((row) => row.startsWith("J1,"))).toBe(true)
+    expect(rows.some((row) => row.startsWith("J2,"))).toBe(false)
+    expect(rows.find((row) => row.startsWith("J1,"))).toContain(",custom,")
+    expect(csv).toContain("1 priced, 0 not counted")
   })
 
   test("shows missing and no price status, and zero totals when nothing is priced", () => {

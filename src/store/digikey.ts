@@ -427,6 +427,8 @@ export async function loadBomPricing(project: Parameters<typeof bomLines>[0], bo
   const lines = bomLines(project)
   const mpns: string[] = []
   for (const line of lines) {
+    // A manual price overrides DigiKey, so the line needs no lookup or product.
+    if (line.customPrice !== null) continue
     const resolution = resolveBomLineDigiKey({ partId: line.partId, mpn: line.mpn }, entries)
     const lookup = resolution.lookup
     if (resolution.source === "mpn" && (!lookup || lookup.status === "pending") && line.mpn.trim()) mpns.push(line.mpn.trim())
@@ -439,6 +441,7 @@ export async function loadBomPricing(project: Parameters<typeof bomLines>[0], bo
   const resolvedIds = new Map<string, string>()
   const resolvedPartNumbers = new Map<string, string>()
   for (const line of lines) {
+    if (line.customPrice !== null) continue
     const resolution = resolveBomLineDigiKey({ partId: line.partId, mpn: line.mpn }, currentEntries, state)
     if (resolution.entry) resolvedIds.set(line.partId, resolution.entry.id)
     if (resolution.linked && resolution.partNumber) {
@@ -459,5 +462,6 @@ export async function loadBomPricing(project: Parameters<typeof bomLines>[0], bo
     products,
     repositoryPartIdOf: (partId) => resolvedIds.get(partId) ?? repositoryIdForPart(partId),
     digikeyPartNumberForLine: (line) => resolvedPartNumbers.get(bomLineKey(line)),
+    customPriceForLine: (line) => line.customPrice,
   }
 }

@@ -6,12 +6,14 @@ import { sendToOshPark } from "../export/oshPark"
 import { pcbwayUpload } from "../export/pcbway"
 import { bomLines } from "../export/bom"
 import { normalizeDigiKeyMpn } from "../model/digikey"
-import { costTotals, lineCost, normalizeBoardCount } from "../model/digikeyCost"
+import { costTotals, lineCost, normalizeBoardCount, parseCustomPrice } from "../model/digikeyCost"
+import { updateComponent } from "../model/ops"
 import { onBoard } from "../model/partFlags"
 import { formatLength } from "../model/rules"
 import { resolvedComponents } from "../model/ruleAreas"
 import { copperCount } from "../model/stack"
 import type { ComponentInstance, Project } from "../model/types"
+import { basePartId } from "../model/units"
 import { getConnectivity, getErc, useFillTick } from "../store/analysis"
 import { relinkSummaryText, repositoryEntryForPart, resolveBomLineDigiKey, useDigiKey } from "../store/digikey"
 import { usePartsRepository } from "../store/partsRepository"
@@ -192,6 +194,83 @@ function Readiness({ project: live }: { project: Project }) {
 
 // ---------- component cost ----------
 
+const sameProps = (a: Record<string, string>, b: Record<string, string>) => {
+  const keys = Object.keys(a)
+  return keys.length === Object.keys(b).length && keys.every((key) => a[key] === b[key])
+}
+
+/** One line the Component cost panel lists: a missing line or a line with a manual price. */
+function CostLineRow({
+  line,
+  reason,
+  viewer,
+  onReveal,
+  onSetPrice,
+  onExclude,
+}: {
+  line: { refs: string[]; priceText: string }
+  reason: string
+  viewer: boolean
+  onReveal: () => void
+  onSetPrice: (text: string) => boolean
+  onExclude: () => void
+}) {
+  const [draft, setDraft] = useState(line.priceText)
+  useEffect(() => {
+    setDraft(line.priceText)
+  }, [line.priceText])
+  const commit = () => {
+    const text = draft.trim()
+    if (text === "" && line.priceText === "") {
+      setDraft("")
+      return
+    }
+    if (text !== "" && parseCustomPrice(text) === null) {
+      setDraft(line.priceText)
+      return
+    }
+    if (!onSetPrice(text)) setDraft(line.priceText)
+    else setDraft(text)
+  }
+  return (
+    <li className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5">
+      <button type="button" className={`${LINK} max-w-full truncate text-left text-[11.5px] text-ink-2`} title={`Show ${line.refs.join(", ")}`} onClick={onReveal}>
+        {line.refs.join(", ")}: {reason}
+      </button>
+      <input
+        type="text"
+        inputMode="decimal"
+        aria-label="Set price ($)"
+        placeholder="Set price ($)"
+        className="field mono h-6 w-[92px] text-[11px]"
+        value={draft}
+        disabled={viewer}
+        onChange={(e) => setDraft(e.target.value)}
+        onBlur={commit}
+        onKeyDown={(e) => {
+          if (e.key === "Enter") {
+            e.preventDefault()
+            commit()
+            ;(e.target as HTMLInputElement).blur()
+          } else if (e.key === "Escape") {
+            setDraft(line.priceText)
+            ;(e.target as HTMLInputElement).blur()
+          }
+        }}
+      />
+      <button
+        type="button"
+        aria-label="Exclude from BOM"
+        disabled={viewer}
+        onClick={onExclude}
+        className="shrink-0 rounded px-1 text-[11.5px] font-medium text-select outline-none hover:underline focus-visible:ring-2 focus-visible:ring-select/40 disabled:opacity-45 disabled:hover:no-underline"
+      >
+        Exclude from BOM
+      </button>
+    </li>
+  )
+}
+
 function ComponentCost({ project }: { project: Project }) {
   const viewer = useProjectStore((s) => s.role === "viewer")
   const entries = usePartsRepository((s) => s.entries)
@@ -221,6 +300,7 @@ function ComponentCost({ project }: { project: Project }) {
   const linkedPartNumbers = useMemo(() => {
     const set = new Set<string>()
     for (const line of lines) {
+      if (line.customPrice !== null) continue
       const entry = repositoryEntryForPart(entries, { partId: line.partId, mpn: line.mpn })
       const partNumber = entry?.digikey?.partNumber
       if (partNumber) set.add(partNumber)
@@ -231,6 +311,7 @@ function ComponentCost({ project }: { project: Project }) {
   const unresolvedMpns = useMemo(() => {
     const unique = new Map<string, string>()
     for (const line of lines) {
+      if (line.customPrice !== null) continue
       const entry = repositoryEntryForPart(entries, { partId: line.partId, mpn: line.mpn })
       if (entry) continue
       const trimmed = line.mpn.trim()
@@ -274,7 +355,7 @@ function ComponentCost({ project }: { project: Project }) {
           line,
           resolution,
           product: resolution.product,
-          cost: lineCost(line.refs.length, committed, resolution.product, resolution.linked),
+          cost: lineCost(line.refs.length, committed, resolution.product, resolution.linked, line.customPrice),
         }
       }),
     [committed, entries, lines, mpnLookups, products],
@@ -287,9 +368,11 @@ function ComponentCost({ project }: { project: Project }) {
       ),
     [rows, committed],
   )
-  const missing = rows.filter((r) => r.cost.status !== "priced")
-  const mpnLinkedRows = rows.filter((r) => r.resolution.source === "mpn" && r.resolution.linked)
+  const missing = rows.filter((r) => r.cost.status !== "priced" && r.cost.status !== "custom")
+  const listed = rows.filter((r) => r.cost.status !== "priced")
+  const mpnLinkedRows = rows.filter((r) => r.cost.status !== "custom" && r.resolution.source === "mpn" && r.resolution.linked)
   const mpnPending = lines.some((line) => {
+    if (line.customPrice !== null) return false
     const entry = repositoryEntryForPart(entries, { partId: line.partId, mpn: line.mpn })
     if (entry) return false
     const key = normalizeDigiKeyMpn(line.mpn)
@@ -300,11 +383,11 @@ function ComponentCost({ project }: { project: Project }) {
   const loading = linkedPartNumbers.some((pn) => loadingMap[pn]) || mpnPending
   const firstError =
     linkedPartNumbers.map((pn) => errors[pn]).find((e) => !!e) ??
-    rows.map((r) => (r.resolution.source === "mpn" ? r.resolution.lookup?.error : null)).find((e) => !!e) ??
+    rows.map((r) => (r.cost.status !== "custom" && r.resolution.source === "mpn" ? r.resolution.lookup?.error : null)).find((e) => !!e) ??
     null
   const configured = status?.configured !== false
   const warning = statusError ?? (!configured ? "DigiKey isn't configured on this server; showing cached prices." : null) ?? (firstError && !totals.priced ? firstError : null)
-  const noCachedData = !!warning && rows.every((r) => !r.product)
+  const noCachedData = !!warning && rows.every((r) => !r.product && r.cost.status !== "custom")
   const allPriced = lines.length > 0 && totals.priced === lines.length
   const empty = lines.length === 0
 
@@ -368,6 +451,40 @@ function ComponentCost({ project }: { project: Project }) {
     } finally {
       setLinkingBoard(false)
     }
+  }
+
+  const applyLineProps = (line: (typeof rows)[number]["line"], update: (props: Record<string, string>) => Record<string, string> | null) => {
+    if (viewer) return
+    const refs = new Set(line.refs)
+    const partId = basePartId(line.partId)
+    projectApi().commit((p) => {
+      const targets = p.components.filter((c) => refs.has(c.ref) && basePartId(c.partId) === partId)
+      if (!targets.length) return p
+      let next = p
+      let changed = false
+      for (const c of targets) {
+        const props = update(c.props)
+        if (!props || sameProps(props, c.props)) continue
+        next = updateComponent(next, c.id, { props })
+        changed = true
+      }
+      return changed ? next : p
+    })
+  }
+
+  const setLinePrice = (line: (typeof rows)[number]["line"], text: string): boolean => {
+    if (text !== "" && parseCustomPrice(text) === null) return false
+    applyLineProps(line, (props) => {
+      const next = { ...props }
+      if (text === "") delete next.price
+      else next.price = text
+      return next
+    })
+    return true
+  }
+
+  const excludeLine = (line: (typeof rows)[number]["line"]) => {
+    applyLineProps(line, (props) => ({ ...props, excludeFromBom: "true" }))
   }
 
   const revealMissing = (refs: string[]) => {
@@ -469,19 +586,30 @@ function ComponentCost({ project }: { project: Project }) {
           {linkBoardError}
         </p>
       )}
-      {missing.length > 0 && (
+      {listed.length > 0 && (
         <ul className="mt-0.5 space-y-0.5 text-[11.5px] text-ink-2" aria-label="Components missing from DigiKey">
-          {missing.slice(0, 4).map(({ line, cost }) => {
-            const reason = cost.status === "no price" ? "no DigiKey price" : cost.status === "missing" ? "DigiKey data missing" : "not linked"
+          {listed.slice(0, 4).map(({ line, cost }) => {
+            const reason =
+              cost.status === "custom"
+                ? `Custom ${usd.format(cost.unitPriceUsd ?? 0)}`
+                : cost.status === "no price"
+                  ? "no DigiKey price"
+                  : cost.status === "missing"
+                    ? "DigiKey data missing"
+                    : "not linked"
             return (
-              <li key={`${line.partId}:${line.refs.join(",")}`}>
-                <button type="button" className={`${LINK} max-w-full truncate text-left text-[11.5px] text-ink-2`} title={`Show ${line.refs.join(", ")}`} onClick={() => revealMissing(line.refs)}>
-                  {line.refs.join(", ")}: {reason}
-                </button>
-              </li>
+              <CostLineRow
+                key={`${line.partId}:${line.refs.join(",")}`}
+                line={line}
+                reason={reason}
+                viewer={viewer}
+                onReveal={() => revealMissing(line.refs)}
+                onSetPrice={(text) => setLinePrice(line, text)}
+                onExclude={() => excludeLine(line)}
+              />
             )
           })}
-          {missing.length > 4 && <li className={NOTE}>+{missing.length - 4} more</li>}
+          {listed.length > 4 && <li className={NOTE}>+{listed.length - 4} more</li>}
         </ul>
       )}
     </Section>

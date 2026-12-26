@@ -6,7 +6,7 @@ import { inBom } from "../model/partFlags"
 import { withRuleAreaFlags } from "../model/ruleAreas"
 import type { Project } from "../model/types"
 import type { CachedDigiKeyProduct } from "../model/digikey"
-import { costTotals, lineCost, normalizeBoardCount, round2, unitPriceText, usdAmountText } from "../model/digikeyCost"
+import { costTotals, lineCost, normalizeBoardCount, parseCustomPrice, round2, unitPriceText, usdAmountText } from "../model/digikeyCost"
 import { repositoryEntry } from "../model/partsRepository"
 
 /** Quote a CSV field when it contains separators, quotes, newlines or edge whitespace. */
@@ -19,6 +19,12 @@ export const csvRow = (fields: (string | number)[]) => fields.map(csvField).join
 
 const naturalCompare = (a: string, b: string) => a.localeCompare(b, undefined, { numeric: true })
 
+/** Whether a component's `props.excludeFromBom` takes it out of the BOM: 1, true or yes, whatever the case. */
+export function isExcludedFromBomProps(props: Record<string, string> | undefined): boolean {
+  const value = props?.excludeFromBom?.trim().toLowerCase()
+  return value === "1" || value === "true" || value === "yes"
+}
+
 /** One line of the bill of materials: a distinct part, with every reference that is one. */
 export interface BomLine {
   partId: string
@@ -28,6 +34,10 @@ export interface BomLine {
   properties: string
   mpn: string
   description: string
+  /** The valid manual unit price from `props.price`, else null. */
+  customPrice: number | null
+  /** The manual price text as written in `props.price` when valid, else empty. */
+  priceText: string
 }
 
 /** The lines of the bill of materials in the order the CSV lists them, line 1 first: what the assembly drawing numbers parts by. */
@@ -41,7 +51,10 @@ export function bomLines(source: Project): BomLine[] {
     if (!part || !isSchematicPart(part) || part.unitOf) continue
     // A part brought in from KiCad can be marked virtual, not in the BOM, board only or do not populate.
     if (!inBom(c)) continue
+    // A component excluded by its props stays on the schematic and board, and is left out of the BOM.
+    if (isExcludedFromBomProps(c.props)) continue
     const value = valueText(c, part)
+    const customPrice = parseCustomPrice(c.props.price)
     const mpn = c.props.mpn ?? part.mpn ?? ""
     // An imported symbol has no land until it is linked to a board; the footprint its file names is carried as text.
     const footprint = c.footprint || c.props.Footprint || ""
@@ -67,6 +80,8 @@ export function bomLines(source: Project): BomLine[] {
       properties,
       mpn,
       description: part.description,
+      customPrice,
+      priceText: customPrice !== null ? c.props.price.trim() : "",
     })
   }
   return [...groups.values()].map((g) => ({ ...g, refs: g.refs.sort(naturalCompare) })).sort((a, b) => naturalCompare(a.refs[0], b.refs[0]))
@@ -80,6 +95,8 @@ export interface BomCsvOptions {
   repositoryPartIdOf?: (partId: string) => string
   /** DigiKey part number resolved for a BOM line (repository link or by-MPN cached DigiKey lookup). */
   digikeyPartNumberForLine?: (line: BomLine) => string | null | undefined
+  /** Manual USD unit price for a BOM line; overrides DigiKey pricing, null or undefined falls back to the line's props.price. */
+  customPriceForLine?: (line: BomLine) => number | null | undefined
 }
 
 export const BOM_HEADER = [
@@ -102,15 +119,22 @@ export function bomCsv(source: Project, options?: BomCsvOptions): string {
   const boardCount = normalizeBoardCount(options?.boardCount ?? source.boardCount)
   const lines = bomLines(source)
   const costs = lines.map((line) => {
+    const override = options?.customPriceForLine?.(line)
+    const customPrice = typeof override === "number" && Number.isFinite(override) && override >= 0 ? override : override === undefined ? line.customPrice : null
     const repoId = options?.repositoryPartIdOf ? options.repositoryPartIdOf(line.partId) : line.partId
     const explicitPartNumber = options?.digikeyPartNumberForLine?.(line)
-    const partNumber = explicitPartNumber !== undefined ? explicitPartNumber : (options?.products ? repositoryEntry(repoId)?.digikey?.partNumber : null) ?? null
+    const partNumber =
+      customPrice !== null
+        ? null
+        : explicitPartNumber !== undefined
+          ? explicitPartNumber
+          : (options?.products ? repositoryEntry(repoId)?.digikey?.partNumber : null) ?? null
     const product = partNumber && options?.products ? options.products.get(partNumber) : undefined
-    return { line, partNumber, cost: lineCost(line.refs.length, boardCount, product, !!partNumber) }
+    return { line, partNumber, cost: lineCost(line.refs.length, boardCount, product, !!partNumber, customPrice) }
   })
   const rows = [csvRow([...BOM_HEADER])]
   for (const { line, partNumber, cost } of costs) {
-    const priced = cost.status === "priced"
+    const priced = cost.status === "priced" || cost.status === "custom"
     rows.push(
       csvRow([
         line.refs.join(", "),

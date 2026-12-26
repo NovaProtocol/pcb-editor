@@ -8,6 +8,7 @@ import { DigiKeyService, type DigiKeyFetch } from "../server/src/digikey"
 import { handleDigiKeyRequest } from "../server/src/digikeyRoutes"
 import { normalizeDimensions, normalizeDigiKeyProduct, normalizeDigiKeySearch } from "../server/src/digikeyNormalize"
 import { PartsRepository } from "../server/src/repository"
+import { DigiKeyStore } from "../server/src/digikeyStore"
 import { addComponent, createProject } from "../src/model/ops"
 import type { Project } from "../src/model/types"
 
@@ -464,7 +465,8 @@ describe("DigiKey service", () => {
       "Y",
       10,
     )
-    expect(noDigits[0].package).toBe("Tape & Reel (TR)")
+    expect(noDigits[0].package).toBeNull()
+    expect(noDigits[0].packaging).toBe("Tape & Reel (TR)")
     expect(noDigits[0].pinCount).toBeNull()
     const parameterWins = normalizeDigiKeyProduct({
       ManufacturerProductNumber: "Z",
@@ -894,6 +896,135 @@ describe("DigiKey save with entry and relink", () => {
     expect(result).toMatchObject({ linked: 1, ambiguous: 0, notFound: 0, noMpn: 0, failed: 0 })
     expect(result.results[0]).toMatchObject({ id: "bulk-1", status: "linked", partNumber: "296-BULK-1-ND", autoChosen: true })
     expect(repository.get("bulk-1")?.digikey?.partNumber).toBe("296-BULK-1-ND")
+  })
+
+  test("relinkRepositoryParts switches to the preferred productdetails variation and caches its price breaks", async () => {
+    const dataDir = path.join(root, "relink-productdetails")
+    const repository = await seedRepositoryEntries(dataDir, [
+      { id: "uln-1", spec: partSpec("uln-1", "ULN2803", { mpn: "ULN2803ADWR" }) },
+      { id: "manual-tr", spec: partSpec("manual-tr", "Manual TR", {}) },
+    ])
+    const ulnRaw = {
+      Product: {
+        ManufacturerProductNumber: "ULN2803ADWR",
+        Manufacturer: { Name: "Texas Instruments" },
+        Description: { ProductDescription: "Darlington transistor array" },
+        ProductUrl: "https://www.digikey.com/en/products/detail/texas-instruments/ULN2803ADWR/296-15777-1-ND",
+        DatasheetUrl: PDF_URL,
+        Parameters: [
+          { ParameterText: "Package / Case", ValueText: "20-SOIC (0.295\", 7.50mm Width)" },
+          { ParameterText: "Supplier Device Package", ValueText: "20-SOIC" },
+        ],
+        ProductVariations: [
+          { DigiKeyProductNumber: "296-15777-2-ND", PackageType: { Name: "Tape & Reel (TR)" }, QuantityAvailable: 2000, StandardPricing: [{ BreakQuantity: 2000, UnitPrice: 0.5365 }] },
+          { DigiKeyProductNumber: "296-15777-1-ND", PackageType: { Name: "Cut Tape (CT)" }, QuantityAvailable: 500, StandardPricing: [{ BreakQuantity: 1, UnitPrice: 0.9 }, { BreakQuantity: 10, UnitPrice: 0.8 }] },
+          { DigiKeyProductNumber: "296-15777-6-ND", PackageType: { Name: "Digi-Reel" }, QuantityAvailable: 200, StandardPricing: [{ BreakQuantity: 1, UnitPrice: 1.0 }] },
+        ],
+      },
+    }
+    const searchOnlyTr = {
+      Product: {
+        ...ulnRaw.Product,
+        ProductVariations: [ulnRaw.Product.ProductVariations[0]],
+      },
+    }
+    const { fetch, calls } = makeFetch((url, init) => {
+      if (url.includes("/keyword") && String(init.body ?? "").includes("ULN2803ADWR")) return jsonResponse(searchRaw([searchOnlyTr]))
+      if (url.includes("/productdetails")) return jsonResponse(ulnRaw)
+      return undefined
+    })
+    const svc = service({ dataDir, fetch, repository })
+    const result = await svc.relinkRepositoryParts({})
+    expect(result).toMatchObject({ linked: 1, ambiguous: 0, notFound: 0, noMpn: 0, failed: 0 })
+    expect(result.results.find((r) => r.id === "uln-1")).toMatchObject({
+      id: "uln-1",
+      status: "linked",
+      partNumber: "296-15777-1-ND",
+      autoChosen: true,
+    })
+    const linked = repository.get("uln-1")!
+    expect(linked.digikey?.partNumber).toBe("296-15777-1-ND")
+    expect(linked.spec.props.package).toBe("20-SOIC")
+    expect(calls.filter((c) => c.url.includes("/productdetails"))).toHaveLength(1)
+    expect(calls.filter((c) => c.url.includes("/keyword"))).toHaveLength(1)
+
+    const cached = await svc.getProduct("296-15777-1-ND")
+    expect(cached.cached).toBe(true)
+    expect(cached.product.partNumber).toBe("296-15777-1-ND")
+    expect(cached.product.priceBreaks).toEqual([
+      { quantity: 1, unitPriceUsd: 0.9, currency: "USD" },
+      { quantity: 10, unitPriceUsd: 0.8, currency: "USD" },
+    ])
+    expect(calls.filter((c) => c.url.includes("/productdetails"))).toHaveLength(1)
+    expect(calls.filter((c) => c.url === PDF_URL)).toHaveLength(1)
+
+    const store = new DigiKeyStore({ dataDir })
+    try {
+      const aliases = store.readAliases()
+      expect(aliases["296-15777-2-ND"]).toBe("296-15777-1-ND")
+      expect(aliases["296-15777-1-ND"]).toBe("296-15777-1-ND")
+      expect(aliases["ULN2803ADWR"]).toBe("296-15777-1-ND")
+      expect(store.readRawProduct("296-15777-1-ND")).toMatchObject({ Product: { ManufacturerProductNumber: "ULN2803ADWR" } })
+      expect(store.readProduct("296-15777-1-ND")?.partNumber).toBe("296-15777-1-ND")
+      expect(store.readProduct("296-15777-2-ND")).toBeNull()
+    } finally {
+      store.close()
+    }
+
+    const manualTr = await svc.getProduct("296-15777-2-ND")
+    expect(manualTr.product.partNumber).toBe("296-15777-2-ND")
+    expect(manualTr.product.priceBreaks).toEqual([{ quantity: 2000, unitPriceUsd: 0.5365, currency: "USD" }])
+    expect(calls.filter((c) => c.url.includes("/productdetails"))).toHaveLength(2)
+    const manualSave = await svc.linkRepositoryPart("manual-tr", {
+      partNumber: "296-15777-2-ND",
+      entry: { id: "manual-tr", spec: partSpec("manual-tr", "Manual TR", { mpn: "ULN2803ADWR" }), model: null },
+    })
+    expect(manualSave.entry.digikey?.partNumber).toBe("296-15777-2-ND")
+  })
+
+  test("module product without Package / Case keeps package null, packaging Box and relink leaves spec.props.package unset", async () => {
+    const dataDir = path.join(root, "module-package")
+    const repository = await seedRepositoryEntries(dataDir, [
+      { id: "module-1", spec: partSpec("module-1", "RF Module", { mpn: "MODULEMPN" }) },
+    ])
+    const moduleProduct = {
+      ManufacturerProductNumber: "MODULEMPN",
+      Manufacturer: { Name: "Module Maker" },
+      Description: { ProductDescription: "RF transceiver module" },
+      ProductUrl: "https://www.digikey.com/en/products/detail/x/MOD-BOX-ND",
+      DatasheetUrl: PDF_URL,
+      Parameters: [
+        { ParameterText: "Supplier Device Package", ValueText: "LGA-8" },
+      ],
+      ProductVariations: [
+        { DigiKeyProductNumber: "MOD-BOX-ND", PackageType: { Name: "Box" }, QuantityAvailable: 5, StandardPricing: [{ BreakQuantity: 1, UnitPrice: 12.5 }] },
+      ],
+    }
+    const moduleRaw = { Product: moduleProduct }
+    const searchResults = normalizeDigiKeySearch({ ProductSearch: { Products: [moduleProduct] } }, "MODULEMPN", "MODULEMPN", 10)
+    expect(searchResults[0].package).toBeNull()
+    expect(searchResults[0].packaging).toBe("Box")
+    const normalized = normalizeDigiKeyProduct(moduleRaw)
+    expect(normalized.package).toBeNull()
+    expect(normalized.packaging).toBe("Box")
+    expect(normalized.supplierDevicePackage).toBe("LGA-8")
+
+    const { fetch } = makeFetch((url, init) => {
+      if (url.includes("/keyword") && String(init.body ?? "").includes("MODULEMPN")) return jsonResponse(searchRaw([moduleRaw]))
+      if (url.includes("/productdetails")) return jsonResponse(moduleRaw)
+      return undefined
+    })
+    const svc = service({ dataDir, fetch, repository })
+    const result = await svc.relinkRepositoryParts({})
+    expect(result).toMatchObject({ linked: 1, ambiguous: 0, notFound: 0, noMpn: 0, failed: 0 })
+    expect(result.results[0]).toMatchObject({ id: "module-1", status: "linked", partNumber: "MOD-BOX-ND" })
+    const linked = repository.get("module-1")!
+    expect(linked.digikey?.partNumber).toBe("MOD-BOX-ND")
+    expect(linked.spec.props).not.toHaveProperty("package")
+    const cached = await svc.getProduct("MOD-BOX-ND")
+    expect(cached.cached).toBe(true)
+    expect(cached.product.package).toBeNull()
+    expect(cached.product.packaging).toBe("Box")
   })
 
   test("manual link route still returns 409 with candidates for an ambiguous MPN", async () => {

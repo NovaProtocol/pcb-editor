@@ -394,6 +394,18 @@ export class DigiKeyStore {
     })
   }
 
+  readRawProduct(partNumber: string): unknown | null {
+    return this.attempt((db) => {
+      const row = db.prepare("SELECT raw_json FROM raw_products WHERE part_number = ?").get(partNumber) as { raw_json?: string } | undefined
+      if (!row?.raw_json) return null
+      try {
+        return JSON.parse(row.raw_json) as unknown
+      } catch {
+        return null
+      }
+    })
+  }
+
   readSearch(normalizedQuery: string, limit: number): CachedDigiKeySearch | null {
     return this.attempt((db) => {
       const row = db

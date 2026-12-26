@@ -16,7 +16,12 @@ import {
 import { parseRepositoryEntry, type RepositoryPartEntry } from "../../src/model/partsRepository"
 import type { Project } from "../../src/model/types"
 import type { PartsRepository } from "./repository"
-import { normalizeDigiKeyProduct, normalizeDigiKeySearch } from "./digikeyNormalize"
+import {
+  normalizeDigiKeyProduct,
+  normalizeDigiKeySearch,
+  pickPreferredPackagingVariant,
+  pickPreferredProductDetailsVariation,
+} from "./digikeyNormalize"
 import { DigiKeyStore, datasheetCachePath } from "./digikeyStore"
 
 export type DigiKeyErrorCode =
@@ -146,6 +151,7 @@ export interface DigiKeyToolProduct {
   manufacturer: string
   description: string
   package: string | null
+  packaging?: string | null
   supplierDevicePackage: string | null
   footprint: string | null
   pinCount: number | null
@@ -266,45 +272,8 @@ function datasheetWrapperHint(rawUrl: string, html: string): URL | null {
   return null
 }
 
-const compareNumberAsc = (a: number, b: number): number => (a === b ? 0 : a < b ? -1 : 1)
-const compareNumberDesc = (a: number, b: number): number => (a === b ? 0 : a > b ? -1 : 1)
-const compareTextAsc = (a: string, b: string): number => (a === b ? 0 : a < b ? -1 : 1)
-const firstPriceBreak = (candidate: CachedDigiKeySearchResult) => candidate.priceBreaks?.[0]
-const firstBreakQuantity = (candidate: CachedDigiKeySearchResult): number => {
-  const quantity = firstPriceBreak(candidate)?.quantity
-  return typeof quantity === "number" && Number.isFinite(quantity) ? quantity : Number.POSITIVE_INFINITY
-}
-const firstBreakPrice = (candidate: CachedDigiKeySearchResult): number => {
-  const price = firstPriceBreak(candidate)?.unitPriceUsd
-  return typeof price === "number" && Number.isFinite(price) ? price : Number.POSITIVE_INFINITY
-}
-const candidateStock = (candidate: CachedDigiKeySearchResult): number =>
-  typeof candidate.stock === "number" && Number.isFinite(candidate.stock) ? candidate.stock : Number.NEGATIVE_INFINITY
-
-/**
- * Deterministic packaging-variant pick for batch relink when one exact MPN has several DigiKey
- * part numbers: prefer single-unit buyable (quantity <= 1), then lowest unit price at that first
- * break, then highest stock, then part number; if none is single-unit, prefer the smallest first
- * break quantity before the same price/stock/part-number order.
- */
 export function pickBatchRelinkVariant(matches: CachedDigiKeySearchResult[]): CachedDigiKeySearchResult | null {
-  if (!matches.length) return null
-  const singleUnit = matches.filter((candidate) => firstBreakQuantity(candidate) <= 1)
-  if (singleUnit.length) {
-    return [...singleUnit].sort(
-      (a, b) =>
-        compareNumberAsc(firstBreakPrice(a), firstBreakPrice(b)) ||
-        compareNumberDesc(candidateStock(a), candidateStock(b)) ||
-        compareTextAsc(a.partNumber, b.partNumber),
-    )[0]
-  }
-  return [...matches].sort(
-    (a, b) =>
-      compareNumberAsc(firstBreakQuantity(a), firstBreakQuantity(b)) ||
-      compareNumberAsc(firstBreakPrice(a), firstBreakPrice(b)) ||
-      compareNumberDesc(candidateStock(a), candidateStock(b)) ||
-      compareTextAsc(a.partNumber, b.partNumber),
-  )[0]
+  return pickPreferredPackagingVariant(matches)
 }
 
 export class DigiKeyService {
@@ -325,6 +294,7 @@ export class DigiKeyService {
   private tokenLoaded = false
   private tokenPromise: Promise<TokenEntry> | null = null
   private readonly productPending = new Map<string, Promise<DigiKeyProductResponse>>()
+  private readonly rawPending = new Map<string, Promise<unknown>>()
   private readonly searchPending = new Map<string, Promise<DigiKeySearchResponse>>()
   private aliasQueue: Promise<unknown> = Promise.resolve()
   private lastError: string | null = null
@@ -356,6 +326,19 @@ export class DigiKeyService {
 
   private async readCachedProduct(partNumber: string): Promise<CachedDigiKeyProduct | null> {
     return this.store.readProduct(partNumber)
+  }
+
+  private async readRawProductDetails(partNumber: string): Promise<{ raw: unknown; cached: boolean }> {
+    const cached = this.store.readRawProduct(partNumber)
+    if (cached !== null) return { raw: cached, cached: true }
+    if (!this.configured) throw new DigiKeyError(503, "not_configured", "DigiKey isn't configured on this server.")
+    const existing = this.rawPending.get(partNumber)
+    if (existing) return { raw: await existing, cached: false }
+    const promise = this.apiRequest<unknown>(`/products/v4/search/${encodeURIComponent(partNumber)}/productdetails`, { method: "GET" }).finally(() => {
+      if (this.rawPending.get(partNumber) === promise) this.rawPending.delete(partNumber)
+    })
+    this.rawPending.set(partNumber, promise)
+    return { raw: await promise, cached: false }
   }
 
   private async writeCachedProduct(product: CachedDigiKeyProduct): Promise<void> {
@@ -986,6 +969,103 @@ export class DigiKeyService {
     return { product: response.product, cached: response.cached, canonical: response.product.partNumber, ...(autoChosen ? { autoChosen: true } : {}) }
   }
 
+  /**
+   * Batch-relink resolution: like resolveByQuery, but once raw productdetails JSON is available
+   * (cache-first, one productdetails fetch at most) it picks the preferred packaging variation and
+   * normalizes/caches/links that preferred part number. Manual link and getProduct keep using
+   * resolveByQuery/getProduct and honour the requested part number.
+   */
+  async resolveRelinkProduct(query: string): Promise<{ product: CachedDigiKeyProduct; cached: boolean; canonical: string; autoChosen?: boolean }> {
+    const trimmed = query.trim()
+    if (!trimmed || trimmed.length > 200 || /[\u0000-\u001f\u007f]/.test(trimmed)) {
+      throw new DigiKeyError(400, "invalid", "query or partNumber is required.")
+    }
+    const normalized = normalizeDigiKeyQuery(trimmed)
+    const aliases = await this.readAliases()
+    let requestedPartNumber: string | null = null
+    let cachedFallback: CachedDigiKeyProduct | null = null
+    let autoChosen = false
+    const aliased = aliases.aliases[normalized]
+    if (aliased) {
+      requestedPartNumber = aliased
+      cachedFallback = await this.readCachedProduct(aliased)
+    }
+    if (!requestedPartNumber && DIGIKEY_PART_NUMBER_PATTERN.test(trimmed)) {
+      const cached = await this.readCachedProduct(trimmed)
+      if (cached) {
+        requestedPartNumber = cached.partNumber || trimmed
+        cachedFallback = cached
+      }
+    }
+    if (!requestedPartNumber) {
+      const search = await this.search(trimmed, { limit: 25 })
+      let match = search.results.find((r) => r.partNumber.toLowerCase() === trimmed.toLowerCase())
+      if (!match) {
+        const mpnMatches = search.results.filter((r) => normalizeDigiKeyQuery(r.mpn) === normalized)
+        if (mpnMatches.length > 1) {
+          match = pickBatchRelinkVariant(mpnMatches) ?? undefined
+          if (!match) {
+            throw new DigiKeyError(409, "ambiguous", "Multiple DigiKey parts match this query.", {
+              candidates: mpnMatches.map((r) => ({ partNumber: r.partNumber, mpn: r.mpn, package: r.package, stock: r.stock })),
+            })
+          }
+          autoChosen = true
+        } else {
+          match = mpnMatches[0]
+        }
+      }
+      if (match) requestedPartNumber = match.partNumber
+      else if (DIGIKEY_PART_NUMBER_PATTERN.test(trimmed)) requestedPartNumber = trimmed
+      else throw new DigiKeyError(404, "not_found", "No DigiKey part matched that query.")
+    }
+    let rawDetails: { raw: unknown; cached: boolean }
+    try {
+      rawDetails = await this.readRawProductDetails(requestedPartNumber)
+    } catch (error) {
+      if (cachedFallback) {
+        return {
+          product: cachedFallback,
+          cached: true,
+          canonical: cachedFallback.partNumber,
+          ...(autoChosen ? { autoChosen: true } : {}),
+        }
+      }
+      throw error
+    }
+    const preferred = pickPreferredProductDetailsVariation(rawDetails.raw)
+    const preferredPartNumber =
+      preferred?.partNumber && DIGIKEY_PART_NUMBER_PATTERN.test(preferred.partNumber) ? preferred.partNumber : requestedPartNumber
+    if (preferredPartNumber !== requestedPartNumber) autoChosen = true
+    const now = this.now()
+    const cachedTarget = await this.readCachedProduct(preferredPartNumber)
+    const cachedRequested = requestedPartNumber === preferredPartNumber ? cachedTarget : await this.readCachedProduct(requestedPartNumber)
+    const product = normalizeDigiKeyProduct(rawDetails.raw, {
+      requestedPartNumber: preferredPartNumber,
+      fallbackPartNumber: preferredPartNumber,
+      now,
+    })
+    if (!product.partNumber) product.partNumber = preferredPartNumber
+    const previousDatasheet = cachedTarget?.datasheet ?? cachedRequested?.datasheet ?? cachedFallback?.datasheet ?? null
+    product.datasheet = await this.fetchDatasheet(product, previousDatasheet, !rawDetails.cached, now)
+    product.checkedAt = now
+    product.lastError = null
+    this.store.withTransaction(() => {
+      this.store.writeRawProduct(product.partNumber, rawDetails.raw, now)
+      this.store.writeProduct(product)
+      this.store.setAlias(requestedPartNumber, product.partNumber)
+      this.store.setAlias(product.partNumber, product.partNumber)
+      if (product.mpn) this.store.setAlias(product.mpn, product.partNumber)
+    })
+    this.lastError = null
+    const cached = rawDetails.cached || !!cachedTarget || !!cachedRequested || !!cachedFallback
+    return {
+      product,
+      cached,
+      canonical: product.partNumber,
+      ...(autoChosen ? { autoChosen: true } : {}),
+    }
+  }
+
   private linkFromProduct(
     product: CachedDigiKeyProduct,
     query: string,
@@ -1180,7 +1260,7 @@ export class DigiKeyService {
           continue
         }
         try {
-          const resolved = await this.resolveByQuery(mpn, { batchVariant: true })
+          const resolved = await this.resolveRelinkProduct(mpn)
           const product = await this.ensureDatasheetForSave(resolved.product, resolved.cached)
           const canonical = product.partNumber
           if (!canonical) throw new DigiKeyError(502, "upstream_error", "DigiKey returned no part number.")
@@ -1193,7 +1273,7 @@ export class DigiKeyService {
             if (value && !(props[key] ?? "").trim()) props[key] = value
           }
           fill("manufacturer", product.manufacturer)
-          fill("package", product.supplierDevicePackage || product.package)
+          fill("package", product.package ? product.supplierDevicePackage || product.package : null)
           fill("datasheet", product.datasheet.sourceUrl ?? product.media?.datasheetUrl)
           const description = entry.spec.description.trim() ? entry.spec.description : product.description
           let merged: RepositoryPartEntry
@@ -1350,6 +1430,7 @@ export class DigiKeyService {
       manufacturer: product.manufacturer,
       description: product.description,
       package: product.package,
+      packaging: product.packaging ?? null,
       supplierDevicePackage: product.supplierDevicePackage,
       footprint: product.footprint,
       pinCount: product.pinCount,

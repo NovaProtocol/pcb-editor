@@ -42,6 +42,7 @@ export interface CachedDigiKeyProduct {
   lifecycleStatus?: string
   productUrl?: string
   package: string | null
+  packaging?: string | null
   supplierDevicePackage: string | null
   footprint: string | null
   pinCount: number | null
@@ -67,6 +68,7 @@ export interface CachedDigiKeySearchResult {
   manufacturer: string
   description: string
   package: string | null
+  packaging?: string | null
   pinCount: number | null
   stock: number | null
   unitPriceUsd: number | null

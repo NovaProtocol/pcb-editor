@@ -18,6 +18,7 @@ interface Candidate {
   manufacturer?: string
   description?: string
   package: string | null
+  packaging?: string | null
   stock: number | null
   unitPriceUsd?: number | null
 }
@@ -44,6 +45,7 @@ const asCandidate = (candidate: NonNullable<DigiKeyLinkErrorBody["candidates"]>[
   mpn: candidate.mpn,
   package: candidate.package,
   stock: candidate.stock,
+  ...("packaging" in candidate ? { packaging: candidate.packaging ?? null } : {}),
   ...("manufacturer" in candidate && candidate.manufacturer ? { manufacturer: candidate.manufacturer } : {}),
   ...("description" in candidate && candidate.description ? { description: candidate.description } : {}),
   ...("unitPriceUsd" in candidate ? { unitPriceUsd: candidate.unitPriceUsd } : {}),
@@ -485,7 +487,7 @@ export function PartRepositoryForm({ base, existing, onClose, onSaved }: PartRep
                       <span className="block truncate">
                         {candidate.mpn}
                         {candidate.manufacturer ? ` · ${candidate.manufacturer}` : ""}
-                        {candidate.package ? ` · ${candidate.package}` : ""}
+                        {candidate.package ? ` · ${candidate.package}` : candidate.packaging ? ` · ${candidate.packaging}` : ""}
                         {candidate.stock !== null && candidate.stock !== undefined ? ` · ${candidate.stock} in stock` : ""}
                         {candidate.unitPriceUsd !== null && candidate.unitPriceUsd !== undefined ? ` · $${candidate.unitPriceUsd}` : ""}
                       </span>
@@ -522,6 +524,10 @@ export function PartRepositoryForm({ base, existing, onClose, onSaved }: PartRep
                   <div>
                     <dt className="text-ink-3">Package</dt>
                     <dd className="text-ink">{product.package ?? "-"}</dd>
+                  </div>
+                  <div>
+                    <dt className="text-ink-3">Packaging</dt>
+                    <dd className="text-ink">{product.packaging ?? "-"}</dd>
                   </div>
                   <div>
                     <dt className="text-ink-3">Supplier device package</dt>

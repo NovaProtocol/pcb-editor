@@ -235,11 +235,86 @@ function parametersOf(product: Json, variation: Json): { name: string; value: st
   return [...productParameters, ...variationParameters.filter((p) => !seen.has(p.name.toLowerCase()))]
 }
 
+export interface PackagingCandidate {
+  partNumber: string
+  stock: number | null
+  priceBreaks: DigiKeyPriceBreak[]
+}
+
+const compareNumberAsc = (a: number, b: number): number => (a === b ? 0 : a < b ? -1 : 1)
+const compareNumberDesc = (a: number, b: number): number => (a === b ? 0 : a > b ? -1 : 1)
+const compareTextAsc = (a: string, b: string): number => (a === b ? 0 : a < b ? -1 : 1)
+const firstBreakQuantity = (candidate: PackagingCandidate): number => {
+  const quantity = candidate.priceBreaks[0]?.quantity
+  return typeof quantity === "number" && Number.isFinite(quantity) ? quantity : Number.POSITIVE_INFINITY
+}
+const firstBreakPrice = (candidate: PackagingCandidate): number => {
+  const price = candidate.priceBreaks[0]?.unitPriceUsd
+  return typeof price === "number" && Number.isFinite(price) ? price : Number.POSITIVE_INFINITY
+}
+const candidateStock = (candidate: PackagingCandidate): number =>
+  typeof candidate.stock === "number" && Number.isFinite(candidate.stock) ? candidate.stock : Number.NEGATIVE_INFINITY
+
+/**
+ * Deterministic packaging-variant pick shared by batch relink search results and raw
+ * productdetails ProductVariations: prefer single-unit buyable (first break quantity <= 1), then
+ * lowest unit price at that break, highest stock, part number ascending; if none is single-unit,
+ * prefer the smallest first break quantity before the same price/stock/part-number order.
+ */
+export function pickPreferredPackagingVariant<T extends PackagingCandidate>(variations: T[]): T | null {
+  if (!variations.length) return null
+  const singleUnit = variations.filter((candidate) => firstBreakQuantity(candidate) <= 1)
+  if (singleUnit.length) {
+    return [...singleUnit].sort(
+      (a, b) =>
+        compareNumberAsc(firstBreakPrice(a), firstBreakPrice(b)) ||
+        compareNumberDesc(candidateStock(a), candidateStock(b)) ||
+        compareTextAsc(a.partNumber, b.partNumber),
+    )[0]
+  }
+  return [...variations].sort(
+    (a, b) =>
+      compareNumberAsc(firstBreakQuantity(a), firstBreakQuantity(b)) ||
+      compareNumberAsc(firstBreakPrice(a), firstBreakPrice(b)) ||
+      compareNumberDesc(candidateStock(a), candidateStock(b)) ||
+      compareTextAsc(a.partNumber, b.partNumber),
+  )[0]
+}
+
+function productVariationCandidates(product: Json): PackagingCandidate[] {
+  const listed = asArray(product.ProductVariations).filter(isRecord)
+  const variations = listed.length ? listed : [product]
+  const candidates: PackagingCandidate[] = []
+  const seen = new Set<string>()
+  for (const variation of variations) {
+    const partNumber = variationPartNumber(product, variation, "")
+    if (!partNumber || seen.has(partNumber)) continue
+    seen.add(partNumber)
+    candidates.push({
+      partNumber,
+      stock: stockOf(product, variation),
+      priceBreaks: normalizePriceBreaks(variation.StandardPricing ?? product.StandardPricing ?? variation.PriceBreaks),
+    })
+  }
+  return candidates
+}
+
+/** Extract the ProductVariations candidates from raw productdetails JSON. */
+export function productDetailsVariations(raw: unknown): PackagingCandidate[] {
+  return productVariationCandidates(productRecord(raw))
+}
+
+/** Pick the preferred packaging variation from raw productdetails JSON by the batch relink policy. */
+export function pickPreferredProductDetailsVariation(raw: unknown): PackagingCandidate | null {
+  return pickPreferredPackagingVariant(productDetailsVariations(raw))
+}
+
 export function normalizeDigiKeyProduct(raw: unknown, context: NormalizeProductContext = {}): CachedDigiKeyProduct {
   const product = productRecord(raw)
   const variation = pickVariation(product, context.requestedPartNumber)
   const parameters = parametersOf(product, variation)
-  const packageName = parameterOf(parameters, "Package / Case", "Package/Case", "Package") ?? text(variation.PackageType ?? product.PackageType)
+  const packageName = parameterOf(parameters, "Package / Case")
+  const packaging = text(variation.PackageType ?? product.PackageType)
   const supplierDevicePackage = parameterOf(parameters, "Supplier Device Package") ?? null
   const datasheetUrl = findDatasheetUrl(product, variation)
   const now = context.now ?? Date.now()
@@ -264,6 +339,7 @@ export function normalizeDigiKeyProduct(raw: unknown, context: NormalizeProductC
     ...(lifecycleStatus ? { lifecycleStatus } : {}),
     ...(productUrl ? { productUrl } : {}),
     package: packageName,
+    packaging,
     supplierDevicePackage,
     footprint: supplierDevicePackage ?? packageName,
     pinCount: pinCountOf(parameters, supplierDevicePackage, packageName),
@@ -302,7 +378,8 @@ export function normalizeDigiKeySearch(raw: unknown, _query: string, _normalized
       const partNumber = variationPartNumber(product, variation, "")
       if (!partNumber || seen.has(partNumber)) continue
       seen.add(partNumber)
-      const packageName = parameterOf(variationParams, "Package / Case", "Package/Case", "Package") ?? text(variation.PackageType ?? product.PackageType)
+      const packageName = parameterOf(variationParams, "Package / Case")
+      const packaging = text(variation.PackageType ?? product.PackageType)
       const supplierDevicePackage = parameterOf(variationParams, "Supplier Device Package") ?? null
       const priceBreaks = normalizePriceBreaks(variation.StandardPricing ?? product.StandardPricing ?? variation.PriceBreaks)
       const unit = priceBreaks[0]?.unitPriceUsd ?? null
@@ -314,6 +391,7 @@ export function normalizeDigiKeySearch(raw: unknown, _query: string, _normalized
         manufacturer: text(product.Manufacturer ?? product.ManufacturerName) ?? "",
         description: descriptionOf(product),
         package: packageName,
+        packaging,
         pinCount: pinCountOf(variationParams, supplierDevicePackage, packageName),
         stock: stockOf(product, variation),
         unitPriceUsd: unit,

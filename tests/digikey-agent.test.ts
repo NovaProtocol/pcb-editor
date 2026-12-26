@@ -174,6 +174,7 @@ describe("agent link and legacy MCP DigiKey tools", () => {
       const product = JSON.parse(getBody.result) as {
         partNumber: string
         package: string
+        packaging: string | null
         supplierDevicePackage: string
         footprint: string
         dimensions: { lengthMm: number; widthMm: number }
@@ -182,6 +183,7 @@ describe("agent link and legacy MCP DigiKey tools", () => {
       }
       expect(product.partNumber).toBe(PN)
       expect(product.package).toContain("10-TFSOP")
+      expect(product.packaging).toBe("Cut Tape")
       expect(product.supplierDevicePackage).toBe("10-VSSOP")
       expect(product.footprint).toBe("10-VSSOP")
       expect(product.dimensions).toMatchObject({ lengthMm: 4.9, widthMm: 4.9 })

@@ -22,7 +22,7 @@ export interface DigiKeyDatasheetRef {
   bytes: number | null
   contentType: string | null
   fileName: string | null
-  /** Relative to DATA_DIR on the persistent volume, e.g. `digikey/datasheets/<sha>.pdf`. */
+  /** Relative to DATA_DIR on the persistent volume, e.g. `digikey/cache.sqlite#datasheets/<sha>.pdf`. */
   cachePath: string | null
   fetchedAt: number | null
   etag?: string | null

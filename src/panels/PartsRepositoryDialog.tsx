@@ -3,7 +3,8 @@ import { useEffect, useMemo, useState } from "react"
 import { addRepositoryEntryToProject, repositoryEntryFromProject } from "../model/partsRepository"
 import type { DigiKeyLinkErrorBody } from "../model/digikey"
 import { usePartsRepository } from "../store/partsRepository"
-import { DigiKeyClientError, useDigiKey } from "../store/digikey"
+import { DigiKeyClientError, relinkSummaryText, useDigiKey } from "../store/digikey"
+import { PartRepositoryForm } from "./PartRepositoryForm"
 import { projectApi, useProjectStore } from "../store/projectStore"
 import { uiApi, useUi } from "../store/uiStore"
 import { Button } from "../ui/controls"
@@ -17,7 +18,6 @@ export function PartsRepositoryDialog({ onClose }: { onClose: () => void }) {
   const entries = usePartsRepository((s) => s.entries)
   const ready = usePartsRepository((s) => s.ready)
   const loadError = usePartsRepository((s) => s.error)
-  const saveEntry = usePartsRepository((s) => s.save)
   const removeEntry = usePartsRepository((s) => s.remove)
   const project = useProjectStore((s) => s.project)
   const viewer = useProjectStore((s) => s.role === "viewer")
@@ -29,8 +29,15 @@ export function PartsRepositoryDialog({ onClose }: { onClose: () => void }) {
   const digikeyLoading = useDigiKey((s) => s.loading)
   const [digikeyDrafts, setDigikeyDrafts] = useState<Record<string, string>>({})
   const [candidates, setCandidates] = useState<Record<string, NonNullable<DigiKeyLinkErrorBody["candidates"]>>>({})
+  const [formPartId, setFormPartId] = useState<string | null>(null)
+  const [relinkSummary, setRelinkSummary] = useState<string | null>(null)
   const parts = useMemo(() => project?.parts ?? [], [project?.parts])
   const entryIds = useMemo(() => new Set(entries.map((e) => e.id)), [entries])
+  const formBase = useMemo(() => {
+    if (!formPartId || !project) return null
+    return repositoryEntryFromProject(project, formPartId)
+  }, [formPartId, project])
+  const formExisting = formBase ? entries.find((e) => e.id === formBase.id) ?? null : null
 
   const linkedPartNumbers = useMemo(
     () => [...new Set(entries.map((e) => e.digikey?.partNumber).filter((p): p is string => !!p))].sort(),
@@ -45,14 +52,14 @@ export function PartsRepositoryDialog({ onClose }: { onClose: () => void }) {
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") {
+      if (e.key === "Escape" && !formPartId) {
         e.stopPropagation()
         onClose()
       }
     }
     window.addEventListener("keydown", onKey, true)
     return () => window.removeEventListener("keydown", onKey, true)
-  }, [onClose])
+  }, [onClose, formPartId])
 
   const fail = (error: unknown) => setProblem(error instanceof Error ? error.message : String(error))
 
@@ -84,14 +91,40 @@ export function PartsRepositoryDialog({ onClose }: { onClose: () => void }) {
     onClose()
   }
 
-  const saveFromProject = (partId: string) =>
-    run(`save:${partId}`, async () => {
+  const linkAllWithMpn = () =>
+    run("relink", async () => {
+      setRelinkSummary(null)
+      const result = await useDigiKey.getState().relinkParts()
+      await usePartsRepository.getState().refresh()
+      setCandidates((prev) => {
+        const next = { ...prev }
+        for (const item of result.results) {
+          if (item.status === "ambiguous" && item.candidates?.length) next[item.id] = item.candidates
+        }
+        return next
+      })
+      const summary = relinkSummaryText(result)
+      setRelinkSummary(summary)
+      uiApi().showNotice(summary)
+    })
+
+  const linkBoardParts = () =>
+    run("relink-board", async () => {
       const live = projectApi().project
       if (!live) throw new Error("No project is open.")
-      const entry = repositoryEntryFromProject(live, partId)
-      if (!entry) throw new Error("That part is no longer in this project.")
-      const saved = await saveEntry(entry)
-      uiApi().showNotice(`${saved.spec.name} saved to the parts repository. Every project on this server can find it.`)
+      setRelinkSummary(null)
+      const result = await useDigiKey.getState().relinkBoard(live.id)
+      await usePartsRepository.getState().refresh()
+      setCandidates((prev) => {
+        const next = { ...prev }
+        for (const item of result.results) {
+          if (item.status === "ambiguous" && item.candidates?.length) next[item.id] = item.candidates
+        }
+        return next
+      })
+      const summary = relinkSummaryText(result)
+      setRelinkSummary(summary)
+      uiApi().showNotice(summary)
     })
 
   const remove = (id: string) =>
@@ -155,6 +188,12 @@ export function PartsRepositoryDialog({ onClose }: { onClose: () => void }) {
                 Parts repository
               </h2>
               <span className="shrink-0 rounded-[4px] bg-chrome-2 px-1.5 text-[11px] text-ink-2">{entries.length} {entries.length === 1 ? "part" : "parts"}</span>
+              {!viewer && (
+                <Button type="button" className="!h-7 !px-2 !text-[11.5px]" disabled={busy !== null || !digikeyConnected} onClick={() => void linkAllWithMpn()}>
+                  {busy === "relink" ? <Loader2 size={12} className="animate-spin" aria-label="Linking parts with MPN" /> : null}
+                  Link all with MPN
+                </Button>
+              )}
             </div>
             <p className="mt-1 text-[12px] leading-snug text-ink-3">
               Shared by every project on this server. Parts here carry their pins, footprint, description and 3D model. Agents can add parts to the same repository.
@@ -168,6 +207,11 @@ export function PartsRepositoryDialog({ onClose }: { onClose: () => void }) {
         {(problem || loadError) && (
           <p role="alert" className="border-b border-line bg-danger-soft px-5 py-2 text-[12px] text-danger">
             {problem ?? loadError}
+          </p>
+        )}
+        {relinkSummary && (
+          <p role="status" data-testid="relink-summary" className="border-b border-line px-5 py-2 text-[12px] text-ink-2">
+            {relinkSummary}
           </p>
         )}
 
@@ -335,9 +379,17 @@ export function PartsRepositoryDialog({ onClose }: { onClose: () => void }) {
           </section>
 
           <section aria-label="Add from this project" className="flex min-h-0 flex-col">
-            <h3 className="mb-1.5 text-[12px] font-[650] text-ink-2">Add from this project</h3>
+            <div className="mb-1.5 flex items-center gap-2">
+              <h3 className="min-w-0 flex-1 text-[12px] font-[650] text-ink-2">Add from this project</h3>
+              {!viewer && project && (
+                <Button type="button" className="!h-7 !px-2 !text-[11.5px]" disabled={busy !== null || !digikeyConnected} onClick={() => void linkBoardParts()}>
+                  {busy === "relink-board" ? <Loader2 size={12} className="animate-spin" aria-label="Saving and linking board parts" /> : null}
+                  Save and link board parts
+                </Button>
+              )}
+            </div>
             <p className="mb-2 text-[11.5px] leading-snug text-ink-3">
-              To make a new part, use Generic IC or Import KiCad part in the library, set its 3D model in the Inspector or part editor, then add it here. Name, description, pins, footprint and model are saved. A part can be linked to DigiKey after it is in the repository.
+              To make a new part, use Generic IC or Import KiCad part in the library, set its 3D model in the Inspector or part editor, then add it here. Name, description, pins, footprint and model are saved, and the add form matches it to a DigiKey product.
             </p>
             {parts.length ? (
               <ul className="scroll-thin min-h-0 flex-1 space-y-1.5 overflow-y-auto pr-1">
@@ -348,8 +400,8 @@ export function PartsRepositoryDialog({ onClose }: { onClose: () => void }) {
                       <p className="truncate text-[11px] text-ink-3">{spec.footprint || "No footprint"}{entryIds.has(spec.id) ? " · In repository" : ""}</p>
                     </div>
                     {!viewer && (
-                      <Button disabled={busy !== null} onClick={() => void saveFromProject(spec.id)}>
-                        {busy === `save:${spec.id}` ? "Saving…" : entryIds.has(spec.id) ? "Update" : "Add"}
+                      <Button disabled={busy !== null} onClick={() => setFormPartId(spec.id)}>
+                        {entryIds.has(spec.id) ? "Update" : "Add"}
                       </Button>
                     )}
                   </li>
@@ -362,6 +414,14 @@ export function PartsRepositoryDialog({ onClose }: { onClose: () => void }) {
           </section>
         </div>
       </div>
+      {formBase && (
+        <PartRepositoryForm
+          base={formBase}
+          existing={formExisting}
+          onClose={() => setFormPartId(null)}
+          onSaved={() => setFormPartId(null)}
+        />
+      )}
     </div>
   )
 }

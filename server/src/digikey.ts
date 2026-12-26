@@ -1,5 +1,4 @@
 import { createHash } from "node:crypto"
-import { mkdir, readFile, readdir, rename, unlink, writeFile } from "node:fs/promises"
 import path from "node:path"
 import {
   DIGIKEY_PART_NUMBER_PATTERN,
@@ -13,9 +12,11 @@ import {
   type DigiKeySearchResponse,
   type DigiKeyStatus,
 } from "../../src/model/digikey"
-import type { RepositoryPartEntry } from "../../src/model/partsRepository"
+import { parseRepositoryEntry, type RepositoryPartEntry } from "../../src/model/partsRepository"
+import type { Project } from "../../src/model/types"
 import type { PartsRepository } from "./repository"
 import { normalizeDigiKeyProduct, normalizeDigiKeySearch } from "./digikeyNormalize"
+import { DigiKeyStore, datasheetCachePath } from "./digikeyStore"
 
 export type DigiKeyErrorCode =
   | "not_configured"
@@ -53,17 +54,11 @@ export interface DigiKeyServiceOptions {
   timeoutMs?: number
   datasheetTimeoutMs?: number
   repository?: PartsRepository
+  projectReader?: (projectId: string) => Promise<Project | null>
   log?: (message: string) => void
 }
 
 interface TokenEntry {
-  accessToken: string
-  tokenType: string
-  expiresAt: number
-}
-
-interface TokenFile {
-  version: 1
   accessToken: string
   tokenType: string
   expiresAt: number
@@ -89,6 +84,37 @@ export interface DigiKeyBatchRecheckResult {
   refreshed: number
   failed: number
   unlinked: number
+}
+
+export interface DigiKeyRelinkItem {
+  id: string
+  name: string
+  mpn: string
+  status: "linked" | "already" | "ambiguous" | "not_found" | "no_mpn" | "failed"
+  partNumber?: string
+  candidates?: DigiKeyLinkErrorBody["candidates"]
+  error?: string
+}
+
+export interface DigiKeyRelinkResult {
+  results: DigiKeyRelinkItem[]
+  linked: number
+  already: number
+  ambiguous: number
+  notFound: number
+  noMpn: number
+  failed: number
+}
+
+export interface DigiKeyRelinkBoardResult {
+  saved: number
+  savedIds: string[]
+  results: DigiKeyRelinkItem[]
+  linked: number
+  ambiguous: number
+  notFound: number
+  noMpn: number
+  failed: number
 }
 
 export interface DigiKeyDatasheetToolResult {
@@ -148,20 +174,6 @@ const sha256Hex = (value: string | Uint8Array) => createHash("sha256").update(va
 const messageOf = (error: unknown) => (error instanceof Error ? error.message : String(error))
 const isObject = (value: unknown): value is Record<string, unknown> => !!value && typeof value === "object" && !Array.isArray(value)
 const MAX_DATASHEET_BYTES = 50 * 1024 * 1024
-
-let tempCounter = 0
-
-async function atomicWrite(file: string, data: Uint8Array | string, mode?: number): Promise<void> {
-  await mkdir(path.dirname(file), { recursive: true })
-  const temp = `${file}.${process.pid}.${Date.now()}.${++tempCounter}.tmp`
-  try {
-    await writeFile(temp, data, mode !== undefined ? { mode } : undefined)
-    await rename(temp, file)
-  } catch (error) {
-    await unlink(temp).catch(() => {})
-    throw error
-  }
-}
 
 function isDigiKeyHost(url: URL): boolean {
   const host = url.hostname.toLowerCase()
@@ -262,19 +274,22 @@ export class DigiKeyService {
   private readonly timeoutMs: number
   private readonly datasheetTimeoutMs: number
   private readonly repository: PartsRepository | undefined
+  private readonly projectReader: ((projectId: string) => Promise<Project | null>) | undefined
   private readonly log: (message: string) => void
+  private readonly store: DigiKeyStore
   private token: TokenEntry | null = null
   private tokenLoaded = false
   private tokenPromise: Promise<TokenEntry> | null = null
   private readonly productPending = new Map<string, Promise<DigiKeyProductResponse>>()
   private readonly searchPending = new Map<string, Promise<DigiKeySearchResponse>>()
-  private readonly corruptLogged = new Set<string>()
   private aliasQueue: Promise<unknown> = Promise.resolve()
   private lastError: string | null = null
 
   constructor(options: DigiKeyServiceOptions) {
     this.dataDir = options.dataDir
     this.cacheDir = path.join(options.dataDir, "digikey")
+    this.log = options.log ?? ((message) => console.log(message))
+    this.store = new DigiKeyStore({ dataDir: options.dataDir, log: this.log })
     // Credentials come from the process environment unless a caller injects them (tests).
     this.clientId = (options.clientId ?? process.env.DIGIKEY_CLIENT_ID ?? "").trim()
     this.clientSecret = (options.clientSecret ?? process.env.DIGIKEY_CLIENT_SECRET ?? "").trim()
@@ -284,7 +299,7 @@ export class DigiKeyService {
     this.timeoutMs = options.timeoutMs ?? 15_000
     this.datasheetTimeoutMs = options.datasheetTimeoutMs ?? 30_000
     this.repository = options.repository
-    this.log = options.log ?? ((message) => console.log(message))
+    this.projectReader = options.projectReader
   }
 
   get isConfigured(): boolean {
@@ -295,104 +310,51 @@ export class DigiKeyService {
     return this.isConfigured
   }
 
-  private tokenFile(): string {
-    return path.join(this.cacheDir, "token.json")
-  }
-
-  private aliasesFile(): string {
-    return path.join(this.cacheDir, "aliases.json")
-  }
-
-  private partFile(partNumber: string): string {
-    return path.join(this.cacheDir, "parts", `${sha256Hex(partNumber)}.json`)
-  }
-
-  private rawFile(partNumber: string): string {
-    return path.join(this.cacheDir, "raw", `${sha256Hex(partNumber)}.json`)
-  }
-
-  private searchFile(normalizedQuery: string, limit: number): string {
-    return path.join(this.cacheDir, "searches", `${sha256Hex(`${normalizedQuery}|${limit}`)}.json`)
-  }
-
-  private datasheetFile(sha256: string): string {
-    return path.join(this.cacheDir, "datasheets", `${sha256}.pdf`)
-  }
-
-  private async readJson<T>(file: string): Promise<T | null> {
-    try {
-      return JSON.parse(await readFile(file, "utf8")) as T
-    } catch (error) {
-      const code = (error as NodeJS.ErrnoException).code
-      if (code !== "ENOENT" && !this.corruptLogged.has(file)) {
-        this.corruptLogged.add(file)
-        this.log(`DigiKey cache file could not be read; treating it as a miss: ${path.basename(file)}`)
-      }
-      return null
-    }
-  }
-
   private async readCachedProduct(partNumber: string): Promise<CachedDigiKeyProduct | null> {
-    const raw = await this.readJson<CachedDigiKeyProduct>(this.partFile(partNumber))
-    if (!raw || raw.version !== 1 || raw.source !== "digikey" || typeof raw.partNumber !== "string") return null
-    return raw
+    return this.store.readProduct(partNumber)
   }
 
   private async writeCachedProduct(product: CachedDigiKeyProduct): Promise<void> {
-    await atomicWrite(this.partFile(product.partNumber), `${JSON.stringify(product, null, 2)}\n`)
+    this.store.writeProduct(product)
   }
 
   private async readCachedSearch(normalizedQuery: string, limit: number): Promise<CachedDigiKeySearch | null> {
-    const raw = await this.readJson<CachedDigiKeySearch>(this.searchFile(normalizedQuery, limit))
-    if (!raw || raw.version !== 1 || !Array.isArray(raw.results)) return null
-    return raw
+    return this.store.readSearch(normalizedQuery, limit)
   }
 
   private async writeCachedSearch(entry: CachedDigiKeySearch): Promise<void> {
-    await atomicWrite(this.searchFile(entry.normalizedQuery, entry.limit), `${JSON.stringify(entry, null, 2)}\n`)
+    this.store.writeSearch(entry)
   }
 
   private async readAliases(): Promise<AliasFile> {
-    const raw = await this.readJson<AliasFile>(this.aliasesFile())
-    if (!raw || raw.version !== 1 || !isObject(raw.aliases)) return { version: 1, aliases: {} }
-    const aliases: Record<string, string> = {}
-    for (const [key, value] of Object.entries(raw.aliases)) {
-      if (typeof value === "string" && value.trim()) aliases[key] = value
-    }
-    return { version: 1, aliases }
+    return { version: 1, aliases: this.store.readAliases() }
   }
 
   private setAlias(key: string, canonicalPartNumber: string): Promise<void> {
     const normalized = normalizeDigiKeyQuery(key)
     if (!normalized) return Promise.resolve()
     const run = this.aliasQueue.then(async () => {
-      const file = await this.readAliases()
-      if (file.aliases[normalized] === canonicalPartNumber) return
-      file.aliases[normalized] = canonicalPartNumber
-      await atomicWrite(this.aliasesFile(), `${JSON.stringify(file, null, 2)}\n`)
+      this.store.setAlias(normalized, canonicalPartNumber)
     })
     this.aliasQueue = run.catch(() => {})
     return run
   }
 
   private async readTokenDisk(): Promise<TokenEntry | null> {
-    const raw = await this.readJson<TokenFile>(this.tokenFile())
-    if (!raw || raw.version !== 1) return null
-    if (typeof raw.accessToken !== "string" || !raw.accessToken) return null
-    if (typeof raw.expiresAt !== "number" || !Number.isFinite(raw.expiresAt)) return null
+    const raw = this.store.readToken()
+    if (!raw) return null
     if (raw.expiresAt <= this.now() + 60_000) return null
-    return { accessToken: raw.accessToken, tokenType: typeof raw.tokenType === "string" ? raw.tokenType : "Bearer", expiresAt: raw.expiresAt }
+    return { accessToken: raw.accessToken, tokenType: raw.tokenType, expiresAt: raw.expiresAt }
   }
 
   private async writeTokenDisk(entry: TokenEntry): Promise<void> {
-    const body: TokenFile = { version: 1, accessToken: entry.accessToken, tokenType: entry.tokenType, expiresAt: entry.expiresAt }
-    await atomicWrite(this.tokenFile(), `${JSON.stringify(body, null, 2)}\n`, 0o600)
+    this.store.writeToken(entry)
   }
 
   private async invalidateToken(): Promise<void> {
     this.token = null
     this.tokenLoaded = false
-    await unlink(this.tokenFile()).catch(() => {})
+    this.store.deleteToken()
   }
 
   private async loadToken(): Promise<TokenEntry | null> {
@@ -519,6 +481,7 @@ export class DigiKeyService {
       throw new DigiKeyError(429, "rate_limited", message)
     }
     if (!response.ok) {
+      if (response.status === 404) throw new DigiKeyError(404, "not_found", "DigiKey part not found.")
       const message = `DigiKey request failed (HTTP ${response.status}).`
       this.lastError = message
       throw new DigiKeyError(502, "upstream_error", message)
@@ -559,20 +522,7 @@ export class DigiKeyService {
   }
 
   private async cacheCounts(): Promise<{ parts: number; searches: number; datasheets: number }> {
-    const count = async (dir: string, pattern: RegExp) => {
-      try {
-        const names = await readdir(path.join(this.cacheDir, dir))
-        return names.filter((name) => pattern.test(name)).length
-      } catch {
-        return 0
-      }
-    }
-    const [parts, searches, datasheets] = await Promise.all([
-      count("parts", /^[a-f0-9]{64}\.json$/),
-      count("searches", /^[a-f0-9]{64}\.json$/),
-      count("datasheets", /^[a-f0-9]{64}\.pdf$/),
-    ])
-    return { parts, searches, datasheets }
+    return { parts: this.store.countProducts(), searches: this.store.countSearches(), datasheets: this.store.countDatasheets() }
   }
 
   search(query: string, options: { limit?: number; recheck?: boolean } = {}): Promise<DigiKeySearchResponse> {
@@ -688,7 +638,7 @@ export class DigiKeyService {
       product.datasheet = await this.fetchDatasheet(product, cache?.datasheet ?? null, recheck || !cache, now)
       product.checkedAt = now
       product.lastError = null
-      await atomicWrite(this.rawFile(product.partNumber), `${JSON.stringify(raw, null, 2)}\n`)
+      this.store.writeRawProduct(product.partNumber, raw, now)
       await this.writeCachedProduct(product)
       await this.setAlias(product.partNumber, product.partNumber)
       if (product.mpn) await this.setAlias(product.mpn, product.partNumber)
@@ -709,12 +659,7 @@ export class DigiKeyService {
 
   private async datasheetFileValid(sha256: string): Promise<boolean> {
     if (!DIGIKEY_SHA256_PATTERN.test(sha256)) return false
-    try {
-      const bytes = await readFile(this.datasheetFile(sha256))
-      return sha256Hex(bytes) === sha256
-    } catch {
-      return false
-    }
+    return this.store.hasDatasheet(sha256)
   }
 
   private async fetchDatasheet(product: CachedDigiKeyProduct, previous: DigiKeyDatasheetRef | null, explicit: boolean, now: number): Promise<DigiKeyDatasheetRef> {
@@ -781,16 +726,27 @@ export class DigiKeyService {
       }
       if (!finalResponse || !buffer) throw new Error("Datasheet download wasn't a PDF.")
       const sha256 = sha256Hex(buffer)
-      if (!(await this.datasheetFileValid(sha256))) await atomicWrite(this.datasheetFile(sha256), buffer)
       const urlName = decodeURIComponent(target.pathname.split("/").filter(Boolean).pop() ?? "").trim()
       const fileName = urlName && /\.pdf$/i.test(urlName) ? urlName.slice(0, 120) : `${product.partNumber.replace(/[^A-Za-z0-9._+-]/g, "_")}-datasheet.pdf`
+      if (!this.store.hasDatasheet(sha256)) {
+        this.store.writeDatasheet({
+          sha256,
+          bytes: buffer,
+          contentType: contentType ?? "application/pdf",
+          fileName,
+          sourceUrl: url,
+          etag: finalResponse.headers.get("etag"),
+          lastModified: finalResponse.headers.get("last-modified"),
+          fetchedAt: now,
+        })
+      }
       return {
         sourceUrl: url,
         sha256,
         bytes: buffer.byteLength,
         contentType: contentType ?? "application/pdf",
         fileName,
-        cachePath: `digikey/datasheets/${sha256}.pdf`,
+        cachePath: datasheetCachePath(sha256),
         fetchedAt: now,
         etag: finalResponse.headers.get("etag"),
         lastModified: finalResponse.headers.get("last-modified"),
@@ -970,21 +926,130 @@ export class DigiKeyService {
     return { product: response.product, cached: response.cached, canonical: response.product.partNumber }
   }
 
+  private linkFromProduct(
+    product: CachedDigiKeyProduct,
+    query: string,
+    previous: RepositoryPartEntry["digikey"],
+    now: number,
+  ): NonNullable<RepositoryPartEntry["digikey"]> {
+    const datasheetUrl = product.datasheet.sourceUrl ?? product.media?.datasheetUrl ?? undefined
+    return {
+      partNumber: product.partNumber,
+      mpn: product.mpn,
+      ...(product.manufacturer ? { manufacturer: product.manufacturer } : {}),
+      query: query.trim() || product.partNumber,
+      linkedAt: previous?.linkedAt ?? now,
+      recheckedAt: now,
+      ...(product.datasheet.sha256 ? { datasheetSha256: product.datasheet.sha256 } : {}),
+      ...(product.productUrl ? { productUrl: product.productUrl } : {}),
+      ...(datasheetUrl ? { datasheetUrl } : {}),
+      lastError: null,
+    }
+  }
+
+  private async ensureDatasheetForSave(product: CachedDigiKeyProduct, cached: boolean): Promise<CachedDigiKeyProduct> {
+    if (!cached) return product
+    const url = product.media?.datasheetUrl ?? product.datasheet.sourceUrl ?? null
+    if (product.datasheet.status === "cached" && product.datasheet.sha256 && this.store.hasDatasheet(product.datasheet.sha256)) return product
+    if (!url) return product
+    const previous = product.datasheet
+    if (previous.sha256 && this.store.hasDatasheet(previous.sha256)) {
+      const kept: CachedDigiKeyProduct = {
+        ...product,
+        datasheet: { ...previous, sourceUrl: previous.sourceUrl ?? url, cachePath: datasheetCachePath(previous.sha256), status: "cached" },
+      }
+      await this.writeCachedProduct(kept)
+      return kept
+    }
+    const now = this.now()
+    const target: CachedDigiKeyProduct = product.media?.datasheetUrl === url ? product : { ...product, media: { ...product.media, datasheetUrl: url } }
+    const ref = await this.fetchDatasheet(target, previous, false, now)
+    const next: CachedDigiKeyProduct = { ...product, datasheet: ref }
+    await this.writeCachedProduct(next)
+    return next
+  }
+
+  private productFromLink(link: NonNullable<RepositoryPartEntry["digikey"]>, description: string, packageName?: string): CachedDigiKeyProduct {
+    const sha = link.datasheetSha256 ?? null
+    const datasheetUrl = link.datasheetUrl ?? null
+    const status: DigiKeyDatasheetRef["status"] = sha ? "cached" : "missing"
+    return {
+      version: 1,
+      source: "digikey",
+      partNumber: link.partNumber,
+      mpn: link.mpn,
+      manufacturer: link.manufacturer ?? "",
+      description,
+      package: packageName ?? null,
+      supplierDevicePackage: null,
+      footprint: null,
+      pinCount: null,
+      mountingType: null,
+      dimensions: { lengthMm: null, widthMm: null, heightMm: null, raw: null },
+      parameters: [],
+      priceBreaks: [],
+      currency: "USD",
+      stock: null,
+      ...(link.productUrl ? { productUrl: link.productUrl } : {}),
+      ...(datasheetUrl ? { media: { datasheetUrl } } : {}),
+      datasheet: {
+        sourceUrl: datasheetUrl,
+        sha256: sha,
+        bytes: null,
+        contentType: null,
+        fileName: null,
+        cachePath: sha ? datasheetCachePath(sha) : null,
+        fetchedAt: null,
+        status,
+      },
+      fetchedAt: link.linkedAt,
+      checkedAt: link.recheckedAt ?? link.linkedAt,
+      lastError: link.lastError ?? null,
+    }
+  }
+
   async linkRepositoryPart(
     id: string,
-    body: { query?: unknown; partNumber?: unknown; recheck?: unknown },
+    body: { query?: unknown; partNumber?: unknown; recheck?: unknown; entry?: unknown },
   ): Promise<{ entry: RepositoryPartEntry; product: CachedDigiKeyProduct; created: boolean; cached: boolean }> {
     const repository = this.repository
     if (!repository) throw new DigiKeyError(503, "upstream_error", "The parts repository is not available on this server.")
-    const entry = repository.get(id)
-    if (!entry) throw new DigiKeyError(404, "not_found", "Repository part not found.")
+    const existing = repository.get(id)
+    let submitted: Record<string, unknown> | null = null
+    if (body.entry !== undefined) {
+      if (!isObject(body.entry)) throw new DigiKeyError(400, "invalid", "entry must be an object.")
+      submitted = body.entry
+      const entryId = submitted.id
+      if (entryId !== undefined && (typeof entryId !== "string" || entryId.trim() !== id)) throw new DigiKeyError(400, "invalid", "The entry id must match the part id.")
+      if (!isObject(submitted.spec)) throw new DigiKeyError(400, "invalid", "entry.spec must be an object.")
+      if (typeof submitted.spec.id !== "string" || submitted.spec.id.trim() !== id) throw new DigiKeyError(400, "invalid", "The entry id must match the part id.")
+    }
+    if (!existing && !submitted) throw new DigiKeyError(404, "not_found", "Repository part not found.")
     const partNumber = typeof body.partNumber === "string" && body.partNumber.trim() ? body.partNumber.trim() : null
     const query = typeof body.query === "string" ? body.query.trim() : ""
-    if (!partNumber && !query) throw new DigiKeyError(400, "invalid", "query or partNumber is required.")
     if (body.partNumber !== undefined && body.partNumber !== null && typeof body.partNumber !== "string") throw new DigiKeyError(400, "invalid", "partNumber must be a string.")
     if (partNumber && !DIGIKEY_PART_NUMBER_PATTERN.test(partNumber)) throw new DigiKeyError(400, "invalid", "That isn't a valid DigiKey part number.")
     if (body.recheck !== undefined && typeof body.recheck !== "boolean") throw new DigiKeyError(400, "invalid", "recheck must be a boolean.")
     const recheck = body.recheck === true
+
+    if (!partNumber && !query) {
+      const carried = existing?.digikey
+      if (!carried) throw new DigiKeyError(400, "invalid", "query or partNumber is required.")
+      const base = submitted ?? existing!
+      const mergedRaw = { ...base, id, digikey: carried }
+      let mergedEntry: RepositoryPartEntry
+      try {
+        mergedEntry = parseRepositoryEntry(mergedRaw, id)
+      } catch (error) {
+        throw new DigiKeyError(400, "invalid", messageOf(error))
+      }
+      const saved = await repository.save(mergedEntry, id)
+      let product = await this.readCachedProduct(carried.partNumber)
+      const cached = !!product
+      if (!product) product = this.productFromLink(carried, saved.spec.description, saved.spec.props?.package)
+      return { entry: saved, product, created: false, cached }
+    }
+
     let resolved: { product: CachedDigiKeyProduct; cached: boolean; canonical: string }
     if (partNumber) {
       const response = await this.getProduct(partNumber, { recheck })
@@ -992,25 +1057,161 @@ export class DigiKeyService {
     } else {
       resolved = await this.resolveByQuery(query, { recheck })
     }
-    const product = resolved.product
+    const product = await this.ensureDatasheetForSave(resolved.product, resolved.cached)
     const canonical = product.partNumber
     if (!canonical) throw new DigiKeyError(502, "upstream_error", "DigiKey returned no part number.")
     if (query) await this.setAlias(query, canonical)
     if (product.mpn) await this.setAlias(product.mpn, canonical)
-    const created = !entry.digikey
+    const created = !existing?.digikey
     const now = this.now()
-    const link = {
-      partNumber: canonical,
-      mpn: product.mpn,
-      ...(product.manufacturer ? { manufacturer: product.manufacturer } : {}),
-      query: partNumber ?? query,
-      linkedAt: entry.digikey?.linkedAt ?? now,
-      recheckedAt: now,
-      ...(product.datasheet.sha256 ? { datasheetSha256: product.datasheet.sha256 } : {}),
-      lastError: null,
+    const link = this.linkFromProduct(product, query, existing?.digikey, now)
+    const mergedRaw = submitted ? { ...submitted, id, digikey: link } : { ...existing!, digikey: link }
+    let mergedEntry: RepositoryPartEntry
+    try {
+      mergedEntry = parseRepositoryEntry(mergedRaw, id)
+    } catch (error) {
+      throw new DigiKeyError(400, "invalid", messageOf(error))
     }
-    const saved = await repository.save({ ...entry, digikey: link }, entry.id)
+    const saved = await repository.save(mergedEntry, id)
     return { entry: saved, product, created, cached: resolved.cached }
+  }
+
+  async relinkRepositoryParts(input: { ids?: unknown } = {}): Promise<DigiKeyRelinkResult> {
+    const repository = this.repository
+    if (!repository) throw new DigiKeyError(503, "upstream_error", "The parts repository is not available on this server.")
+    let wanted: string[] | null = null
+    if (input.ids !== undefined) {
+      if (!Array.isArray(input.ids)) throw new DigiKeyError(400, "invalid", "ids must be a list of repository part ids.")
+      if (input.ids.length > 100) throw new DigiKeyError(400, "invalid", "At most 100 parts can be relinked per request.")
+      wanted = []
+      for (const raw of input.ids) {
+        if (typeof raw !== "string" || !raw.trim()) throw new DigiKeyError(400, "invalid", "ids must be a list of repository part ids.")
+        wanted.push(raw.trim())
+      }
+    }
+    const targets: { id: string; entry: RepositoryPartEntry | null }[] = wanted
+      ? wanted.map((id) => ({ id, entry: repository.get(id) }))
+      : repository
+          .list()
+          .filter((entry) => !entry.digikey && typeof entry.spec.props?.mpn === "string" && entry.spec.props.mpn.trim())
+          .map((entry) => ({ id: entry.id, entry }))
+    const results = new Array<DigiKeyRelinkItem>(targets.length)
+    let cursor = 0
+    const worker = async () => {
+      for (;;) {
+        const index = cursor++
+        if (index >= targets.length) return
+        const { id, entry } = targets[index]
+        if (!entry) {
+          results[index] = { id, name: "", mpn: "", status: "failed", error: "Repository part not found." }
+          continue
+        }
+        const mpn = typeof entry.spec.props?.mpn === "string" ? entry.spec.props.mpn.trim() : ""
+        const base = { id: entry.id, name: entry.spec.name, mpn }
+        if (entry.digikey) {
+          results[index] = { ...base, status: "already" }
+          continue
+        }
+        if (!mpn) {
+          results[index] = { ...base, status: "no_mpn" }
+          continue
+        }
+        try {
+          const resolved = await this.resolveByQuery(mpn, {})
+          const product = await this.ensureDatasheetForSave(resolved.product, resolved.cached)
+          const canonical = product.partNumber
+          if (!canonical) throw new DigiKeyError(502, "upstream_error", "DigiKey returned no part number.")
+          await this.setAlias(mpn, canonical)
+          if (product.mpn) await this.setAlias(product.mpn, canonical)
+          const now = this.now()
+          const link = this.linkFromProduct(product, mpn, entry.digikey, now)
+          const props: Record<string, string> = { ...(entry.spec.props ?? {}) }
+          const fill = (key: string, value: string | null | undefined) => {
+            if (value && !(props[key] ?? "").trim()) props[key] = value
+          }
+          fill("manufacturer", product.manufacturer)
+          fill("package", product.supplierDevicePackage || product.package)
+          fill("datasheet", product.datasheet.sourceUrl ?? product.media?.datasheetUrl)
+          const description = entry.spec.description.trim() ? entry.spec.description : product.description
+          let merged: RepositoryPartEntry
+          try {
+            merged = parseRepositoryEntry({ ...entry, spec: { ...entry.spec, description, props }, digikey: link }, entry.id)
+          } catch (error) {
+            results[index] = { ...base, status: "failed", error: messageOf(error) }
+            continue
+          }
+          await repository.save(merged, entry.id)
+          results[index] = { ...base, status: "linked", partNumber: canonical }
+        } catch (error) {
+          if (error instanceof DigiKeyError && error.code === "ambiguous") {
+            results[index] = { ...base, status: "ambiguous", ...(error.extra.candidates ? { candidates: error.extra.candidates } : {}) }
+          } else if (error instanceof DigiKeyError && error.code === "not_found") {
+            results[index] = { ...base, status: "not_found" }
+          } else {
+            results[index] = { ...base, status: "failed", error: error instanceof DigiKeyError ? error.message : messageOf(error) }
+          }
+        }
+      }
+    }
+    await Promise.all(Array.from({ length: Math.min(2, targets.length) }, () => worker()))
+    return {
+      results,
+      linked: results.filter((r) => r.status === "linked").length,
+      already: results.filter((r) => r.status === "already").length,
+      ambiguous: results.filter((r) => r.status === "ambiguous").length,
+      notFound: results.filter((r) => r.status === "not_found").length,
+      noMpn: results.filter((r) => r.status === "no_mpn").length,
+      failed: results.filter((r) => r.status === "failed").length,
+    }
+  }
+
+  async relinkBoardParts(input: { projectId?: unknown } = {}): Promise<DigiKeyRelinkBoardResult> {
+    const repository = this.repository
+    if (!repository) throw new DigiKeyError(503, "upstream_error", "The parts repository is not available on this server.")
+    if (typeof input.projectId !== "string" || !input.projectId.trim()) throw new DigiKeyError(400, "invalid", "projectId is required.")
+    if (!this.projectReader) throw new DigiKeyError(503, "upstream_error", "Projects are not available on this server.")
+    const project = await this.projectReader(input.projectId.trim())
+    if (!project) throw new DigiKeyError(404, "not_found", "Project not found.")
+    const { savedIds } = await repository.saveMissingFromProject(project)
+    const affected = new Set<string>(savedIds)
+    const entries = repository.list()
+    const byId = new Map(entries.map((entry) => [entry.id, entry]))
+    const byMpn = new Map<string, string[]>()
+    for (const entry of entries) {
+      const normalized = typeof entry.spec.props?.mpn === "string" ? normalizeDigiKeyQuery(entry.spec.props.mpn) : ""
+      if (!normalized) continue
+      byMpn.set(normalized, [...(byMpn.get(normalized) ?? []), entry.id])
+    }
+    for (const spec of project.parts ?? []) {
+      const normalized = typeof spec.props?.mpn === "string" ? normalizeDigiKeyQuery(spec.props.mpn) : ""
+      if (!normalized) continue
+      if (byId.has(spec.id)) {
+        affected.add(spec.id)
+      } else {
+        const matches = byMpn.get(normalized) ?? []
+        if (matches.length === 1) affected.add(matches[0])
+      }
+    }
+    const ids = [...affected].filter((id) => {
+      const entry = repository.get(id)
+      return !!entry && !entry.digikey && typeof entry.spec.props?.mpn === "string" && !!entry.spec.props.mpn.trim()
+    })
+    const results: DigiKeyRelinkItem[] = []
+    let linked = 0
+    let ambiguous = 0
+    let notFound = 0
+    let noMpn = 0
+    let failed = 0
+    for (let i = 0; i < ids.length; i += 100) {
+      const batch = await this.relinkRepositoryParts({ ids: ids.slice(i, i + 100) })
+      results.push(...batch.results)
+      linked += batch.linked
+      ambiguous += batch.ambiguous
+      notFound += batch.notFound
+      noMpn += batch.noMpn
+      failed += batch.failed
+    }
+    return { saved: savedIds.length, savedIds, results, linked, ambiguous, notFound, noMpn, failed }
   }
 
   async recheckRepositoryPart(id: string): Promise<{ entry: RepositoryPartEntry; product: CachedDigiKeyProduct; stale: boolean; warning: string | null }> {
@@ -1057,31 +1258,11 @@ export class DigiKeyService {
 
   async getDatasheetBytes(sha256: string): Promise<Buffer | null> {
     if (!DIGIKEY_SHA256_PATTERN.test(sha256)) throw new DigiKeyError(400, "invalid", "A datasheet id is the lowercase hex SHA-256 of its bytes.")
-    try {
-      const bytes = await readFile(this.datasheetFile(sha256))
-      if (sha256Hex(bytes) !== sha256) return null
-      return bytes
-    } catch {
-      return null
-    }
+    return this.store.readDatasheet(sha256)
   }
 
   async datasheetFileName(sha256: string): Promise<string> {
-    let name = "datasheet"
-    try {
-      const dir = path.join(this.cacheDir, "parts")
-      const files = await readdir(dir)
-      for (const file of files) {
-        if (!/^[a-f0-9]{64}\.json$/.test(file)) continue
-        const raw = await this.readJson<CachedDigiKeyProduct>(path.join(dir, file))
-        if (raw?.datasheet?.sha256 === sha256) {
-          name = raw.mpn || raw.partNumber || name
-          break
-        }
-      }
-    } catch {
-      // Fall back to a generic filename.
-    }
+    const name = this.store.datasheetProductName(sha256) ?? "datasheet"
     const safe = name.replace(/[^A-Za-z0-9._+-]/g, "_").slice(0, 80) || "datasheet"
     return `${safe}-datasheet.pdf`
   }
@@ -1092,7 +1273,7 @@ export class DigiKeyService {
     return {
       apiUrl,
       agentUrl: agentBasePath ? `${agentBasePath}/digikey/datasheets/${sha256}.pdf` : apiUrl,
-      storagePath: path.join(this.dataDir, "digikey", "datasheets", `${sha256}.pdf`),
+      storagePath: this.store.dbFile,
     }
   }
 
@@ -1117,7 +1298,7 @@ export class DigiKeyService {
       currency: product.currency,
       datasheet: {
         cachePath: ref.cachePath,
-        storagePath: ref.cachePath ? path.join(this.dataDir, ref.cachePath) : urls.storagePath,
+        storagePath: urls.storagePath,
         sha256: ref.sha256,
         bytes: ref.bytes,
         contentType: ref.contentType,
@@ -1187,7 +1368,7 @@ export class DigiKeyService {
       mpn: product.mpn,
       datasheet: {
         cachePath: ref.cachePath,
-        storagePath: ref.cachePath ? path.join(this.dataDir, ref.cachePath) : null,
+        storagePath: ref.sha256 ? this.store.dbFile : null,
         sha256: ref.sha256,
         bytes: ref.bytes,
         contentType: ref.contentType,

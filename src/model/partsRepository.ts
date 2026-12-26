@@ -25,6 +25,10 @@ export interface DigiKeyLink {
   recheckedAt?: number
   /** If the product's datasheet PDF is cached: its SHA-256 (also in product cache). */
   datasheetSha256?: string
+  /** Canonical DigiKey product page from the resolved product. */
+  productUrl?: string
+  /** Source datasheet URL from the resolved product. */
+  datasheetUrl?: string
   /** Last recheck error, null/absent when the last recheck succeeded. */
   lastError?: string | null
 }
@@ -123,6 +127,13 @@ function parseDigiKeyLink(raw: unknown): DigiKeyLink {
   if (raw.recheckedAt !== undefined && (typeof raw.recheckedAt !== "number" || !Number.isFinite(raw.recheckedAt))) bad("digikey.recheckedAt must be a finite number.")
   if (raw.datasheetSha256 !== undefined && (typeof raw.datasheetSha256 !== "string" || !SHA256.test(raw.datasheetSha256))) bad("digikey.datasheetSha256 must be a lowercase hex SHA-256.")
   if (raw.lastError !== undefined && raw.lastError !== null && typeof raw.lastError !== "string") bad("digikey.lastError must be a string or null.")
+  const linkUrl = (value: unknown, field: string): string => {
+    if (typeof value !== "string") bad(`${field} must be a string.`)
+    const trimmed = value.trim()
+    if (!trimmed || trimmed.length > 500 || /[\u0000-\u001f\u007f]/.test(trimmed)) bad(`${field} must be 1 to 500 characters with no control characters.`)
+    if (!/^https?:\/\//i.test(trimmed)) bad(`${field} must start with http:// or https://.`)
+    return trimmed
+  }
   const link: DigiKeyLink = {
     partNumber,
     mpn: raw.mpn,
@@ -132,6 +143,8 @@ function parseDigiKeyLink(raw: unknown): DigiKeyLink {
   if (typeof raw.manufacturer === "string") link.manufacturer = raw.manufacturer
   if (typeof raw.recheckedAt === "number") link.recheckedAt = raw.recheckedAt
   if (typeof raw.datasheetSha256 === "string") link.datasheetSha256 = raw.datasheetSha256
+  if (raw.productUrl !== undefined) link.productUrl = linkUrl(raw.productUrl, "digikey.productUrl")
+  if (raw.datasheetUrl !== undefined) link.datasheetUrl = linkUrl(raw.datasheetUrl, "digikey.datasheetUrl")
   if (raw.lastError === null || typeof raw.lastError === "string") link.lastError = raw.lastError
   return link
 }

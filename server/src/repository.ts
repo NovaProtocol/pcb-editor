@@ -1,7 +1,9 @@
 import { createHash } from "node:crypto"
 import { copyFile, mkdir, readFile, readdir, rename, stat, writeFile } from "node:fs/promises"
 import path from "node:path"
-import { installRepositoryEntries, parseRepositoryEntries, parseRepositoryEntry, type RepositoryPartEntry } from "../../src/model/partsRepository"
+import { normalizeDigiKeyQuery } from "../../src/model/digikey"
+import { installRepositoryEntries, parseRepositoryEntries, parseRepositoryEntry, repositoryEntryFromProject, type RepositoryPartEntry } from "../../src/model/partsRepository"
+import type { Project } from "../../src/model/types"
 
 const MODEL_ID = /^[a-f0-9]{64}$/
 
@@ -130,6 +132,30 @@ export class PartsRepository {
       installRepositoryEntries(this.entries)
       return entry
     })
+  }
+
+  /** Save a project's parts that have an MPN and are not yet in the repository by id or normalized MPN. */
+  async saveMissingFromProject(project: Project): Promise<{ savedIds: string[] }> {
+    const savedIds: string[] = []
+    const existingIds = new Set(this.entries.map((entry) => entry.id))
+    const existingMpns = new Set<string>()
+    for (const entry of this.entries) {
+      const mpn = typeof entry.spec.props?.mpn === "string" ? normalizeDigiKeyQuery(entry.spec.props.mpn) : ""
+      if (mpn) existingMpns.add(mpn)
+    }
+    for (const spec of project.parts ?? []) {
+      const mpn = typeof spec.props?.mpn === "string" ? normalizeDigiKeyQuery(spec.props.mpn) : ""
+      if (!mpn) continue
+      if (existingIds.has(spec.id) || existingMpns.has(mpn)) continue
+      const entry = repositoryEntryFromProject(project, spec.id)
+      if (!entry) continue
+      const { digikey: _digikey, ...bare } = entry
+      const saved = await this.save(bare, entry.id)
+      savedIds.push(saved.id)
+      existingIds.add(saved.id)
+      existingMpns.add(mpn)
+    }
+    return { savedIds }
   }
 
   async remove(id: string): Promise<boolean> {

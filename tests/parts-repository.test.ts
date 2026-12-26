@@ -133,6 +133,36 @@ describe("the seeded parts repository", () => {
     expect(() => parseRepositoryEntry({ ...entry, model: { ...entry.model, id: "short" } })).toThrow(/SHA-256/)
   })
 
+  it("validates DigiKey link product and datasheet URLs and keeps unlinked entries valid", () => {
+    const base = SEED_ENTRIES[0]
+    const link = {
+      partNumber: "296-1-ND",
+      mpn: "TEST1",
+      query: "TEST1",
+      linkedAt: 1,
+      productUrl: "https://www.digikey.com/en/products/detail/x/1",
+      datasheetUrl: "https://www.ti.com/lit/ds/symlink/test.pdf",
+    }
+    const parsed = parseRepositoryEntry({ ...base, digikey: link })
+    expect(parsed.digikey).toMatchObject({ partNumber: "296-1-ND", productUrl: link.productUrl, datasheetUrl: link.datasheetUrl })
+    const withoutUrls = parseRepositoryEntry({ ...base, digikey: { partNumber: "296-1-ND", mpn: "TEST1", query: "TEST1", linkedAt: 1 } })
+    expect(withoutUrls.digikey?.productUrl).toBeUndefined()
+    expect(withoutUrls.digikey?.datasheetUrl).toBeUndefined()
+    expect(parseRepositoryEntry(base).digikey).toBeUndefined()
+    expect(() => parseRepositoryEntry({ ...base, digikey: { ...link, productUrl: "ftp://example.test/x" } })).toThrow(/http/)
+    expect(() => parseRepositoryEntry({ ...base, digikey: { ...link, datasheetUrl: "javascript:alert(1)" } })).toThrow(/http/)
+    expect(() => parseRepositoryEntry({ ...base, digikey: { ...link, productUrl: `https://example.test/${"a".repeat(500)}` } })).toThrow(/500/)
+    expect(() => parseRepositoryEntry({ ...base, digikey: { ...link, datasheetUrl: "https://example.test/a\u0001b" } })).toThrow(/control/)
+  })
+
+  it("keeps an explicit id even when DigiKey props change the definition hash", () => {
+    const base = SEED_ENTRIES[0]
+    const spec = { ...base.spec, id: "stable-1", props: { ...base.spec.props, mpn: "ALT-MPN" } }
+    const parsed = parseRepositoryEntry({ id: "stable-1", spec, ...(base.footprints ? { footprints: base.footprints } : {}), ...(base.symbols ? { symbols: base.symbols } : {}) })
+    expect(parsed.id).toBe("stable-1")
+    expect(parsed.spec.id).toBe("stable-1")
+  })
+
   it("strips a removed repository part but leaves projects' own copies valid", () => {
     installRepositoryEntries(SEED_ENTRIES)
     expect(repositoryEntries().length).toBe(20)

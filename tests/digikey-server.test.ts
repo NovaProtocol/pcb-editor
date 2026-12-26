@@ -8,6 +8,8 @@ import { DigiKeyService, type DigiKeyFetch } from "../server/src/digikey"
 import { handleDigiKeyRequest } from "../server/src/digikeyRoutes"
 import { normalizeDimensions, normalizeDigiKeyProduct, normalizeDigiKeySearch } from "../server/src/digikeyNormalize"
 import { PartsRepository } from "../server/src/repository"
+import { addComponent, createProject } from "../src/model/ops"
+import type { Project } from "../src/model/types"
 
 const NOW = 1_700_000_000_000
 const PN = "296-34936-1-ND"
@@ -120,7 +122,7 @@ function makeFetch(handler?: (url: string, init: RequestInit, call: Call) => Res
   return { fetch: fetchImpl, calls }
 }
 
-const service = (options: { fetch?: DigiKeyFetch; configured?: boolean; dataDir?: string; repository?: PartsRepository } = {}) =>
+const service = (options: { fetch?: DigiKeyFetch; configured?: boolean; dataDir?: string; repository?: PartsRepository; projectReader?: (id: string) => Promise<Project | null> } = {}) =>
   new DigiKeyService({
     dataDir: options.dataDir ?? root,
     clientId: options.configured === false ? "" : "test-client",
@@ -129,6 +131,7 @@ const service = (options: { fetch?: DigiKeyFetch; configured?: boolean; dataDir?
     log: () => {},
     ...(options.fetch ? { fetch: options.fetch } : {}),
     ...(options.repository ? { repository: options.repository } : {}),
+    ...(options.projectReader ? { projectReader: options.projectReader } : {}),
   })
 
 const seedRepository = async (dataDir: string): Promise<PartsRepository> => {
@@ -150,6 +153,26 @@ const seedRepository = async (dataDir: string): Promise<PartsRepository> => {
   return repository
 }
 
+const partSpec = (id: string, name: string, props: Record<string, string> = {}) => ({
+  id,
+  name,
+  description: "",
+  category: "ICs" as const,
+  refPrefix: "U",
+  footprint: "soic8",
+  pins: Array.from({ length: 8 }, (_, i) => ({ number: String(i + 1), name: `P${i + 1}`, kind: "passive" as const })),
+  props,
+})
+
+const seedRepositoryEntries = async (dataDir: string, entries: unknown[]): Promise<PartsRepository> => {
+  const seedDir = path.join(dataDir, "seed")
+  await mkdir(seedDir, { recursive: true })
+  await writeFile(path.join(seedDir, "parts-repository.json"), JSON.stringify({ version: 1, entries }))
+  const repository = new PartsRepository(dataDir, path.join(dataDir, "models"), seedDir)
+  await repository.open()
+  return repository
+}
+
 describe("DigiKey service", () => {
   test("token caching and single-flight: concurrent identical searches share one token and one search call; token file is 0600 and has no secret", async () => {
     const { fetch, calls } = makeFetch()
@@ -163,11 +186,14 @@ describe("DigiKey service", () => {
     expect(tokenCall.method).toBe("POST")
     expect(tokenCall.headers["content-type"]).toBe("application/x-www-form-urlencoded")
     expect(tokenCall.body).toContain("grant_type=client_credentials")
-    const tokenFile = path.join(root, "digikey", "token.json")
-    const tokenText = await readFile(tokenFile, "utf8")
-    expect(tokenText).not.toContain("test-secret")
-    expect(JSON.parse(tokenText)).toMatchObject({ version: 1, accessToken: "token-1", tokenType: "Bearer" })
-    expect((await stat(tokenFile)).mode & 0o777).toBe(0o600)
+    const dbFile = path.join(root, "digikey", "cache.sqlite")
+    const { DatabaseSync } = await import("node:sqlite")
+    const db = new DatabaseSync(dbFile)
+    const tokenRow = db.prepare("SELECT access_token, token_type, expires_at FROM token WHERE id = 1").get() as Record<string, unknown>
+    db.close()
+    expect(tokenRow).toMatchObject({ access_token: "token-1", token_type: "Bearer" })
+    expect(JSON.stringify(tokenRow)).not.toContain("test-secret")
+    expect((await stat(dbFile)).mode & 0o777).toBe(0o600)
     const status = await svc.status()
     expect(status).toMatchObject({ configured: true, tokenCached: true, partCacheCount: 0, searchCacheCount: 1, datasheetCacheCount: 0 })
     expect(JSON.stringify(status)).not.toContain("token-1")
@@ -255,8 +281,11 @@ describe("DigiKey service", () => {
     ])
     expect(product.stock).toBe(4821)
     expect(product.parameters.some((p) => p.name === "Number of Pins" && p.value === "10")).toBe(true)
-    const raw = JSON.parse(await readFile(path.join(root, "digikey", "raw", `${createHash("sha256").update(PN).digest("hex")}.json`), "utf8"))
-    expect(raw.Product.ManufacturerProductNumber).toBe(MPN)
+    const { DatabaseSync } = await import("node:sqlite")
+    const db = new DatabaseSync(path.join(root, "digikey", "cache.sqlite"))
+    const rawRow = db.prepare("SELECT raw_json FROM raw_products WHERE part_number = ?").get(PN) as { raw_json: string }
+    db.close()
+    expect(JSON.parse(rawRow.raw_json).Product.ManufacturerProductNumber).toBe(MPN)
   })
 
   test("an explicit recheck replaces the cache and uses a conditional datasheet request; a failed recheck keeps the old cache", async () => {
@@ -325,7 +354,7 @@ describe("DigiKey service", () => {
     expect(datasheet.sha256).toBe(createHash("sha256").update(pdfBytes).digest("hex"))
     expect(datasheet.bytes).toBe(pdfBytes.byteLength)
     expect(datasheet.contentType).toBe("application/pdf")
-    expect(datasheet.cachePath).toBe(`digikey/datasheets/${datasheet.sha256}.pdf`)
+    expect(datasheet.cachePath).toBe(`digikey/cache.sqlite#datasheets/${datasheet.sha256}.pdf`)
     expect(await svc.getDatasheetBytes(datasheet.sha256!)).toEqual(pdfBytes)
     expect(calls.filter((c) => c.url === wrapper)).toHaveLength(1)
     expect(calls.filter((c) => c.url === finalUrl)).toHaveLength(1)
@@ -446,7 +475,7 @@ describe("DigiKey service", () => {
     const rechecked = await svc.recheckProduct(PN)
     expect(rechecked.product.datasheet.status).toBe("failed")
     expect(rechecked.product.datasheet.sha256).toBe(sha)
-    expect(rechecked.product.datasheet.cachePath).toBe(`digikey/datasheets/${sha}.pdf`)
+    expect(rechecked.product.datasheet.cachePath).toBe(`digikey/cache.sqlite#datasheets/${sha}.pdf`)
     expect(rechecked.product.datasheet.error).toMatch(/503/)
     expect(await svc.getDatasheetBytes(sha)).not.toBeNull()
   })
@@ -547,8 +576,8 @@ describe("DigiKey service", () => {
     expect(result.pageCount).toBe(1)
     expect(result.text).toContain("HELLO DIGIKEY DATASHEET")
     expect(result.truncated).toBe(false)
-    expect(result.datasheet.cachePath).toMatch(/^digikey\/datasheets\/[a-f0-9]{64}\.pdf$/)
-    expect(result.datasheet.storagePath).toBe(path.join(root, result.datasheet.cachePath!))
+    expect(result.datasheet.cachePath).toMatch(/^digikey\/cache\.sqlite#datasheets\/[a-f0-9]{64}\.pdf$/)
+    expect(result.datasheet.storagePath).toBe(path.join(root, "digikey", "cache.sqlite"))
     expect(result.datasheet.apiUrl).toMatch(/^\/api\/digikey\/datasheets\/[a-f0-9]{64}\.pdf$/)
     expect(result.datasheet.agentUrl).toMatch(/^\/agent\/tok\/digikey\/datasheets\/[a-f0-9]{64}\.pdf$/)
     expect(calls.length).toBe(before)
@@ -556,6 +585,288 @@ describe("DigiKey service", () => {
     expect(calls.length).toBe(before)
     expect(again.page).toBe(1)
     await expect(svc.readDatasheet({ partNumber: "296-NONE-ND" })).rejects.toMatchObject({ status: 404 })
+  })
+})
+
+describe("DigiKey save with entry and relink", () => {
+  test("linkRepositoryPart with entry saves verified props and link, ignores forged digikey, and reuses cache", async () => {
+    const dataDir = path.join(root, "entry-save")
+    const repository = await seedRepository(dataDir)
+    const stub = makeFetch()
+    const svc = service({ dataDir, fetch: stub.fetch, repository })
+    const id = "fresh_part-abc123"
+    const spec = partSpec(id, "Fresh Part", { mpn: MPN, manufacturer: "Old Mfr" })
+    await svc.search("ADS1115", { limit: 10 })
+    const keywordAfterFirst = stub.calls.filter((c) => c.url.includes("/keyword")).length
+    expect(keywordAfterFirst).toBe(1)
+    await svc.search("ADS1115", { limit: 10 })
+    expect(stub.calls.filter((c) => c.url.includes("/keyword"))).toHaveLength(1)
+    await svc.getProduct(PN)
+    expect(stub.calls.filter((c) => c.url.includes("/productdetails"))).toHaveLength(1)
+    expect(stub.calls.filter((c) => c.url === PDF_URL)).toHaveLength(1)
+    const forged = { partNumber: "FORGED-1-ND", mpn: "FAKE", query: "FAKE", linkedAt: 1 }
+    const saved = await svc.linkRepositoryPart(id, {
+      partNumber: PN,
+      query: MPN,
+      entry: {
+        id,
+        spec: { ...spec, description: "IC ADC 16BIT SIGMA-DELTA 10VSSOP", props: { mpn: MPN, manufacturer: "Texas Instruments", package: "10-VSSOP", datasheet: PDF_URL } },
+        model: null,
+        digikey: forged,
+      },
+    })
+    expect(saved.created).toBe(true)
+    expect(saved.cached).toBe(true)
+    expect(saved.entry.spec.props).toMatchObject({ mpn: MPN, manufacturer: "Texas Instruments", package: "10-VSSOP", datasheet: PDF_URL })
+    expect(saved.entry.digikey).toMatchObject({
+      partNumber: PN,
+      mpn: MPN,
+      manufacturer: "Texas Instruments",
+      query: MPN,
+      productUrl: "https://www.digikey.com/en/products/detail/texas-instruments/ADS1115IDGSR/296-34936-1-ND",
+      datasheetUrl: PDF_URL,
+      lastError: null,
+    })
+    expect(saved.entry.digikey?.partNumber).not.toBe("FORGED-1-ND")
+    expect(saved.entry.digikey?.datasheetSha256).toMatch(/^[a-f0-9]{64}$/)
+    expect(stub.calls.filter((c) => c.url.includes("/productdetails"))).toHaveLength(1)
+    expect(stub.calls.filter((c) => c.url === PDF_URL)).toHaveLength(1)
+
+    const allCalls = stub.calls.length
+    const again = await svc.linkRepositoryPart(id, { partNumber: PN, query: MPN, entry: { id, spec: saved.entry.spec, model: null } })
+    expect(again.created).toBe(false)
+    expect(again.entry.digikey?.linkedAt).toBe(saved.entry.digikey?.linkedAt)
+    expect(stub.calls.length).toBe(allCalls)
+
+    const reopened = new PartsRepository(dataDir, path.join(dataDir, "models"), path.join(dataDir, "seed"))
+    await reopened.open()
+    expect(reopened.get(id)?.digikey?.productUrl).toBe(saved.entry.digikey?.productUrl)
+    expect(reopened.get(id)?.spec.props.mpn).toBe(MPN)
+  })
+
+  test("rejects ambiguous, unknown, invalid and missing-model saves without writing", async () => {
+    const dataDir = path.join(root, "entry-errors")
+    const repository = await seedRepository(dataDir)
+    const svc = service({ dataDir, fetch: makeFetch().fetch, repository })
+    const id = "error_part-abc123"
+    const entry = (over: Record<string, unknown> = {}) => ({ id, spec: { ...partSpec(id, "Error Part", { mpn: MPN }), ...over }, model: null })
+    await expect(svc.linkRepositoryPart(id, { query: "AMBIG", entry: entry() })).rejects.toMatchObject({
+      status: 409,
+      code: "ambiguous",
+      extra: { candidates: expect.any(Array) },
+    })
+    expect(repository.get(id)).toBeNull()
+    await expect(svc.linkRepositoryPart(id, { query: "NOPE!", entry: entry() })).rejects.toMatchObject({ status: 404, code: "not_found" })
+    expect(repository.get(id)).toBeNull()
+    await expect(
+      svc.linkRepositoryPart(id, { partNumber: PN, entry: { ...entry(), spec: { ...entry().spec, footprint: "not_a_footprint" } } }),
+    ).rejects.toMatchObject({ status: 400 })
+    expect(repository.get(id)).toBeNull()
+    await expect(svc.linkRepositoryPart(id, { partNumber: PN, entry: { ...entry(), id: "other-id" } })).rejects.toMatchObject({ status: 400 })
+    await expect(
+      svc.linkRepositoryPart(id, {
+        partNumber: PN,
+        entry: {
+          ...entry(),
+          model: { source: "file", id: "e".repeat(64), name: "missing.glb", format: "glb", origin: "model", offset: { x: 0, y: 0, z: 0 }, rotation: { x: 0, y: 0, z: 0 } },
+        },
+      }),
+    ).rejects.toThrow(/Model file/)
+    expect(repository.get(id)).toBeNull()
+  })
+
+  test("a failed or missing datasheet still saves the verified link and product URL", async () => {
+    const dataDir = path.join(root, "datasheet-save")
+    const repository = await seedRepository(dataDir)
+    const badPdf = "https://www.ti.com/bad.pdf"
+    const { fetch } = makeFetch((url) => {
+      if (url.includes("/productdetails")) {
+        const decoded = decodeURIComponent(url.split("/search/")[1].split("/productdetails")[0])
+        if (decoded === "296-BADPDF-ND") return jsonResponse(productRaw({ partNumber: decoded, datasheetUrl: badPdf }))
+      }
+      if (url === badPdf) return jsonResponse({ error: "no pdf" }, 503)
+      return undefined
+    })
+    const svc = service({ dataDir, fetch, repository })
+    const id1 = "badpdf_part-1"
+    const res1 = await svc.linkRepositoryPart(id1, { partNumber: "296-BADPDF-ND", entry: { id: id1, spec: partSpec(id1, "Bad PDF", {}), model: null } })
+    expect(res1.product.datasheet.status).toBe("failed")
+    expect(res1.entry.digikey?.datasheetSha256).toBeUndefined()
+    expect(res1.entry.digikey?.productUrl).toBeTruthy()
+    expect(res1.entry.digikey?.datasheetUrl).toBe(badPdf)
+    const id2 = "nods_part-1"
+    const res2 = await svc.linkRepositoryPart(id2, { partNumber: "296-NONE-ND", entry: { id: id2, spec: partSpec(id2, "No DS", {}), model: null } })
+    expect(res2.product.datasheet.status).toBe("missing")
+    expect(res2.entry.digikey?.datasheetSha256).toBeUndefined()
+    expect(res2.entry.digikey?.productUrl).toBeTruthy()
+  })
+
+  test("save-time ensureDatasheet retries a failed cached datasheet once without productdetails", async () => {
+    let failPdf = true
+    const { fetch, calls } = makeFetch((url) => {
+      if (url === PDF_URL) {
+        if (failPdf) return jsonResponse({ error: "no pdf" }, 503)
+        return new Response(new Uint8Array(pdfBytes), { status: 200, headers: { "content-type": "application/pdf", etag: '"pdf-1"' } })
+      }
+      return undefined
+    })
+    const first = service({ fetch })
+    const firstProduct = await first.getProduct(PN)
+    expect(firstProduct.product.datasheet.status).toBe("failed")
+    expect(calls.filter((c) => c.url.includes("/productdetails"))).toHaveLength(1)
+    expect(calls.filter((c) => c.url === PDF_URL)).toHaveLength(1)
+    failPdf = false
+    const repository = await seedRepository(path.join(root, "retry-repo"))
+    const svc = service({ fetch, repository })
+    const id = "retry_part-1"
+    const saved = await svc.linkRepositoryPart(id, { partNumber: PN, entry: { id, spec: partSpec(id, "Retry Part", {}), model: null } })
+    expect(saved.product.datasheet.status).toBe("cached")
+    expect(saved.entry.digikey?.datasheetSha256).toBeTruthy()
+    expect(calls.filter((c) => c.url.includes("/productdetails"))).toHaveLength(1)
+    expect(calls.filter((c) => c.url === PDF_URL)).toHaveLength(2)
+  })
+
+  test("offline save with cache works and a cache miss leaves the repository unchanged", async () => {
+    const dataDir = path.join(root, "offline-save")
+    const repository = await seedRepository(dataDir)
+    const first = service({ dataDir, fetch: makeFetch().fetch })
+    await first.getProduct(PN)
+    const offline: DigiKeyFetch = async () => {
+      throw new Error("offline")
+    }
+    const svc = service({ dataDir, configured: false, fetch: offline, repository })
+    const id = "offline_part-1"
+    const saved = await svc.linkRepositoryPart(id, { partNumber: PN, entry: { id, spec: partSpec(id, "Offline", {}), model: null } })
+    expect(saved.cached).toBe(true)
+    expect(saved.entry.digikey?.partNumber).toBe(PN)
+    const before = await readFile(path.join(dataDir, "parts-repository.json"), "utf8")
+    const id2 = "offline_miss-1"
+    await expect(svc.linkRepositoryPart(id2, { partNumber: "296-UNCACHED-ND", entry: { id: id2, spec: partSpec(id2, "Miss", {}), model: null } })).rejects.toMatchObject({
+      status: 503,
+      code: "not_configured",
+    })
+    expect(await readFile(path.join(dataDir, "parts-repository.json"), "utf8")).toBe(before)
+    expect(repository.get(id2)).toBeNull()
+  })
+
+  test("relinkRepositoryParts links single matches, reports the other statuses and leaves failed entries unchanged", async () => {
+    const dataDir = path.join(root, "relink")
+    const repository = await seedRepositoryEntries(dataDir, [
+      { id: "single-1", spec: partSpec("single-1", "Single", { mpn: MPN }) },
+      { id: "ambig-1", spec: partSpec("ambig-1", "Ambig", { mpn: "AMBIG" }) },
+      { id: "notfound-1", spec: partSpec("notfound-1", "NotFound", { mpn: "NOPE!" }) },
+      { id: "nompn-1", spec: partSpec("nompn-1", "NoMpn", {}) },
+      { id: "already-1", spec: partSpec("already-1", "Already", { mpn: MPN }), digikey: { partNumber: PN, mpn: MPN, query: MPN, linkedAt: 1 } },
+      { id: "fail-1", spec: partSpec("fail-1", "Fail", { mpn: "FAILUP" }) },
+    ])
+    const { fetch } = makeFetch((url, init) => {
+      if (url.includes("/keyword") && String(init.body ?? "").includes("FAILUP")) return jsonResponse({ error: "down" }, 500)
+      return undefined
+    })
+    const svc = service({ dataDir, fetch, repository })
+    const result = await svc.relinkRepositoryParts({})
+    expect(result).toMatchObject({ linked: 1, already: 0, ambiguous: 1, notFound: 1, noMpn: 0, failed: 1 })
+    const statusOf = (id: string) => result.results.find((r) => r.id === id)?.status
+    expect(statusOf("single-1")).toBe("linked")
+    expect(statusOf("ambig-1")).toBe("ambiguous")
+    expect(result.results.find((r) => r.id === "ambig-1")?.candidates?.length).toBeGreaterThan(1)
+    expect(statusOf("notfound-1")).toBe("not_found")
+    expect(statusOf("fail-1")).toBe("failed")
+    const linked = repository.get("single-1")!
+    expect(linked.digikey).toMatchObject({
+      partNumber: PN,
+      mpn: MPN,
+      manufacturer: "Texas Instruments",
+      query: MPN,
+      productUrl: expect.any(String),
+      datasheetUrl: PDF_URL,
+      lastError: null,
+    })
+    expect(linked.digikey?.datasheetSha256).toBeTruthy()
+    expect(linked.spec.props).toMatchObject({ mpn: MPN, manufacturer: "Texas Instruments", package: "10-VSSOP", datasheet: PDF_URL })
+    expect(linked.spec.description).toBe("IC ADC 16BIT SIGMA-DELTA 10VSSOP")
+    expect(repository.get("ambig-1")?.digikey).toBeUndefined()
+    expect(repository.get("notfound-1")?.digikey).toBeUndefined()
+    expect(repository.get("fail-1")?.digikey).toBeUndefined()
+    expect(repository.get("fail-1")?.spec.props).toEqual({ mpn: "FAILUP" })
+    expect(repository.get("already-1")?.digikey?.partNumber).toBe(PN)
+
+    const explicit = await svc.relinkRepositoryParts({ ids: ["already-1", "nompn-1", "missing-id"] })
+    expect(explicit.results.map((r) => r.status)).toEqual(["already", "no_mpn", "failed"])
+    expect(explicit.already).toBe(1)
+    expect(explicit.noMpn).toBe(1)
+    expect(explicit.failed).toBe(1)
+    await expect(svc.relinkRepositoryParts({ ids: Array.from({ length: 101 }, (_, i) => `p${i}`) })).rejects.toMatchObject({ status: 400 })
+  })
+
+  test("relinkBoardParts saves missing project parts with stable ids, skips built-ins and same-MPN entries, then links", async () => {
+    const dataDir = path.join(root, "relink-board")
+    const repository = await seedRepositoryEntries(dataDir, [{ id: "repo_existing-1", spec: partSpec("repo_existing-1", "Existing", { mpn: MPN }) }])
+    const tpsPn = "296-TPS-ND"
+    const { fetch } = makeFetch((url, init) => {
+      if (url.includes("/keyword") && String(init.body ?? "").includes("TPS61040DBVR")) {
+        return jsonResponse(searchRaw([productRaw({ partNumber: tpsPn, mpn: "TPS61040DBVR" })]))
+      }
+      if (url.includes("/productdetails")) {
+        const decoded = decodeURIComponent(url.split("/search/")[1].split("/productdetails")[0])
+        if (decoded === tpsPn) return jsonResponse(productRaw({ partNumber: tpsPn, mpn: "TPS61040DBVR" }))
+      }
+      return undefined
+    })
+    let project = createProject("Board")
+    project = addComponent(project, "resistor", { ref: "R1" }).project
+    project = {
+      ...project,
+      parts: [
+        partSpec("repo_existing-1", "Existing", { mpn: MPN }),
+        partSpec("board_new-abc", "New Board Part", { mpn: "TPS61040DBVR" }),
+        partSpec("board_dup-xyz", "Duplicate Mpn", { mpn: MPN }),
+        partSpec("board_nompn-1", "No Mpn", {}),
+      ],
+    }
+    const svc = service({ dataDir, fetch, repository, projectReader: async (id) => (id === "board-1" ? project : null) })
+    const result = await svc.relinkBoardParts({ projectId: "board-1" })
+    expect(result.saved).toBe(1)
+    expect(result.savedIds).toEqual(["board_new-abc"])
+    expect(result.linked).toBe(2)
+    expect(result.failed).toBe(0)
+    expect(repository.get("board_dup-xyz")).toBeNull()
+    expect(repository.get("board_nompn-1")).toBeNull()
+    expect(repository.get("resistor")).toBeNull()
+    expect(repository.get("board_new-abc")?.id).toBe("board_new-abc")
+    expect(repository.get("board_new-abc")?.digikey?.partNumber).toBe(tpsPn)
+    expect(repository.get("board_new-abc")?.spec.props).toMatchObject({ mpn: "TPS61040DBVR", manufacturer: "Texas Instruments" })
+    expect(repository.get("repo_existing-1")?.digikey?.partNumber).toBe(PN)
+    await expect(svc.relinkBoardParts({ projectId: "" })).rejects.toMatchObject({ status: 400 })
+    await expect(svc.relinkBoardParts({ projectId: "missing" })).rejects.toMatchObject({ status: 404 })
+  })
+
+  test("relink and relink-board routes return the service results and reject wrong methods", async () => {
+    const dataDir = path.join(root, "relink-routes")
+    const repository = await seedRepositoryEntries(dataDir, [{ id: "single-1", spec: partSpec("single-1", "Single", { mpn: MPN }) }])
+    const project = { ...createProject("Board"), parts: [partSpec("single-1", "Single", { mpn: MPN })] }
+    const svc = service({ dataDir, fetch: makeFetch().fetch, repository, projectReader: async (id) => (id === "board-1" ? project : null) })
+    const server = await startRoutes(svc)
+    try {
+      const relink = await fetch0(`${server.base}/api/parts/relink`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({}),
+      })
+      expect(relink.status).toBe(200)
+      expect(relink.body).toMatchObject({ linked: 1, ambiguous: 0, notFound: 0, noMpn: 0, failed: 0 })
+      const board = await fetch0(`${server.base}/api/parts/relink-board`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ projectId: "board-1" }),
+      })
+      expect(board.status).toBe(200)
+      expect(board.body).toMatchObject({ saved: 0, savedIds: [] })
+      const wrongMethod = await fetch0(`${server.base}/api/parts/relink`)
+      expect(wrongMethod.status).toBe(405)
+    } finally {
+      await server.close()
+    }
   })
 })
 
@@ -643,12 +954,13 @@ describe("DigiKey HTTP routes", () => {
       expect(link.body).toMatchObject({ created: true, cached: true })
       const entry = link.body.entry as { digikey: { partNumber: string } }
       expect(entry.digikey.partNumber).toBe(PN)
-      const badLink = await fetch0(`${server.base}/api/parts/test_repo_part-abc123/digikey`, {
+      const keepLink = await fetch0(`${server.base}/api/parts/test_repo_part-abc123/digikey`, {
         method: "POST",
         headers: { "content-type": "application/json" },
         body: "{}",
       })
-      expect(badLink.status).toBe(400)
+      expect(keepLink.status).toBe(200)
+      expect((keepLink.body.entry as { digikey: { partNumber: string } }).digikey.partNumber).toBe(PN)
       const missingPart = await fetch0(`${server.base}/api/parts/no-such/digikey`, {
         method: "POST",
         headers: { "content-type": "application/json" },
@@ -695,6 +1007,12 @@ describe("DigiKey HTTP routes", () => {
       })
       expect(unlinkedRecheck.status).toBe(409)
       expect(unlinkedRecheck.body).toMatchObject({ code: "unlinked" })
+      const badLink = await fetch0(`${server.base}/api/parts/test_repo_part-abc123/digikey`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: "{}",
+      })
+      expect(badLink.status).toBe(400)
     } finally {
       await server.close()
     }

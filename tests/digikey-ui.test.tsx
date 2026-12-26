@@ -2,15 +2,23 @@
 import { act } from "react"
 import { createRoot, type Root } from "react-dom/client"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
-import type { CachedDigiKeyProduct, DigiKeyLinkErrorBody, DigiKeyStatus } from "../src/model/digikey"
-import { customPartId } from "../src/model/customParts"
+import type { CachedDigiKeyProduct, CachedDigiKeySearchResult, DigiKeyLinkErrorBody, DigiKeyProductResponse, DigiKeySearchResponse, DigiKeyStatus } from "../src/model/digikey"
+import { customPartId, registerProjectParts } from "../src/model/customParts"
 import { addComponent, createProject } from "../src/model/ops"
 import { installRepositoryEntries, parseRepositoryEntry, type RepositoryPartEntry } from "../src/model/partsRepository"
-import type { CustomPartSpec } from "../src/model/types"
+import type { CustomPartSpec, Project } from "../src/model/types"
 import { FabricationPanel } from "../src/panels/FabricationPanel"
 import { LibraryPanel } from "../src/panels/LibraryPanel"
 import { PartEditor } from "../src/panels/PartEditor"
-import { connectDigiKeySource, DigiKeyClientError, useDigiKey, type DigiKeySource } from "../src/store/digikey"
+import {
+  connectDigiKeySource,
+  DigiKeyClientError,
+  repositoryEntryForPart,
+  useDigiKey,
+  type DigiKeyRelinkBoardResponse,
+  type DigiKeyRelinkResponse,
+  type DigiKeySource,
+} from "../src/store/digikey"
 import { connectPartsRepository, usePartsRepository, type PartsRepositorySource } from "../src/store/partsRepository"
 import { projectApi, useProjectStore } from "../src/store/projectStore"
 import { connectFabQuotes } from "../src/store/fabQuotes"
@@ -80,22 +88,50 @@ const status = (over: Partial<DigiKeyStatus> = {}): DigiKeyStatus => ({
   ...over,
 })
 
+type LinkBody = { query?: string; partNumber?: string | null; recheck?: boolean; entry?: RepositoryPartEntry }
+
 interface Fixture {
   repo: PartsRepositorySource
   source: DigiKeySource
   entries: RepositoryPartEntry[]
   setEntries: (next: RepositoryPartEntry[]) => void
-  calls: { link: [string, { query?: string; partNumber?: string | null; recheck?: boolean }][]; recheck: string[]; unlink: string[]; batch: [string[], string[] | undefined]; product: string[] }
+  calls: {
+    link: [string, LinkBody][]
+    recheck: string[]
+    unlink: string[]
+    batch: [string[], string[] | undefined]
+    product: string[]
+    search: { query: string; options?: { limit?: number; recheck?: boolean; signal?: AbortSignal } }[]
+    repoList: number
+    repoSave: RepositoryPartEntry[]
+    relink: (string[] | undefined)[]
+    relinkBoard: string[]
+  }
   setProduct: (partNumber: string, value: CachedDigiKeyProduct) => void
-  linkImpl?: (id: string, body: { query?: string; partNumber?: string | null; recheck?: boolean }) => Promise<{ entry: RepositoryPartEntry; product: CachedDigiKeyProduct; created: boolean; cached: boolean }>
+  linkImpl?: (id: string, body: LinkBody) => Promise<{ entry: RepositoryPartEntry; product: CachedDigiKeyProduct; created: boolean; cached: boolean }>
   recheckImpl?: (id: string) => Promise<{ entry: RepositoryPartEntry; product: CachedDigiKeyProduct; stale: boolean; warning: string | null }>
   batchImpl?: (ids: string[], numbers?: string[]) => Promise<{ results: { repositoryPartId?: string; partNumber?: string; status: "refreshed" | "failed" | "unlinked"; product?: CachedDigiKeyProduct; error?: string; stale?: boolean; warning?: string | null }[]; refreshed: number; failed: number; unlinked: number }>
+  searchImpl?: (query: string, options?: { limit?: number; recheck?: boolean; signal?: AbortSignal }) => Promise<DigiKeySearchResponse>
+  productImpl?: (partNumber: string) => Promise<DigiKeyProductResponse>
+  relinkImpl?: (ids?: string[]) => Promise<DigiKeyRelinkResponse>
+  relinkBoardImpl?: (projectId: string) => Promise<DigiKeyRelinkBoardResponse>
 }
 
 function fixture(initial: RepositoryPartEntry[]): Fixture {
   let entries = initial
   const byPart = new Map<string, CachedDigiKeyProduct>()
-  const calls: Fixture["calls"] = { link: [], recheck: [], unlink: [], batch: [[], undefined], product: [] }
+  const calls: Fixture["calls"] = {
+    link: [],
+    recheck: [],
+    unlink: [],
+    batch: [[], undefined],
+    product: [],
+    search: [],
+    repoList: 0,
+    repoSave: [],
+    relink: [],
+    relinkBoard: [],
+  }
   const fx: Fixture = {
     entries,
     calls,
@@ -112,8 +148,12 @@ function fixture(initial: RepositoryPartEntry[]): Fixture {
     },
   }
   const repo: PartsRepositorySource = {
-    list: async () => entries,
+    list: async () => {
+      calls.repoList += 1
+      return entries
+    },
     save: async (next) => {
+      calls.repoSave.push(next)
       entries = [...entries.filter((e) => e.id !== next.id), next]
       return next
     },
@@ -123,9 +163,14 @@ function fixture(initial: RepositoryPartEntry[]): Fixture {
   }
   const source: DigiKeySource = {
     status: async () => status(),
-    search: async (query) => ({ query, normalizedQuery: query.toUpperCase(), results: [], cached: true, fetchedAt: 1, stale: false, warning: null }),
+    search: async (query, options) => {
+      calls.search.push({ query, ...(options ? { options } : {}) })
+      if (fx.searchImpl) return fx.searchImpl(query, options)
+      return { query, normalizedQuery: query.toUpperCase(), results: [], cached: true, fetchedAt: 1, stale: false, warning: null }
+    },
     product: async (partNumber) => {
       calls.product.push(partNumber)
+      if (fx.productImpl) return fx.productImpl(partNumber)
       const value = byPart.get(partNumber) ?? product(partNumber)
       byPart.set(partNumber, value)
       return { product: value, cached: true, stale: false, warning: null }
@@ -133,10 +178,15 @@ function fixture(initial: RepositoryPartEntry[]): Fixture {
     linkPart: async (id, body) => {
       calls.link.push([id, body])
       if (fx.linkImpl) return fx.linkImpl(id, body)
-      const current = entries.find((e) => e.id === id) ?? entry()
-      const updated = { ...current, digikey: link(body.partNumber ?? PN) }
-      entries = entries.map((e) => (e.id === id ? updated : e))
-      return { entry: updated, product: product(updated.digikey!.partNumber), created: true, cached: false }
+      const current = entries.find((e) => e.id === id) ?? body.entry ?? entry()
+      const baseEntry = body.entry ? { ...body.entry } : { ...current }
+      const partNumber = body.partNumber ?? current.digikey?.partNumber ?? baseEntry.digikey?.partNumber ?? PN
+      const nextLink = current.digikey && !body.partNumber && !body.query ? current.digikey : link(partNumber)
+      const updated: RepositoryPartEntry = { ...baseEntry, id, spec: { ...baseEntry.spec, id }, digikey: nextLink }
+      entries = [...entries.filter((e) => e.id !== id), updated]
+      const value = byPart.get(partNumber) ?? product(partNumber)
+      byPart.set(partNumber, value)
+      return { entry: updated, product: value, created: !current.digikey, cached: !body.partNumber }
     },
     recheckPart: async (id) => {
       calls.recheck.push(id)
@@ -160,6 +210,16 @@ function fixture(initial: RepositoryPartEntry[]): Fixture {
         failed: 0,
         unlinked: 0,
       }
+    },
+    relinkParts: async (body) => {
+      calls.relink.push(body.ids)
+      if (fx.relinkImpl) return fx.relinkImpl(body.ids)
+      return { results: [], linked: 0, already: 0, ambiguous: 0, notFound: 0, noMpn: 0, failed: 0 }
+    },
+    relinkBoard: async (body) => {
+      calls.relinkBoard.push(body.projectId)
+      if (fx.relinkBoardImpl) return fx.relinkBoardImpl(body.projectId)
+      return { saved: 0, savedIds: [], results: [], linked: 0, ambiguous: 0, notFound: 0, noMpn: 0, failed: 0 }
     },
     datasheetUrl: (sha) => `/api/digikey/datasheets/${sha}.pdf`,
   }
@@ -189,6 +249,10 @@ const type = (el: HTMLInputElement | HTMLTextAreaElement, value: string) => {
   Object.getOwnPropertyDescriptor(el instanceof HTMLTextAreaElement ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype, "value")!.set!.call(el, value)
   el.dispatchEvent(new Event("input", { bubbles: true }))
 }
+const formDialog = () => document.querySelector<HTMLElement>('[aria-labelledby="repository-form-title"]')
+const inForm = <T extends HTMLElement = HTMLElement>(label: string) => formDialog()?.querySelector<T>(`[aria-label="${label}"]`) ?? null
+const formButton = (name: string | RegExp) =>
+  [...(formDialog()?.querySelectorAll<HTMLButtonElement>("button") ?? [])].find((b) => (typeof name === "string" ? b.textContent?.trim() === name : name.test(b.textContent ?? "")))
 
 beforeEach(() => {
   turnOnWorkstation()
@@ -216,7 +280,7 @@ afterEach(() => {
   vi.restoreAllMocks()
 })
 
-const showFabrication = async (fx: Fixture, project = createProject("cost panel")) => {
+const showFabrication = async (fx: Fixture, project: Project = createProject("cost panel")) => {
   connectPartsRepository(fx.repo)
   connectDigiKeySource(fx.source)
   await flush()
@@ -423,5 +487,358 @@ describe("DigiKey source in the library and part editor", () => {
     click(editorButton)
     expect(opened).toEqual([`/api/digikey/datasheets/${SHA}.pdf`, `/api/digikey/datasheets/${SHA}.pdf`])
     expect(useDigiKey.getState().products[PN]?.datasheet.sha256).toBe(SHA)
+  })
+})
+
+describe("DigiKey-backed add form and relink UI", () => {
+  const searchResult = (over: Partial<CachedDigiKeySearchResult> = {}): CachedDigiKeySearchResult => ({
+    partNumber: PN,
+    mpn: "ADS1115IDGSR",
+    manufacturer: "Texas Instruments",
+    description: "IC ADC 16BIT",
+    package: "10-TFSOP",
+    pinCount: 10,
+    stock: 100,
+    unitPriceUsd: 2.31,
+    priceBreaks: [{ quantity: 1, unitPriceUsd: 2.31, currency: "USD" }],
+    datasheetAvailable: true,
+    productUrl: "https://www.digikey.com/en/products/detail/texas-instruments/ADS1115IDGSR/296-34936-1-ND",
+    ...over,
+  })
+  const searchResponse = (query: string, results: CachedDigiKeySearchResult[], over: Partial<DigiKeySearchResponse> = {}): DigiKeySearchResponse => ({
+    query,
+    normalizedQuery: query.trim().replace(/\s+/g, " ").toUpperCase(),
+    results,
+    cached: false,
+    fetchedAt: 1,
+    stale: false,
+    warning: null,
+    ...over,
+  })
+  const mount = async (fx: Fixture, project: Project = { ...createProject("form panel"), parts: [PART] }) => {
+    connectPartsRepository(fx.repo)
+    connectDigiKeySource(fx.source)
+    await flush()
+    projectApi().open(project)
+    act(() =>
+      root.render(
+        <>
+          <LibraryPanel />
+          <PartEditor />
+        </>,
+      ),
+    )
+    await flush()
+  }
+  const openDialog = async () => {
+    click(button(/^Parts repository/))
+    await until(() => !!document.querySelector('[role="dialog"]'))
+  }
+  const openAddForm = async (label = "Add") => {
+    await openDialog()
+    click(button(label))
+    await until(() => !!formDialog())
+  }
+  const settle = async () => {
+    await act(async () => {
+      for (let i = 0; i < 12; i++) await Promise.resolve()
+    })
+  }
+
+  it("debounces live search, runs Enter immediately and reuses the cached product on a repeat query", async () => {
+    const fx = fixture([])
+    fx.searchImpl = async (query) => searchResponse(query, [searchResult()], { cached: true })
+    fx.setProduct(PN, product())
+    await mount(fx)
+    await openAddForm()
+    vi.useFakeTimers()
+    try {
+      const input = inForm<HTMLInputElement>("DigiKey part number or MPN")!
+      act(() => type(input, "AD"))
+      act(() => {
+        vi.advanceTimersByTime(100)
+      })
+      act(() => type(input, "ADS1115IDGSR"))
+      act(() => {
+        vi.advanceTimersByTime(299)
+      })
+      expect(fx.calls.search).toHaveLength(0)
+      act(() => {
+        vi.advanceTimersByTime(1)
+      })
+      await settle()
+      expect(fx.calls.search).toHaveLength(1)
+      expect(fx.calls.search[0].query).toBe("ADS1115IDGSR")
+      expect(fx.calls.search[0].options?.limit).toBe(10)
+      expect(fx.calls.product).toEqual([PN])
+      expect(inForm("DigiKey match summary")).toBeTruthy()
+
+      click(formButton("Search DigiKey"))
+      await settle()
+      expect(fx.calls.search).toHaveLength(2)
+      expect(fx.calls.product).toEqual([PN])
+
+      act(() => type(input, "PN123"))
+      act(() => input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true })))
+      expect(fx.calls.search).toHaveLength(3)
+      act(() => {
+        vi.advanceTimersByTime(300)
+      })
+      await settle()
+      expect(fx.calls.search).toHaveLength(3)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it("auto-selects an exact MPN, shows ambiguous candidates without auto-select and fills the match summary", async () => {
+    const fx = fixture([])
+    const ambiguous = [
+      searchResult({ partNumber: "296-1-ND", mpn: "AMBIG", package: "10-VSSOP", stock: 10 }),
+      searchResult({ partNumber: "296-2-ND", mpn: "AMBIG", package: "8-SOIC", stock: 20 }),
+    ]
+    fx.searchImpl = async (query) => {
+      const normalized = query.trim().toUpperCase()
+      if (normalized === "AMBIG") return searchResponse(query, ambiguous)
+      return searchResponse(query, [searchResult()])
+    }
+    fx.setProduct(PN, product())
+    fx.setProduct("296-2-ND", { ...product("296-2-ND"), package: "8-SOIC", supplierDevicePackage: "8-SOIC" })
+    await mount(fx)
+    await openAddForm()
+    click(formButton("Search DigiKey"))
+    await until(() => !!inForm("DigiKey match summary"))
+    expect(fx.calls.product).toEqual([PN])
+    expect(document.body.textContent).toContain(PN)
+    expect(document.body.textContent).toContain("10-VSSOP")
+    expect(document.body.textContent).toContain("2.31")
+    expect(inForm<HTMLInputElement>("MPN")!.value).toBe("ADS1115IDGSR")
+    expect(inForm<HTMLInputElement>("Manufacturer")!.value).toBe("Texas Instruments")
+    expect(inForm<HTMLTextAreaElement>("Description")!.value).toBe(PART.description)
+    expect(inForm<HTMLInputElement>("Package")!.value).toBe("10-VSSOP")
+    expect(inForm<HTMLInputElement>("Datasheet URL")!.value).toBe("https://example.test/ds.pdf")
+    expect(inForm<HTMLButtonElement>("Open cached datasheet PDF")!.disabled).toBe(false)
+    expect(inForm<HTMLButtonElement>("Open DigiKey product page")!.disabled).toBe(false)
+
+    const searchInput = inForm<HTMLInputElement>("DigiKey part number or MPN")!
+    act(() => type(searchInput, "AMBIG"))
+    click(formButton("Search DigiKey"))
+    await until(() => !!inForm("DigiKey match candidates"))
+    const list = inForm("DigiKey match candidates")!
+    expect(list.textContent).toContain("296-1-ND")
+    expect(list.textContent).toContain("296-2-ND")
+    expect(fx.calls.product).toEqual([PN])
+    click(inForm("Choose 296-2-ND"))
+    await until(() => document.body.textContent!.includes("296-2-ND") && document.body.textContent!.includes("8-SOIC"))
+    expect(fx.calls.product).toEqual([PN, "296-2-ND"])
+  })
+
+  it("prefills empty fields, keeps non-empty values with a Differs action, and saves edited fields with a stable id", async () => {
+    const fx = fixture([])
+    fx.searchImpl = async (query) => searchResponse(query, [searchResult()])
+    fx.setProduct(PN, product())
+    await mount(fx)
+    await openAddForm()
+    click(formButton("Search DigiKey"))
+    await until(() => !!inForm("DigiKey match summary"))
+    expect(inForm<HTMLInputElement>("MPN")!.value).toBe("ADS1115IDGSR")
+    expect(inForm<HTMLInputElement>("Manufacturer")!.value).toBe("Texas Instruments")
+    expect(inForm<HTMLTextAreaElement>("Description")!.value).toBe(PART.description)
+    expect(inForm<HTMLInputElement>("Package")!.value).toBe("10-VSSOP")
+    expect(inForm<HTMLInputElement>("Datasheet URL")!.value).toBe("https://example.test/ds.pdf")
+    expect(document.body.textContent).toContain("Differs from DigiKey")
+    expect(inForm<HTMLButtonElement>("Use DigiKey value for Description")).toBeTruthy()
+    expect(inForm<HTMLButtonElement>("Use DigiKey value for Datasheet URL")).toBeTruthy()
+
+    click(inForm("Use DigiKey value for Description"))
+    expect(inForm<HTMLTextAreaElement>("Description")!.value).toBe("IC ADC 16BIT")
+    act(() => type(inForm<HTMLInputElement>("Manufacturer")!, "Edited Mfr"))
+    act(() => type(inForm<HTMLInputElement>("Datasheet URL")!, ""))
+    click(formButton("Add to repository"))
+    await flush()
+    expect(fx.calls.link).toHaveLength(1)
+    const [savedId, body] = fx.calls.link[0]
+    expect(savedId).toBe(PART.id)
+    expect(body.partNumber).toBe(PN)
+    expect(body.query).toBe("ADS1115IDGSR")
+    expect(body.entry?.id).toBe(PART.id)
+    expect(body.entry?.spec.description).toBe("IC ADC 16BIT")
+    expect(body.entry?.spec.props).toMatchObject({ mpn: "ADS1115IDGSR", manufacturer: "Edited Mfr", package: "10-VSSOP" })
+    expect(body.entry?.spec.props).not.toHaveProperty("datasheet")
+    expect(usePartsRepository.getState().entries.find((e) => e.id === PART.id)?.digikey?.partNumber).toBe(PN)
+    expect(uiApi().notice?.text).toMatch(/Costed Sensor saved to the parts repository/)
+  })
+
+  it("keeps Save disabled for no match, source errors, product failures and ambiguous results", async () => {
+    const fx = fixture([])
+    await mount(fx)
+    await openAddForm()
+    expect((formButton("Add to repository") as HTMLButtonElement).disabled).toBe(true)
+    expect(document.body.textContent).toContain("Match a DigiKey part to add it to the repository.")
+    const input = inForm<HTMLInputElement>("DigiKey part number or MPN")!
+
+    fx.searchImpl = async (query) => searchResponse(query, [])
+    act(() => type(input, "ZZZ!"))
+    click(formButton("Search DigiKey"))
+    await until(() => document.body.textContent!.includes("No DigiKey part matched that query."))
+    expect((formButton("Add to repository") as HTMLButtonElement).disabled).toBe(true)
+
+    fx.searchImpl = async () => {
+      throw new Error("DigiKey didn't answer.")
+    }
+    act(() => type(input, "ERR"))
+    click(formButton("Search DigiKey"))
+    await until(() => document.body.textContent!.includes("DigiKey didn't answer."))
+    expect((formButton("Add to repository") as HTMLButtonElement).disabled).toBe(true)
+
+    fx.searchImpl = async (query) => searchResponse(query, [searchResult({ partNumber: "296-CAND-ND", mpn: "OTHER" })])
+    fx.productImpl = async () => {
+      throw new Error("DigiKey product failed.")
+    }
+    act(() => type(input, "CAND"))
+    click(formButton("Search DigiKey"))
+    await until(() => !!inForm("Choose 296-CAND-ND"))
+    click(inForm("Choose 296-CAND-ND"))
+    await until(() => document.body.textContent!.includes("DigiKey product failed."))
+    expect(inForm("Choose 296-CAND-ND")).toBeTruthy()
+    expect((formButton("Add to repository") as HTMLButtonElement).disabled).toBe(true)
+
+    fx.searchImpl = async (query) =>
+      searchResponse(query, [searchResult({ partNumber: "296-1-ND", mpn: "AMBIG" }), searchResult({ partNumber: "296-2-ND", mpn: "AMBIG" })])
+    act(() => type(input, "AMBIG"))
+    click(formButton("Search DigiKey"))
+    await until(() => !!inForm("Choose 296-1-ND") && !!inForm("Choose 296-2-ND"))
+    expect((formButton("Add to repository") as HTMLButtonElement).disabled).toBe(true)
+    expect(fx.calls.link).toEqual([])
+    expect(fx.calls.repoSave).toEqual([])
+  })
+
+  it("renders save-time ambiguous candidates and saves after picking one", async () => {
+    const fx = fixture([])
+    fx.searchImpl = async (query) => searchResponse(query, [searchResult()])
+    fx.setProduct(PN, product())
+    fx.setProduct("296-1-ND", product("296-1-ND"))
+    let attempts = 0
+    fx.linkImpl = async (id, body) => {
+      attempts += 1
+      if (attempts === 1) {
+        throw new DigiKeyClientError(409, "Multiple DigiKey parts matched.", "ambiguous", [
+          { partNumber: "296-1-ND", mpn: "ADS1115IDGSR", package: "10-VSSOP", stock: 1 },
+          { partNumber: PN, mpn: "ADS1115IDGSR", package: "10-VSSOP", stock: 2 },
+        ])
+      }
+      const next = { ...body.entry!, id, spec: { ...body.entry!.spec, id }, digikey: link(body.partNumber ?? PN) }
+      fx.setEntries([next])
+      return { entry: next, product: product(body.partNumber ?? PN), created: true, cached: true }
+    }
+    await mount(fx)
+    await openAddForm()
+    click(formButton("Search DigiKey"))
+    await until(() => !!inForm("DigiKey match summary"))
+    click(formButton("Add to repository"))
+    await until(() => !!inForm("Choose 296-1-ND"))
+    expect(usePartsRepository.getState().entries).toEqual([])
+    click(inForm("Choose 296-1-ND"))
+    await until(() => !(formButton("Add to repository") as HTMLButtonElement).disabled)
+    click(formButton("Add to repository"))
+    await flush()
+    expect(attempts).toBe(2)
+    expect(fx.calls.link[1][1].partNumber).toBe("296-1-ND")
+    expect(usePartsRepository.getState().entries[0].digikey?.partNumber).toBe("296-1-ND")
+  })
+
+  it("links all repository parts with MPN, shows the summary and renders ambiguous candidates", async () => {
+    const fx = fixture([entry()])
+    const candidates: NonNullable<DigiKeyLinkErrorBody["candidates"]> = [
+      { partNumber: "296-1-ND", mpn: "ADS1115IDGSR", package: "10-VSSOP", stock: 100 },
+      { partNumber: PN, mpn: "ADS1115IDGSR", package: "10-VSSOP", stock: 200 },
+    ]
+    fx.relinkImpl = async () => ({
+      results: [{ id: PART.id, name: PART.name, mpn: "ADS1115IDGSR", status: "ambiguous", candidates }],
+      linked: 0,
+      already: 0,
+      ambiguous: 1,
+      notFound: 0,
+      noMpn: 0,
+      failed: 0,
+    })
+    await mount(fx, createProject("relink dialog"))
+    await openDialog()
+    click(button("Link all with MPN"))
+    await until(() => (document.querySelector('[data-testid="relink-summary"]')?.textContent ?? "").includes("Linked 0 parts; 1 ambiguous, 0 not found"))
+    expect(fx.calls.relink).toEqual([undefined])
+    const list = document.querySelector('[aria-label="Matching DigiKey parts"]')
+    expect(list?.textContent).toContain("296-1-ND")
+
+    fx.setEntries([entry(link())])
+    fx.relinkImpl = async () => {
+      fx.setEntries([entry(link())])
+      return {
+        results: [{ id: PART.id, name: PART.name, mpn: "ADS1115IDGSR", status: "linked", partNumber: PN }],
+        linked: 1,
+        already: 0,
+        ambiguous: 0,
+        notFound: 0,
+        noMpn: 0,
+        failed: 0,
+      }
+    }
+    click(button("Link all with MPN"))
+    await until(() => (document.querySelector('[data-testid="relink-summary"]')?.textContent ?? "").includes("Linked 1 parts; 0 ambiguous, 0 not found"))
+    await until(() => document.body.textContent!.includes(`DigiKey ${PN}`))
+  })
+
+  it("resolves repository entries by id first and then by a unique normalized MPN", () => {
+    const otherBase = { ...BASE, name: "Other Sensor", props: { mpn: "OTHER-MPN" } }
+    const other = parseRepositoryEntry({ id: customPartId(otherBase), spec: otherBase })
+    const secondBase = { ...BASE, name: "Second Sensor", props: { mpn: "OTHER-MPN" } }
+    const second = parseRepositoryEntry({ id: customPartId(secondBase), spec: secondBase })
+    const linked = entry(link())
+    expect(repositoryEntryForPart([linked, other], { id: PART.id, mpn: "OTHER-MPN" })?.id).toBe(PART.id)
+    expect(repositoryEntryForPart([other], { id: "missing-id", mpn: " other-mpn " })?.id).toBe(other.id)
+    expect(repositoryEntryForPart([linked], { id: `${PART.id}@sub` })?.id).toBe(PART.id)
+    expect(repositoryEntryForPart([other, second], { id: "missing-id", mpn: "OTHER-MPN" })).toBeNull()
+    expect(repositoryEntryForPart([linked], { id: "resistor" })).toBeNull()
+  })
+
+  it("prices a board part by its unique MPN match and saves and links board parts from Component cost", async () => {
+    const boardBase = { ...BASE, name: "Board Sensor" }
+    const boardPart = { id: customPartId(boardBase), ...boardBase }
+    let project: Project = { ...createProject("cost panel"), parts: [boardPart] }
+    registerProjectParts(project)
+    project = addComponent(project, boardPart.id, { ref: "U1" }).project
+    const fx = fixture([entry(link())])
+    fx.setProduct(PN, product())
+    installRepositoryEntries([entry(link())])
+    await showFabrication(fx, project)
+    await until(() => document.querySelector('[data-testid="fab-component-cost-board"]')?.textContent === "Component cost $2.31 / board")
+    expect(document.querySelector('[data-testid="fab-component-cost-breakdown"]')?.textContent).toBe("1 of 1 components priced")
+
+    const fx2 = fixture([])
+    fx2.setProduct(PN, product())
+    fx2.relinkBoardImpl = async (projectId) => {
+      expect(projectId).toBe(project.id)
+      const linkedEntry = parseRepositoryEntry({ id: boardPart.id, spec: boardPart, digikey: link() })
+      fx2.setEntries([linkedEntry])
+      return {
+        saved: 1,
+        savedIds: [boardPart.id],
+        results: [{ id: boardPart.id, name: boardPart.name, mpn: "ADS1115IDGSR", status: "linked", partNumber: PN }],
+        linked: 1,
+        ambiguous: 0,
+        notFound: 0,
+        noMpn: 0,
+        failed: 0,
+      }
+    }
+    await showFabrication(fx2, project)
+    await until(() => document.body.textContent!.includes("not linked"))
+    const linkButton = byLabel<HTMLButtonElement>("Save and link board parts")!
+    expect(linkButton).toBeTruthy()
+    click(linkButton)
+    await until(() => (document.querySelector('[data-testid="relink-board-summary"]')?.textContent ?? "").includes("Saved 1 board parts"))
+    expect(fx2.calls.relinkBoard).toEqual([project.id])
+    expect(document.querySelector('[data-testid="relink-board-summary"]')?.textContent).toContain("Linked 1 parts; 0 ambiguous, 0 not found")
+    await until(() => document.querySelector('[data-testid="fab-component-cost-board"]')?.textContent === "Component cost $2.31 / board")
   })
 })

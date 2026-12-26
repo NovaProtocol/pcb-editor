@@ -9,6 +9,8 @@ import {
   type DigiKeyBatchRecheckResponse,
   type DigiKeyLinkResponse,
   type DigiKeyPartRecheckResponse,
+  type DigiKeyRelinkBoardResponse,
+  type DigiKeyRelinkResponse,
   type DigiKeySource,
 } from "../src/store/digikey"
 import type { RepositoryPartEntry } from "../src/model/partsRepository"
@@ -80,6 +82,24 @@ export function serverDigiKey(): DigiKeySource {
         signal,
       })
       return jsonOf<DigiKeyBatchRecheckResponse>(response)
+    },
+    async relinkParts(body, signal) {
+      const response = await fetch("/api/parts/relink", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify(body),
+        signal,
+      })
+      return jsonOf<DigiKeyRelinkResponse>(response)
+    },
+    async relinkBoard(body, signal) {
+      const response = await fetch("/api/parts/relink-board", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify(body),
+        signal,
+      })
+      return jsonOf<DigiKeyRelinkBoardResponse>(response)
     },
     datasheetUrl(sha256) {
       return `/api/digikey/datasheets/${sha256}.pdf`

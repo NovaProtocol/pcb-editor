@@ -9,13 +9,14 @@ import { libraryModel } from "../model/libraryModels"
 import { modelAssignment } from "../model/models3d"
 import { partSourceLine } from "../model/partSource"
 import { hasFieldPlaces, symbolOf } from "../model/symbolDrawing"
-import { repositoryEntryFromSpec } from "../model/partsRepository"
+import { repositoryEntryFromSpec, type RepositoryPartEntry } from "../model/partsRepository"
 import { draftChanged, draftOf, editPart, editedSource, normalizeDraft, partUsers, physicalChanges, sameModel, type PartDraft } from "../model/projectParts"
 import { useOf } from "../model/sheets"
 import type { CustomPartSpec, FootprintDef, Model3D, PadDef, PartCategory, PartDef, PinDef, PinSide } from "../model/types"
 import { getConnectivity } from "../store/analysis"
 import { projectApi, useProjectStore } from "../store/projectStore"
 import { usePartsRepository } from "../store/partsRepository"
+import { PartRepositoryForm } from "./PartRepositoryForm"
 import { useDigiKey } from "../store/digikey"
 import { uiApi, useUi } from "../store/uiStore"
 import { Button, Field, IconButton, Segmented } from "../ui/controls"
@@ -212,7 +213,7 @@ function PartEditorBody({ spec, askRemove, startTab }: { spec: CustomPartSpec; a
   const repositoryEntries = usePartsRepository((s) => s.entries)
   const digikeyConnected = useDigiKey((s) => s.connected)
   const digikeyProducts = useDigiKey((s) => s.products)
-  const [savingRepository, setSavingRepository] = useState(false)
+  const [repositoryForm, setRepositoryForm] = useState<{ base: RepositoryPartEntry; existing: RepositoryPartEntry | null } | null>(null)
   const digikeyLink = repositoryEntries.find((e) => e.id === spec.id)?.digikey
   useEffect(() => {
     if (!digikeyConnected || !digikeyLink?.partNumber) return
@@ -289,24 +290,17 @@ function PartEditorBody({ spec, askRemove, startTab }: { spec: CustomPartSpec; a
     if (res.moved.length) uiApi().showNotice(`${normalized.name} saved. The pins of ${listed(res.moved)} moved with its symbol: check their wires.${pads}`)
     else if (pads) uiApi().showNotice(`${normalized.name} saved.${pads}`, "info")
   }
-  const saveToRepository = async () => {
-    if (savingRepository || problems.length) return
-    setSavingRepository(true)
+  const openRepositoryForm = () => {
+    if (problems.length || removing) return
+    const source = changed ? editedSource(spec.source, physicalChanges(draftOf(spec), normalized)) : spec.source
+    const repoSpec: CustomPartSpec = { ...normalized, id: customPartId(normalized), ...(source && { source }) }
+    const entry = repositoryEntryFromSpec(project, repoSpec, model)
+    const existing = repositoryEntries.find((e) => e.id === entry.id) ?? repositoryEntries.find((e) => e.id === spec.id) ?? null
     setRefused(null)
-    try {
-      const source = changed ? editedSource(spec.source, physicalChanges(draftOf(spec), normalized)) : spec.source
-      const repoSpec: CustomPartSpec = { ...normalized, id: customPartId(normalized), ...(source && { source }) }
-      const entry = repositoryEntryFromSpec(project, repoSpec, model)
-      const saved = await usePartsRepository.getState().save(entry)
-      uiApi().showNotice(`${saved.spec.name} saved to the parts repository. Every project on this server can find it.`)
-    } catch (error) {
-      setRefused([`Couldn't save to the parts repository: ${error instanceof Error ? error.message : String(error)}`])
-    } finally {
-      setSavingRepository(false)
-    }
+    setRepositoryForm({ base: entry, existing })
   }
   const repoSpec = { ...normalized, id: customPartId(normalized) }
-  const inRepository = repositoryEntries.some((e) => e.id === repoSpec.id)
+  const inRepository = repositoryEntries.some((e) => e.id === repoSpec.id || e.id === spec.id)
 
   const remove = () => {
     close()
@@ -324,7 +318,8 @@ function PartEditorBody({ spec, askRemove, startTab }: { spec: CustomPartSpec; a
 
   const shown = refused ?? (changed ? problems : [])
   return (
-    <Shell labelledBy="part-editor-title" onBackdrop={() => !changed && cancel()}>
+    <>
+      <Shell labelledBy="part-editor-title" onBackdrop={() => !changed && cancel()}>
       <header className="flex items-start gap-3 border-b border-line px-5 py-4">
         <div className="min-w-0 flex-1">
           <div className="flex items-center gap-2">
@@ -478,8 +473,8 @@ function PartEditorBody({ spec, askRemove, startTab }: { spec: CustomPartSpec; a
           ) : (
             <>
               <Button onClick={close}>Cancel</Button>
-              <Button onClick={() => void saveToRepository()} disabled={savingRepository || problems.length > 0 || removing}>
-                {savingRepository ? "Saving…" : inRepository ? "Update in repository" : "Save to repository"}
+              <Button onClick={openRepositoryForm} disabled={problems.length > 0 || removing}>
+                {inRepository ? "Update in repository" : "Save to repository"}
               </Button>
               <Button variant="primary" onClick={save} disabled={!changed || problems.length > 0}>
                 Save
@@ -488,7 +483,16 @@ function PartEditorBody({ spec, askRemove, startTab }: { spec: CustomPartSpec; a
           )}
         </footer>
       )}
-    </Shell>
+      </Shell>
+      {repositoryForm && (
+        <PartRepositoryForm
+          base={repositoryForm.base}
+          existing={repositoryForm.existing}
+          onClose={() => setRepositoryForm(null)}
+          onSaved={() => setRepositoryForm(null)}
+        />
+      )}
+    </>
   )
 }
 

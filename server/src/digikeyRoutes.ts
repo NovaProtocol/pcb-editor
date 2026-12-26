@@ -71,9 +71,11 @@ async function readBody(req: http.IncomingMessage, limit = 1024 * 1024): Promise
   })
 }
 
-async function readJson(req: http.IncomingMessage, allowEmpty = false): Promise<unknown> {
+const MAX_JSON_BODY = 64 * 1024 * 1024
+
+async function readJson(req: http.IncomingMessage, allowEmpty = false, limit = 1024 * 1024): Promise<unknown> {
   if (!isJsonContentType(req)) throw new RouteError(415, "Content-Type must be application/json.")
-  const body = await readBody(req)
+  const body = await readBody(req, limit)
   if (!body.length) {
     if (allowEmpty) return {}
     throw new RouteError(400, "Request body is required.")
@@ -156,9 +158,27 @@ export async function handleDigiKeyRequest(
 ): Promise<boolean> {
   const pathname = url.pathname
   const isDigiKey = pathname === "/api/digikey" || pathname.startsWith("/api/digikey/")
+  const relinkPath = pathname === "/api/parts/relink"
+  const relinkBoardPath = pathname === "/api/parts/relink-board"
   const repoMatch = pathname.match(/^\/api\/parts\/([^/]+)\/digikey(?:\/(recheck))?$/)
-  if (!isDigiKey && !repoMatch) return false
+  if (!isDigiKey && !repoMatch && !relinkPath && !relinkBoardPath) return false
   try {
+    if (relinkPath || relinkBoardPath) {
+      if (req.method !== "POST") {
+        digikeySendJson(res, 405, { error: "Method not allowed." })
+        return true
+      }
+      const body = await readJson(req, relinkPath)
+      if (!isObject(body)) throw new RouteError(400, "The request body must be an object.")
+      if (relinkPath) {
+        const result = await service.relinkRepositoryParts({ ...(body.ids !== undefined ? { ids: body.ids } : {}) })
+        digikeySendJson(res, 200, result)
+      } else {
+        const result = await service.relinkBoardParts({ projectId: body.projectId })
+        digikeySendJson(res, 200, result)
+      }
+      return true
+    }
     if (repoMatch) {
       const id = validPartId(repoMatch[1])
       const action = repoMatch[2]
@@ -173,7 +193,7 @@ export async function handleDigiKeyRequest(
         return true
       }
       if (req.method === "POST") {
-        const body = await readJson(req)
+        const body = await readJson(req, false, MAX_JSON_BODY)
         if (!isObject(body)) throw new RouteError(400, "The request body must be an object.")
         const result = await service.linkRepositoryPart(id, body)
         digikeySendJson(res, 200, result)

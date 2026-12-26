@@ -1,11 +1,12 @@
 import { create } from "zustand"
 import { bomLines, type BomCsvOptions } from "../export/bom"
-import type {
-  CachedDigiKeyProduct,
-  DigiKeyLinkErrorBody,
-  DigiKeyProductResponse,
-  DigiKeySearchResponse,
-  DigiKeyStatus,
+import {
+  normalizeDigiKeyQuery,
+  type CachedDigiKeyProduct,
+  type DigiKeyLinkErrorBody,
+  type DigiKeyProductResponse,
+  type DigiKeySearchResponse,
+  type DigiKeyStatus,
 } from "../model/digikey"
 import { normalizeBoardCount } from "../model/digikeyCost"
 import type { RepositoryPartEntry } from "../model/partsRepository"
@@ -42,6 +43,51 @@ export interface DigiKeyBatchRecheckResponse {
   unlinked: number
 }
 
+export interface DigiKeyRelinkItem {
+  id: string
+  name: string
+  mpn: string
+  status: "linked" | "already" | "ambiguous" | "not_found" | "no_mpn" | "failed"
+  partNumber?: string
+  candidates?: DigiKeyLinkErrorBody["candidates"]
+  error?: string
+}
+
+export interface DigiKeyRelinkResponse {
+  results: DigiKeyRelinkItem[]
+  linked: number
+  already: number
+  ambiguous: number
+  notFound: number
+  noMpn: number
+  failed: number
+}
+
+export interface DigiKeyRelinkBoardResponse {
+  saved: number
+  savedIds: string[]
+  results: DigiKeyRelinkItem[]
+  linked: number
+  ambiguous: number
+  notFound: number
+  noMpn: number
+  failed: number
+}
+
+/** Short human summary of a relink or relink-board result. */
+export function relinkSummaryText(result: {
+  linked: number
+  ambiguous: number
+  notFound: number
+  failed?: number
+  saved?: number
+}): string {
+  const parts = [`Linked ${result.linked} parts; ${result.ambiguous} ambiguous, ${result.notFound} not found`]
+  if (result.saved !== undefined) parts.unshift(`Saved ${result.saved} board parts`)
+  if (result.failed) parts.push(`${result.failed} failed`)
+  return `${parts.join("; ")}.`
+}
+
 export class DigiKeyClientError extends Error {
   readonly status: number
   readonly code: string | null
@@ -62,12 +108,14 @@ export interface DigiKeySource {
   product(partNumber: string, options?: { recheck?: boolean; signal?: AbortSignal }): Promise<DigiKeyProductResponse>
   linkPart(
     partId: string,
-    body: { query?: string; partNumber?: string | null; recheck?: boolean },
+    body: { query?: string; partNumber?: string | null; recheck?: boolean; entry?: RepositoryPartEntry },
     signal?: AbortSignal,
   ): Promise<DigiKeyLinkResponse>
   recheckPart(partId: string, signal?: AbortSignal): Promise<DigiKeyPartRecheckResponse>
   unlinkPart(partId: string, signal?: AbortSignal): Promise<{ entry: RepositoryPartEntry }>
   recheckBatch(repositoryPartIds: string[], partNumbers?: string[], signal?: AbortSignal): Promise<DigiKeyBatchRecheckResponse>
+  relinkParts(body: { ids?: string[] }, signal?: AbortSignal): Promise<DigiKeyRelinkResponse>
+  relinkBoard(body: { projectId: string }, signal?: AbortSignal): Promise<DigiKeyRelinkBoardResponse>
   datasheetUrl?(sha256: string): string
 }
 
@@ -81,11 +129,16 @@ interface DigiKeyState {
   refreshStatus: () => Promise<void>
   loadProduct: (partNumber: string, options?: { recheck?: boolean }) => Promise<CachedDigiKeyProduct | null>
   loadProducts: (partNumbers: string[]) => Promise<void>
-  search: (query: string, options?: { limit?: number; recheck?: boolean }) => Promise<DigiKeySearchResponse>
-  linkPart: (partId: string, body: { query?: string; partNumber?: string | null; recheck?: boolean }) => Promise<DigiKeyLinkResponse>
+  search: (query: string, options?: { limit?: number; recheck?: boolean; signal?: AbortSignal }) => Promise<DigiKeySearchResponse>
+  linkPart: (
+    partId: string,
+    body: { query?: string; partNumber?: string | null; recheck?: boolean; entry?: RepositoryPartEntry },
+  ) => Promise<DigiKeyLinkResponse>
   recheckPart: (partId: string) => Promise<DigiKeyPartRecheckResponse>
   unlinkPart: (partId: string) => Promise<{ entry: RepositoryPartEntry }>
   recheckBatch: (repositoryPartIds: string[], partNumbers?: string[]) => Promise<DigiKeyBatchRecheckResponse>
+  relinkParts: (ids?: string[]) => Promise<DigiKeyRelinkResponse>
+  relinkBoard: (projectId: string) => Promise<DigiKeyRelinkBoardResponse>
   datasheetUrl: (sha256: string) => string
 }
 
@@ -190,6 +243,14 @@ export const useDigiKey = create<DigiKeyState>((set, get) => ({
     })
     return result
   },
+  async relinkParts(ids) {
+    if (!source) throw new Error("DigiKey isn't available here.")
+    return source.relinkParts(ids && ids.length ? { ids } : {})
+  },
+  async relinkBoard(projectId) {
+    if (!source) throw new Error("DigiKey isn't available here.")
+    return source.relinkBoard({ projectId })
+  },
   datasheetUrl(sha256) {
     return source?.datasheetUrl ? source.datasheetUrl(sha256) : `/api/digikey/datasheets/${sha256}.pdf`
   },
@@ -217,6 +278,31 @@ export function repositoryIdForPart(partId: string): string {
   return partId.endsWith("@sub") ? partId.slice(0, -4) : partId
 }
 
+export interface RepositoryPartRef {
+  id?: string
+  partId?: string
+  mpn?: string
+  props?: Record<string, string>
+}
+
+/**
+ * Repository entry for a component or BOM line: exact id first, then a unique normalized MPN match.
+ * A generic built-in part with no MPN stays unlinked.
+ */
+export function repositoryEntryForPart(entries: readonly RepositoryPartEntry[], part: RepositoryPartRef): RepositoryPartEntry | null {
+  const rawId = part.id ?? part.partId ?? ""
+  const id = repositoryIdForPart(rawId)
+  const byId = entries.find((entry) => entry.id === id)
+  if (byId) return byId
+  const mpn = normalizeDigiKeyQuery(part.mpn ?? part.props?.mpn ?? "")
+  if (!mpn) return null
+  const matches = entries.filter((entry) => {
+    const candidate = typeof entry.spec.props?.mpn === "string" ? entry.spec.props.mpn : ""
+    return normalizeDigiKeyQuery(candidate) === mpn
+  })
+  return matches.length === 1 ? matches[0] : null
+}
+
 /**
  * Resolve linked repository parts for a project's BOM through the connected DigiKey client store and
  * load any product not already cached in the browser. Passed to `bomCsv` for export and pricing.
@@ -226,8 +312,10 @@ export async function loadBomPricing(project: Parameters<typeof bomLines>[0], bo
   const entries = usePartsRepository.getState().entries
   const products = new Map<string, CachedDigiKeyProduct>()
   const partNumbers = new Set<string>()
+  const resolvedIds = new Map<string, string>()
   for (const line of bomLines(project)) {
-    const entry = entries.find((e) => e.id === repositoryIdForPart(line.partId))
+    const entry = repositoryEntryForPart(entries, { partId: line.partId, mpn: line.mpn })
+    if (entry) resolvedIds.set(line.partId, entry.id)
     const partNumber = entry?.digikey?.partNumber
     if (partNumber) partNumbers.add(partNumber)
   }
@@ -240,5 +328,5 @@ export async function loadBomPricing(project: Parameters<typeof bomLines>[0], bo
   for (const [partNumber, product] of Object.entries(useDigiKey.getState().products)) {
     if (!products.has(partNumber)) products.set(partNumber, product)
   }
-  return { boardCount, products, repositoryPartIdOf: repositoryIdForPart }
+  return { boardCount, products, repositoryPartIdOf: (partId) => resolvedIds.get(partId) ?? repositoryIdForPart(partId) }
 }

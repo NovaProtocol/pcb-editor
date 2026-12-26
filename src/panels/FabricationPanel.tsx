@@ -12,7 +12,7 @@ import { resolvedComponents } from "../model/ruleAreas"
 import { copperCount } from "../model/stack"
 import type { ComponentInstance, Project } from "../model/types"
 import { getConnectivity, getErc, useFillTick } from "../store/analysis"
-import { repositoryIdForPart, useDigiKey } from "../store/digikey"
+import { relinkSummaryText, repositoryEntryForPart, repositoryIdForPart, useDigiKey } from "../store/digikey"
 import { usePartsRepository } from "../store/partsRepository"
 import { fabQuoteSource, type FabQuoteSource } from "../store/fabQuotes"
 import { projectApi, useProjectStore } from "../store/projectStore"
@@ -201,6 +201,9 @@ function ComponentCost({ project }: { project: Project }) {
   const statusError = useDigiKey((s) => s.statusError)
   const [rechecking, setRechecking] = useState(false)
   const [recheckError, setRecheckError] = useState<string | null>(null)
+  const [linkingBoard, setLinkingBoard] = useState(false)
+  const [linkBoardError, setLinkBoardError] = useState<string | null>(null)
+  const [boardSummary, setBoardSummary] = useState<string | null>(null)
   const committed = normalizeBoardCount(project.boardCount)
   const [draft, setDraft] = useState(String(committed))
   const [boardError, setBoardError] = useState<string | null>(null)
@@ -213,16 +216,15 @@ function ComponentCost({ project }: { project: Project }) {
   }, [committed, project.id])
 
   const lines = useMemo(() => bomLines(project), [project])
-  const entriesById = useMemo(() => new Map(entries.map((e) => [e.id, e])), [entries])
   const linkedPartNumbers = useMemo(() => {
     const set = new Set<string>()
     for (const line of lines) {
-      const entry = entriesById.get(repositoryIdForPart(line.partId))
+      const entry = repositoryEntryForPart(entries, { partId: line.partId, mpn: line.mpn })
       const partNumber = entry?.digikey?.partNumber
       if (partNumber) set.add(partNumber)
     }
     return [...set].sort()
-  }, [entriesById, lines])
+  }, [entries, lines])
   const linkedKey = linkedPartNumbers.join("|")
 
   useEffect(() => {
@@ -239,18 +241,18 @@ function ComponentCost({ project }: { project: Project }) {
   const boardComponents = useMemo(() => resolvedComponents(project).filter(onBoard), [project])
   const linkedRepositoryIds = useMemo(() => {
     const ids = new Set<string>()
-    for (const c of boardComponents) {
-      const id = repositoryIdForPart(c.partId)
-      if (entriesById.get(id)?.digikey) ids.add(id)
+    for (const line of lines) {
+      const entry = repositoryEntryForPart(entries, { partId: line.partId, mpn: line.mpn })
+      if (entry?.digikey) ids.add(entry.id)
     }
     return [...ids].sort()
-  }, [boardComponents, entriesById])
+  }, [entries, lines])
 
   const rows = useMemo(
     () =>
       lines.map((line) => {
-        const repoId = repositoryIdForPart(line.partId)
-        const entry = entriesById.get(repoId)
+        const entry = repositoryEntryForPart(entries, { partId: line.partId, mpn: line.mpn })
+        const repoId = entry?.id ?? repositoryIdForPart(line.partId)
         const link = entry?.digikey
         const product = link ? products[link.partNumber] : undefined
         return {
@@ -261,7 +263,7 @@ function ComponentCost({ project }: { project: Project }) {
           cost: lineCost(line.refs.length, committed, product, !!link),
         }
       }),
-    [committed, entriesById, lines, products],
+    [committed, entries, lines, products],
   )
   const totals = useMemo(
     () =>
@@ -318,6 +320,27 @@ function ComponentCost({ project }: { project: Project }) {
       uiApi().showNotice(message)
     } finally {
       setRechecking(false)
+    }
+  }
+
+  const saveAndLinkBoard = async () => {
+    if (linkingBoard || viewer) return
+    setLinkingBoard(true)
+    setLinkBoardError(null)
+    setBoardSummary(null)
+    try {
+      const result = await useDigiKey.getState().relinkBoard(project.id)
+      await usePartsRepository.getState().refresh()
+      await useDigiKey.getState().refreshStatus()
+      const summary = relinkSummaryText(result)
+      setBoardSummary(summary)
+      uiApi().showNotice(summary)
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error)
+      setLinkBoardError(message)
+      uiApi().showNotice(message)
+    } finally {
+      setLinkingBoard(false)
     }
   }
 
@@ -399,6 +422,22 @@ function ComponentCost({ project }: { project: Project }) {
         {rechecking ? <Loader2 size={13} className="shrink-0 animate-spin text-ink-2" /> : <RefreshCw size={13} className="shrink-0 text-ink-2" />}
         <span className="min-w-0 flex-1">{rechecking ? "Rechecking on DigiKey…" : "Recheck all on DigiKey"}</span>
       </button>
+      {missing.length > 0 && rows.some((row) => !row.link) && !viewer && (
+        <button type="button" aria-label="Save and link board parts" onClick={() => void saveAndLinkBoard()} disabled={linkingBoard} className={ACTION}>
+          {linkingBoard ? <Loader2 size={13} className="shrink-0 animate-spin text-ink-2" /> : <Package size={13} className="shrink-0 text-ink-2" />}
+          <span className="min-w-0 flex-1">{linkingBoard ? "Saving and linking board parts…" : "Save and link board parts"}</span>
+        </button>
+      )}
+      {boardSummary && (
+        <p className={NOTE} role="status" data-testid="relink-board-summary">
+          {boardSummary}
+        </p>
+      )}
+      {linkBoardError && (
+        <p className="text-[11.5px] text-danger" role="alert">
+          {linkBoardError}
+        </p>
+      )}
       {missing.length > 0 && (
         <ul className="mt-0.5 space-y-0.5 text-[11.5px] text-ink-2" aria-label="Components missing from DigiKey">
           {missing.slice(0, 4).map(({ line, cost }) => {

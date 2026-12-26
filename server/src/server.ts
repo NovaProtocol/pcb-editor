@@ -7,6 +7,7 @@ import { fileURLToPath } from "node:url"
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js"
 import pkg from "../../package.json"
 import { ProjectFolder, fileVersion } from "../../desktop/main/projects"
+import { parseProjectFile } from "../../src/model/projectFile"
 import type { ChangesEvent, OutgoingBatch, ProjectRecord, PushOutcome, SaveOutcome } from "../../src/store/storage"
 import { createMcpServer } from "./mcp"
 import { AgentBridge } from "./agentBridge"
@@ -508,7 +509,19 @@ async function main() {
   const repository = new PartsRepository(DATA_DIR, MODELS_DIR, path.resolve(process.env.PARTS_SEED_DIR ?? path.join(HERE, "../seed")))
   await repository.open()
   const folder = await ProjectFolder.open(PROJECTS_DIR, { indexFile: INDEX_FILE })
-  const digikey = new DigiKeyService({ dataDir: DATA_DIR, repository })
+  const digikey = new DigiKeyService({
+    dataDir: DATA_DIR,
+    repository,
+    projectReader: async (id) => {
+      const stored = await folder.load(id)
+      if (!stored) return null
+      try {
+        return parseProjectFile(stored.content, { id, createdAt: stored.createdAt, updatedAt: stored.updatedAt })
+      } catch {
+        return null
+      }
+    },
+  })
   const agents = new AgentBridge(folder, repository, DATA_DIR, digikey)
   const syncInterval = Number(process.env.KICAD_MODELS_SYNC_INTERVAL_MS)
   const kicadModels = new KicadModelCache({

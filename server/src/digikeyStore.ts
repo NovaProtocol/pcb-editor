@@ -87,6 +87,7 @@ export class DigiKeyStore {
   readonly dbFile: string
   private readonly log: (message: string) => void
   private db!: DatabaseSync
+  private transactionDepth = 0
   private readonly loggedFiles = new Set<string>()
   private corruptionLogged = false
 
@@ -174,8 +175,10 @@ export class DigiKeyStore {
   }
 
   withTransaction<T>(work: () => T): T {
+    if (this.transactionDepth > 0) return work()
     return this.attempt((db) => {
       db.exec("BEGIN IMMEDIATE")
+      this.transactionDepth = 1
       try {
         const result = work()
         db.exec("COMMIT")
@@ -187,6 +190,8 @@ export class DigiKeyStore {
           // ignore rollback failure
         }
         throw error
+      } finally {
+        this.transactionDepth = 0
       }
     })
   }
@@ -380,12 +385,12 @@ export class DigiKeyStore {
   }
 
   writeProduct(product: CachedDigiKeyProduct): void {
-    this.attempt(() => this.writeProductRow(product))
+    this.withTransaction(() => this.writeProductRow(product))
   }
 
   writeRawProduct(partNumber: string, raw: unknown, fetchedAt: number): void {
-    this.attempt((db) => {
-      db.prepare("INSERT OR REPLACE INTO raw_products(part_number, raw_json, fetched_at) VALUES (?, ?, ?)").run(partNumber, JSON.stringify(raw), fetchedAt)
+    this.withTransaction(() => {
+      this.db.prepare("INSERT OR REPLACE INTO raw_products(part_number, raw_json, fetched_at) VALUES (?, ?, ?)").run(partNumber, JSON.stringify(raw), fetchedAt)
     })
   }
 
@@ -418,7 +423,7 @@ export class DigiKeyStore {
   }
 
   writeSearch(entry: CachedDigiKeySearch): void {
-    this.attempt(() => this.writeSearchRow(entry))
+    this.withTransaction(() => this.writeSearchRow(entry))
   }
 
   // ---------- aliases / token ----------
@@ -437,10 +442,10 @@ export class DigiKeyStore {
   setAlias(key: string, canonicalPartNumber: string): void {
     const normalized = normalizeDigiKeyQuery(key)
     if (!normalized) return
-    this.attempt((db) => {
-      const existing = db.prepare("SELECT part_number FROM aliases WHERE alias_key = ?").get(normalized) as { part_number?: string } | undefined
+    this.withTransaction(() => {
+      const existing = this.db.prepare("SELECT part_number FROM aliases WHERE alias_key = ?").get(normalized) as { part_number?: string } | undefined
       if (existing?.part_number === canonicalPartNumber) return
-      db.prepare("INSERT OR REPLACE INTO aliases(alias_key, part_number) VALUES (?, ?)").run(normalized, canonicalPartNumber)
+      this.db.prepare("INSERT OR REPLACE INTO aliases(alias_key, part_number) VALUES (?, ?)").run(normalized, canonicalPartNumber)
     })
   }
 
@@ -456,21 +461,21 @@ export class DigiKeyStore {
   }
 
   writeToken(entry: DigiKeyTokenEntry): void {
-    this.attempt((db) => {
-      db.prepare("INSERT OR REPLACE INTO token(id, access_token, token_type, expires_at) VALUES (1, ?, ?, ?)").run(entry.accessToken, entry.tokenType, entry.expiresAt)
+    this.withTransaction(() => {
+      this.db.prepare("INSERT OR REPLACE INTO token(id, access_token, token_type, expires_at) VALUES (1, ?, ?, ?)").run(entry.accessToken, entry.tokenType, entry.expiresAt)
     })
   }
 
   deleteToken(): void {
-    this.attempt((db) => {
-      db.prepare("DELETE FROM token WHERE id = 1").run()
+    this.withTransaction(() => {
+      this.db.prepare("DELETE FROM token WHERE id = 1").run()
     })
   }
 
   // ---------- datasheets ----------
 
   writeDatasheet(input: DigiKeyDatasheetInput): void {
-    this.attempt(() => this.writeDatasheetRow(input))
+    this.withTransaction(() => this.writeDatasheetRow(input))
   }
 
   readDatasheet(sha256: string): Buffer | null {

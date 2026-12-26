@@ -315,7 +315,7 @@ export class DigiKeyService {
   }
 
   private async writeCachedProduct(product: CachedDigiKeyProduct): Promise<void> {
-    this.store.writeProduct(product)
+    this.store.withTransaction(() => this.store.writeProduct(product))
   }
 
   private async readCachedSearch(normalizedQuery: string, limit: number): Promise<CachedDigiKeySearch | null> {
@@ -323,7 +323,7 @@ export class DigiKeyService {
   }
 
   private async writeCachedSearch(entry: CachedDigiKeySearch): Promise<void> {
-    this.store.writeSearch(entry)
+    this.store.withTransaction(() => this.store.writeSearch(entry))
   }
 
   private async readAliases(): Promise<AliasFile> {
@@ -348,13 +348,13 @@ export class DigiKeyService {
   }
 
   private async writeTokenDisk(entry: TokenEntry): Promise<void> {
-    this.store.writeToken(entry)
+    this.store.withTransaction(() => this.store.writeToken(entry))
   }
 
   private async invalidateToken(): Promise<void> {
     this.token = null
     this.tokenLoaded = false
-    this.store.deleteToken()
+    this.store.withTransaction(() => this.store.deleteToken())
   }
 
   private async loadToken(): Promise<TokenEntry | null> {
@@ -638,10 +638,12 @@ export class DigiKeyService {
       product.datasheet = await this.fetchDatasheet(product, cache?.datasheet ?? null, recheck || !cache, now)
       product.checkedAt = now
       product.lastError = null
-      this.store.writeRawProduct(product.partNumber, raw, now)
-      await this.writeCachedProduct(product)
-      await this.setAlias(product.partNumber, product.partNumber)
-      if (product.mpn) await this.setAlias(product.mpn, product.partNumber)
+      this.store.withTransaction(() => {
+        this.store.writeRawProduct(product.partNumber, raw, now)
+        this.store.writeProduct(product)
+        this.store.setAlias(product.partNumber, product.partNumber)
+        if (product.mpn) this.store.setAlias(product.mpn, product.partNumber)
+      })
       this.lastError = null
       return { product, cached: false, stale: false, warning: null }
     } catch (error) {
@@ -932,6 +934,9 @@ export class DigiKeyService {
     previous: RepositoryPartEntry["digikey"],
     now: number,
   ): NonNullable<RepositoryPartEntry["digikey"]> {
+    if (typeof product.partNumber !== "string" || !DIGIKEY_PART_NUMBER_PATTERN.test(product.partNumber)) {
+      throw new DigiKeyError(400, "invalid", "DigiKey returned an invalid part number.")
+    }
     const datasheetUrl = product.datasheet.sourceUrl ?? product.media?.datasheetUrl ?? undefined
     return {
       partNumber: product.partNumber,

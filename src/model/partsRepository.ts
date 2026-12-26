@@ -1,4 +1,5 @@
 import { buildCustomPart, customPartId, customPartProblems } from "./customParts"
+import { DIGIKEY_PART_NUMBER_PATTERN } from "./digikey"
 import { registerSharedFootprints } from "./footprints"
 import { registerLibraryModels, resetLibraryModels } from "./libraryModels"
 import { setRepositoryPartDefs, unitTwinId } from "./library"
@@ -120,6 +121,7 @@ function parseDigiKeyLink(raw: unknown): DigiKeyLink {
   if (typeof raw.partNumber !== "string" || !raw.partNumber.trim()) bad("digikey.partNumber must be a non-empty string.")
   const partNumber = raw.partNumber.trim()
   if (partNumber.length > 100 || /[\u0000-\u001f\u007f]/.test(partNumber)) bad("digikey.partNumber must be at most 100 characters with no control characters.")
+  if (!DIGIKEY_PART_NUMBER_PATTERN.test(partNumber)) bad("digikey.partNumber must be a valid DigiKey part number.")
   if (typeof raw.mpn !== "string") bad("digikey.mpn must be a string.")
   if (raw.manufacturer !== undefined && typeof raw.manufacturer !== "string") bad("digikey.manufacturer must be a string.")
   if (raw.query !== undefined && typeof raw.query !== "string") bad("digikey.query must be a string.")

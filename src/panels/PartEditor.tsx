@@ -296,8 +296,11 @@ function PartEditorBody({ spec, askRemove, startTab }: { spec: CustomPartSpec; a
     const repoSpec: CustomPartSpec = { ...normalized, id: customPartId(normalized), ...(source && { source }) }
     const entry = repositoryEntryFromSpec(project, repoSpec, model)
     const existing = repositoryEntries.find((e) => e.id === entry.id) ?? repositoryEntries.find((e) => e.id === spec.id) ?? null
+    // A fallback match by spec.id keeps that entry's stable id and spec as the base so saving updates
+    // the existing repository entry instead of creating a duplicate under the recomputed hash.
+    const base = existing && existing.id !== entry.id ? existing : entry
     setRefused(null)
-    setRepositoryForm({ base: entry, existing })
+    setRepositoryForm({ base, existing })
   }
   const repoSpec = { ...normalized, id: customPartId(normalized) }
   const inRepository = repositoryEntries.some((e) => e.id === repoSpec.id || e.id === spec.id)

@@ -165,6 +165,41 @@ describe("DigiKey SQLite cache store", () => {
     store.close()
   })
 
+  test("commits a multi-step product write and rolls it back when a write inside fails", () => {
+    const store = new DigiKeyStore({ dataDir: root, log: () => {} })
+    const bytes = Buffer.from("%PDF-1.4 multi-step")
+    const sha = sha256(bytes)
+    store.withTransaction(() => {
+      store.writeRawProduct(PN, { ok: true }, 123)
+      store.writeProduct(product())
+      store.setAlias("ADS1115IDGSR", PN)
+      store.writeDatasheet({ sha256: sha, bytes, contentType: "application/pdf", fileName: "ds.pdf", sourceUrl: null, etag: null, lastModified: null, fetchedAt: 10 })
+    })
+    expect(store.readProduct(PN)?.mpn).toBe("ADS1115IDGSR")
+    expect(store.readAliases()).toEqual({ ADS1115IDGSR: PN })
+    expect(store.hasDatasheet(sha)).toBe(true)
+    const db = new DatabaseSync(path.join(root, "digikey", "cache.sqlite"))
+    expect(db.prepare("SELECT COUNT(*) AS count FROM raw_products WHERE part_number = ?").get(PN)).toEqual({ count: 1 })
+    db.close()
+
+    const missedPn = "296-ROLLBACK-ND"
+    expect(() =>
+      store.withTransaction(() => {
+        store.writeRawProduct(missedPn, { ok: false }, 456)
+        store.writeProduct(product(missedPn))
+        store.setAlias("ROLLBACKMPN", missedPn)
+        store.writeDatasheet({ sha256: "b".repeat(64), bytes, contentType: "application/pdf", fileName: "bad.pdf", sourceUrl: null, etag: null, lastModified: null, fetchedAt: 20 })
+      }),
+    ).toThrow(/SHA-256/)
+    expect(store.readProduct(missedPn)).toBeNull()
+    expect(store.readAliases()).toEqual({ ADS1115IDGSR: PN })
+    const dbAfter = new DatabaseSync(path.join(root, "digikey", "cache.sqlite"))
+    expect(dbAfter.prepare("SELECT COUNT(*) AS count FROM raw_products WHERE part_number = ?").get(missedPn)).toEqual({ count: 0 })
+    expect(dbAfter.prepare("SELECT COUNT(*) AS count FROM datasheets").get()).toEqual({ count: 1 })
+    dbAfter.close()
+    store.close()
+  })
+
   test("imports legacy JSON and PDF files once, normalizes cachePath and leaves legacy files untouched", async () => {
     const legacy = path.join(root, "digikey")
     await mkdir(path.join(legacy, "parts"), { recursive: true })

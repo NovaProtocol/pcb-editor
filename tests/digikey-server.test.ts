@@ -675,6 +675,24 @@ describe("DigiKey save with entry and relink", () => {
     expect(repository.get(id)).toBeNull()
   })
 
+  test("linkRepositoryPart rejects a resolved product part number outside the DigiKey pattern without writing", async () => {
+    const dataDir = path.join(root, "invalid-product-pn")
+    const repository = await seedRepository(dataDir)
+    const { fetch } = makeFetch((url) => {
+      if (url.includes("/productdetails")) return jsonResponse(productRaw({ partNumber: "BAD!" }))
+      return undefined
+    })
+    const svc = service({ dataDir, fetch, repository })
+    const id = "invalid_pn-abc123"
+    await expect(
+      svc.linkRepositoryPart(id, {
+        partNumber: PN,
+        entry: { id, spec: partSpec(id, "Invalid PN", { mpn: MPN }), model: null },
+      }),
+    ).rejects.toMatchObject({ status: 400, code: "invalid", message: "DigiKey returned an invalid part number." })
+    expect(repository.get(id)).toBeNull()
+  })
+
   test("a failed or missing datasheet still saves the verified link and product URL", async () => {
     const dataDir = path.join(root, "datasheet-save")
     const repository = await seedRepository(dataDir)

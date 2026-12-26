@@ -137,6 +137,7 @@ export function PartRepositoryForm({ base, existing, onClose, onSaved }: PartRep
     abortRef.current = controller
     const mySeq = ++seqRef.current
     setSearching(true)
+    setLoadingProduct(false)
     setError(null)
     setNoMatch(null)
     setSearchInfo(null)
@@ -150,12 +151,15 @@ export function PartRepositoryForm({ base, existing, onClose, onSaved }: PartRep
         if (DIGIKEY_PART_NUMBER_PATTERN.test(trimmed)) {
           setSearching(false)
           setLoadingProduct(true)
-          const loaded = await useDigiKey.getState().loadProduct(trimmed)
-          if (!mountedRef.current || mySeq !== seqRef.current) return
-          setLoadingProduct(false)
-          if (loaded) {
-            applyProduct(loaded)
-            return
+          try {
+            const loaded = await useDigiKey.getState().loadProduct(trimmed)
+            if (!mountedRef.current || mySeq !== seqRef.current) return
+            if (loaded) {
+              applyProduct(loaded)
+              return
+            }
+          } finally {
+            if (mountedRef.current && mySeq === seqRef.current) setLoadingProduct(false)
           }
         }
         setNoMatch("No DigiKey part matched that query.")
@@ -228,12 +232,19 @@ export function PartRepositoryForm({ base, existing, onClose, onSaved }: PartRep
   }, [connected])
 
   const changeQuery = (value: string) => {
+    seqRef.current++
+    abortRef.current?.abort()
+    if (debounceRef.current) {
+      clearTimeout(debounceRef.current)
+      debounceRef.current = null
+    }
     setQuery(value)
     setProduct(null)
     setCandidates([])
     setNoMatch(null)
     setSearchInfo(null)
     setError(null)
+    setLoadingProduct(false)
   }
 
   const changeMatch = () => {
@@ -345,7 +356,7 @@ export function PartRepositoryForm({ base, existing, onClose, onSaved }: PartRep
   const pinCount = base.spec.pins.length
   const modelName = base.model?.name ?? "None"
   const disabledReason = !canSave ? (existing ? "Match a DigiKey part to save it, or use Save without DigiKey link." : "Match a DigiKey part to add it to the repository.") : null
-  const cachedPdfSha = product?.datasheet.status === "cached" ? product.datasheet.sha256 : null
+  const cachedPdfSha = product?.datasheet.sha256 && (product.datasheet.bytes ?? 0) > 0 ? product.datasheet.sha256 : null
   const priceBreaks = product?.priceBreaks ?? []
 
   return (

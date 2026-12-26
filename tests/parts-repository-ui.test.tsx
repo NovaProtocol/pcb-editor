@@ -335,12 +335,12 @@ describe("the shared parts repository in the editor", () => {
     expect(uiApi().notice?.text).toMatch(/saved to the parts repository/)
   })
 
-  it("keeps Update in repository for an enriched entry whose spec id matches", async () => {
+  it("keeps Update in repository for an enriched entry whose spec id matches and saves under its id", async () => {
     const customId = "custom_part-abc"
     const custom: CustomPartSpec = { ...REPO, id: customId }
     const repoEntry = parseRepositoryEntry({ id: customId, spec: custom, ...(MODEL ? { model: MODEL } : {}) })
     projectApi().open({ ...createProject("enriched repo"), parts: [custom] })
-    const { repo, digikey } = fixture([repoEntry])
+    const { repo, digikey, calls } = fixture([repoEntry])
     connectPartsRepository(repo)
     connectDigiKeySource(digikey)
     await flush()
@@ -350,6 +350,49 @@ describe("the shared parts repository in the editor", () => {
     click(button("Update in repository"))
     await until(() => text().includes("Update in parts repository"))
     expect(button("Save without DigiKey link")).toBeTruthy()
+    act(() => type(inForm<HTMLTextAreaElement>("Description")!, "Edited under existing id"))
+    click(formButton("Save without DigiKey link"))
+    await flush()
+    expect(calls.saved).toHaveLength(1)
+    expect(calls.saved[0].id).toBe(customId)
+    expect(calls.saved[0].spec.id).toBe(customId)
+    expect(calls.saved[0].spec.description).toBe("Edited under existing id")
+    expect(usePartsRepository.getState().entries.map((e) => e.id)).toEqual([customId])
+  })
+
+  it("updates an offline linked entry matched by spec.id under its existing id without a duplicate", async () => {
+    const customId = "custom_part-linked"
+    const custom: CustomPartSpec = { ...REPO, id: customId }
+    const repoEntry = parseRepositoryEntry({
+      id: customId,
+      spec: custom,
+      ...(MODEL ? { model: MODEL } : {}),
+      digikey: link(),
+    })
+    projectApi().open({ ...createProject("enriched linked repo"), parts: [custom] })
+    const fx = fixture([repoEntry])
+    fx.productFails = true
+    connectPartsRepository(fx.repo)
+    connectDigiKeySource(fx.digikey)
+    await flush()
+    render()
+    click(byLabel(`Edit ${custom.name}`))
+    expect(button("Update in repository")).toBeTruthy()
+    click(button("Update in repository"))
+    await until(() => text().includes("Update in parts repository"))
+    expect(button("Save without DigiKey link")).toBeUndefined()
+    act(() => type(inForm<HTMLTextAreaElement>("Description")!, "Offline linked edit"))
+    click(formButton("Update in repository"))
+    await flush()
+    expect(fx.calls.link).toHaveLength(1)
+    expect(fx.calls.link[0][0]).toBe(customId)
+    expect(fx.calls.link[0][1].entry?.id).toBe(customId)
+    expect(fx.calls.link[0][1].entry?.spec.id).toBe(customId)
+    expect(fx.calls.link[0][1].entry?.spec.description).toBe("Offline linked edit")
+    expect(fx.calls.link[0][1].partNumber).toBeUndefined()
+    expect(fx.calls.saved).toEqual([])
+    expect(usePartsRepository.getState().entries.map((e) => e.id)).toEqual([customId])
+    expect(usePartsRepository.getState().entries[0].digikey?.partNumber).toBe(PN_SHT)
   })
 
   it("updates an unlinked repository entry without a link, then matches and saves it linked", async () => {

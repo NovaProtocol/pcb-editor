@@ -801,6 +801,55 @@ describe("DigiKey-backed add form and relink UI", () => {
     expect(repositoryEntryForPart([linked], { id: "resistor" })).toBeNull()
   })
 
+  it("clears the product loading state when a new query supersedes a PN fallback", async () => {
+    const fx = fixture([])
+    let resolveProduct!: (value: DigiKeyProductResponse) => void
+    const deferred = new Promise<DigiKeyProductResponse>((resolve) => {
+      resolveProduct = resolve
+    })
+    fx.searchImpl = async (query) => {
+      if (query.trim() === "296-SLOW-ND") return searchResponse(query, [])
+      return searchResponse(query, [searchResult({ partNumber: "296-1-ND", mpn: "AMBIG" }), searchResult({ partNumber: "296-2-ND", mpn: "AMBIG" })])
+    }
+    fx.productImpl = () => deferred
+    await mount(fx)
+    await openAddForm()
+    const input = inForm<HTMLInputElement>("DigiKey part number or MPN")!
+    act(() => type(input, "296-SLOW-ND"))
+    click(formButton("Search DigiKey"))
+    await until(() => document.body.textContent!.includes("Loading DigiKey part"))
+    expect(fx.calls.product).toEqual(["296-SLOW-ND"])
+    act(() => type(input, "AMBIG"))
+    click(formButton("Search DigiKey"))
+    await until(() => !!inForm("Choose 296-1-ND") && !!inForm("Choose 296-2-ND"))
+    expect(inForm<HTMLButtonElement>("Choose 296-1-ND")!.disabled).toBe(false)
+    expect((formButton("Search DigiKey") as HTMLButtonElement).disabled).toBe(false)
+    expect(document.body.textContent).not.toContain("Loading DigiKey part")
+    act(() => resolveProduct({ product: product("296-SLOW-ND"), cached: true, stale: false, warning: null }))
+    await flush()
+    expect(inForm("DigiKey match candidates")).toBeTruthy()
+    expect(inForm<HTMLButtonElement>("Choose 296-1-ND")!.disabled).toBe(false)
+    expect((formButton("Search DigiKey") as HTMLButtonElement).disabled).toBe(false)
+  })
+
+  it("keeps the cached PDF link enabled when a failed refresh still has cached bytes", async () => {
+    const fx = fixture([])
+    fx.searchImpl = async (query) => searchResponse(query, [searchResult()])
+    fx.setProduct(PN, {
+      ...product(),
+      datasheet: { ...product().datasheet, status: "failed", error: "DigiKey refresh failed.", sha256: SHA, bytes: 100 },
+    })
+    vi.spyOn(window, "open").mockImplementation(() => null)
+    await mount(fx)
+    await openAddForm()
+    click(formButton("Search DigiKey"))
+    await until(() => !!inForm("DigiKey match summary"))
+    const pdf = inForm<HTMLButtonElement>("Open cached datasheet PDF")!
+    expect(pdf.disabled).toBe(false)
+    click(pdf)
+    expect(window.open).toHaveBeenCalledWith(`/api/digikey/datasheets/${SHA}.pdf`, "_blank", "noreferrer")
+  })
+
   it("prices a board part by its unique MPN match and saves and links board parts from Component cost", async () => {
     const boardBase = { ...BASE, name: "Board Sensor" }
     const boardPart = { id: customPartId(boardBase), ...boardBase }

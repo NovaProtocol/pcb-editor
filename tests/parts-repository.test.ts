@@ -153,6 +153,9 @@ describe("the seeded parts repository", () => {
     expect(() => parseRepositoryEntry({ ...base, digikey: { ...link, datasheetUrl: "javascript:alert(1)" } })).toThrow(/http/)
     expect(() => parseRepositoryEntry({ ...base, digikey: { ...link, productUrl: `https://example.test/${"a".repeat(500)}` } })).toThrow(/500/)
     expect(() => parseRepositoryEntry({ ...base, digikey: { ...link, datasheetUrl: "https://example.test/a\u0001b" } })).toThrow(/control/)
+    expect(() => parseRepositoryEntry({ ...base, digikey: { ...link, partNumber: "bad!" } })).toThrow(/DigiKey part number/)
+    expect(() => parseRepositoryEntry({ ...base, digikey: { ...link, partNumber: "-BAD" } })).toThrow(/DigiKey part number/)
+    expect(() => parseRepositoryEntry({ ...base, digikey: { ...link, partNumber: `A${"a".repeat(100)}` } })).toThrow(/at most 100/)
   })
 
   it("keeps an explicit id even when DigiKey props change the definition hash", () => {

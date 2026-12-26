@@ -121,6 +121,52 @@ export interface DigiKeyLinkErrorBody {
   candidates?: { partNumber: string; mpn: string; package: string | null; stock: number | null }[]
 }
 
+export interface DigiKeyPackagingCandidate {
+  partNumber: string
+  stock: number | null
+  priceBreaks: readonly DigiKeyPriceBreak[]
+}
+
+const compareNumberAsc = (a: number, b: number): number => (a === b ? 0 : a < b ? -1 : 1)
+const compareNumberDesc = (a: number, b: number): number => (a === b ? 0 : a > b ? -1 : 1)
+const compareTextAsc = (a: string, b: string): number => (a === b ? 0 : a < b ? -1 : 1)
+const firstBreakQuantity = (candidate: DigiKeyPackagingCandidate): number => {
+  const quantity = candidate.priceBreaks[0]?.quantity
+  return typeof quantity === "number" && Number.isFinite(quantity) ? quantity : Number.POSITIVE_INFINITY
+}
+const firstBreakPrice = (candidate: DigiKeyPackagingCandidate): number => {
+  const price = candidate.priceBreaks[0]?.unitPriceUsd
+  return typeof price === "number" && Number.isFinite(price) ? price : Number.POSITIVE_INFINITY
+}
+const candidateStock = (candidate: DigiKeyPackagingCandidate): number =>
+  typeof candidate.stock === "number" && Number.isFinite(candidate.stock) ? candidate.stock : Number.NEGATIVE_INFINITY
+
+/**
+ * Deterministic packaging-variant pick shared by server batch relink and client MPN pricing: prefer
+ * single-unit buyable (first break quantity <= 1), then lowest unit price at that break, highest
+ * stock, part number ascending; if none is single-unit, prefer the smallest first break quantity
+ * before the same price/stock/part-number order.
+ */
+export function pickPreferredDigiKeyVariant<T extends DigiKeyPackagingCandidate>(variants: readonly T[]): T | null {
+  if (!variants.length) return null
+  const singleUnit = variants.filter((candidate) => firstBreakQuantity(candidate) <= 1)
+  if (singleUnit.length) {
+    return [...singleUnit].sort(
+      (a, b) =>
+        compareNumberAsc(firstBreakPrice(a), firstBreakPrice(b)) ||
+        compareNumberDesc(candidateStock(a), candidateStock(b)) ||
+        compareTextAsc(a.partNumber, b.partNumber),
+    )[0]
+  }
+  return [...variants].sort(
+    (a, b) =>
+      compareNumberAsc(firstBreakQuantity(a), firstBreakQuantity(b)) ||
+      compareNumberAsc(firstBreakPrice(a), firstBreakPrice(b)) ||
+      compareNumberDesc(candidateStock(a), candidateStock(b)) ||
+      compareTextAsc(a.partNumber, b.partNumber),
+  )[0]
+}
+
 export const DIGIKEY_PART_NUMBER_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._+\-#/ ]{0,99}$/
 export const DIGIKEY_SHA256_PATTERN = /^[a-f0-9]{64}$/
 

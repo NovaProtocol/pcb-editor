@@ -1,4 +1,4 @@
-import { describe, expect, test } from "vitest"
+import { afterEach, describe, expect, test } from "vitest"
 import { bomCsv, BOM_HEADER } from "../src/export/bom"
 import { costTotals, lineCost, priceBreakFor, round2, round4, unitPriceText } from "../src/model/digikeyCost"
 import type { CachedDigiKeyProduct, DigiKeyPriceBreak } from "../src/model/digikey"
@@ -7,9 +7,17 @@ import { addComponent, createProject } from "../src/model/ops"
 import { installRepositoryEntries, parseRepositoryEntry, type RepositoryPartEntry } from "../src/model/partsRepository"
 import { parseProjectFile, serializeProject } from "../src/model/projectFile"
 import type { CustomPartSpec } from "../src/model/types"
+import { connectDigiKeySource, loadBomPricing, useDigiKey, type DigiKeySource } from "../src/store/digikey"
+import { connectPartsRepository } from "../src/store/partsRepository"
 
 const nm = (quantity: number, unitPriceUsd: number): DigiKeyPriceBreak => ({ quantity, unitPriceUsd, currency: "USD" })
 const BREAKS: DigiKeyPriceBreak[] = [nm(1, 2.31), nm(10, 2.05), nm(100, 1.5), nm(1000, 1.1)]
+
+afterEach(() => {
+  connectDigiKeySource(null)
+  connectPartsRepository(null)
+  installRepositoryEntries([])
+})
 
 describe("DigiKey pricing math", () => {
   test("selects the largest price break at or below the batch quantity", () => {
@@ -187,6 +195,119 @@ describe("BOM CSV with pricing", () => {
     expect(absent.trimEnd().split("\n")[0]).toBe(BOM_HEADER.join(","))
     expect(absent).toContain("unlinked")
     installRepositoryEntries([])
+  })
+})
+
+describe("BOM pricing by line MPN through cached DigiKey data", () => {
+  const searchResult = (partNumber: string, mpn: string, quantity: number, unitPriceUsd: number) => ({
+    partNumber,
+    mpn,
+    manufacturer: "JST",
+    description: "JST PH header",
+    package: null,
+    pinCount: 2,
+    stock: 100,
+    unitPriceUsd,
+    priceBreaks: [nm(quantity, unitPriceUsd)],
+    datasheetAvailable: false,
+  })
+  const searchResponse = (query: string, results: ReturnType<typeof searchResult>[]) => ({
+    query,
+    normalizedQuery: query.toUpperCase(),
+    results,
+    cached: false,
+    fetchedAt: 1,
+    stale: false,
+    warning: null,
+  })
+  const mpnProduct = (partNumber: string, mpn: string, priceBreaks: DigiKeyPriceBreak[]) => ({
+    ...costProduct(priceBreaks),
+    partNumber,
+    mpn,
+    description: "JST PH header",
+    package: null,
+    packaging: "Bag",
+  })
+
+  test("prices a built-in part without a repository entry by exact MPN, prefers the qty-1 lowest-price variant and caches in the client store", async () => {
+    const MPN = "B2B-PH-K-S(LF)(SN)"
+    const searches: { query: string; options?: { limit?: number; recheck?: boolean } }[] = []
+    const products: string[] = []
+    const chosen = mpnProduct("455-1721-1-ND", MPN, [nm(1, 0.14), nm(10, 0.1)])
+    const source = {
+      status: async () => ({ configured: true, tokenCached: true, tokenExpiresAt: null, partCacheCount: 0, searchCacheCount: 0, datasheetCacheCount: 0, lastError: null }),
+      search: async (query: string, options?: { limit?: number; recheck?: boolean }) => {
+        searches.push({ query, ...(options ? { options } : {}) })
+        return searchResponse(query, [
+          searchResult("455-1721-2-ND", MPN, 2000, 0.05),
+          searchResult("455-1721-6-ND", MPN, 1, 0.16),
+          searchResult("455-1721-1-ND", MPN.toLowerCase(), 1, 0.14),
+          searchResult("455-1721-9-ND", "OTHER-MPN", 1, 0.01),
+        ])
+      },
+      product: async (partNumber: string) => {
+        products.push(partNumber)
+        return { product: chosen, cached: true, stale: false, warning: null }
+      },
+    } as unknown as DigiKeySource
+    connectDigiKeySource(source)
+    let project = createProject("MPN Board")
+    project = addComponent(project, "jst_ph_2", { ref: "J4", props: { mpn: MPN } }).project
+    project = addComponent(project, "resistor", { ref: "R1", props: { resistance: "10k" } }).project
+
+    const options = await loadBomPricing(project, 10)
+    expect(searches).toEqual([{ query: MPN, options: { limit: 25 } }])
+    expect(products).toEqual(["455-1721-1-ND"])
+    expect(useDigiKey.getState().mpnLookups[MPN]).toMatchObject({ status: "resolved", partNumber: "455-1721-1-ND", autoChosen: true })
+
+    const csv = bomCsv(project, options)
+    const rows = csv.trimEnd().split("\n")
+    const j4 = rows.find((row) => row.startsWith("J4,"))!
+    expect(j4).toContain(`,${MPN},455-1721-1-ND,0.1,0.10,1.00,priced,`)
+    const r1 = rows.find((row) => row.startsWith("R1,"))!
+    expect(r1).toContain(",,,,,unlinked,")
+    expect(rows[rows.length - 2]).toContain(',0.10,1.00,"1 priced, 1 not counted",')
+
+    // Repeated pricing/rerenders reuse the client store: no more search or product calls.
+    const again = await loadBomPricing(project, 10)
+    expect(bomCsv(project, again)).toBe(csv)
+    expect(searches).toHaveLength(1)
+    expect(products).toHaveLength(1)
+  })
+
+  test("keeps non-exact MPNs unlinked and product load failures missing without refetching cached negative lookups", async () => {
+    let searches = 0
+    let productCalls = 0
+    const source = {
+      status: async () => ({ configured: true, tokenCached: true, tokenExpiresAt: null, partCacheCount: 0, searchCacheCount: 0, datasheetCacheCount: 0, lastError: null }),
+      search: async (query: string) => {
+        searches += 1
+        if (query === "FAILPROD") return searchResponse(query, [searchResult("FAIL-1-ND", "FAILPROD", 1, 0.2)])
+        return searchResponse(query, [searchResult("WRONG-1-ND", "NOPE-OTHER", 1, 0.1)])
+      },
+      product: async () => {
+        productCalls += 1
+        throw new Error("DigiKey is down.")
+      },
+    } as unknown as DigiKeySource
+    connectDigiKeySource(source)
+    let project = createProject("Unresolved MPNs")
+    project = addComponent(project, "jst_ph_5", { ref: "J1", props: { mpn: "NOPE-MPN" } }).project
+    project = addComponent(project, "jst_ph_10", { ref: "J10", props: { mpn: "FAILPROD" } }).project
+    const csv = bomCsv(project, await loadBomPricing(project, 1))
+    const rows = csv.trimEnd().split("\n")
+    expect(rows.find((row) => row.startsWith("J1,"))).toContain(",,,,,unlinked,")
+    const j10 = rows.find((row) => row.startsWith("J10,"))!
+    expect(j10).toContain("FAIL-1-ND")
+    expect(j10).toContain(",missing,")
+    expect(rows[rows.length - 2]).toContain("0 priced, 2 not counted")
+    expect(searches).toBe(2)
+    expect(productCalls).toBe(1)
+
+    const again = bomCsv(project, await loadBomPricing(project, 1))
+    expect(again).toBe(csv)
+    expect(searches).toBe(2)
+    expect(productCalls).toBe(1)
   })
 })
 

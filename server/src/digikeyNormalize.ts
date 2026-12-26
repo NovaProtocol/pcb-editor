@@ -1,9 +1,11 @@
-import type {
-  CachedDigiKeyProduct,
-  CachedDigiKeySearchResult,
-  DigiKeyDatasheetRef,
-  DigiKeyDimensions,
-  DigiKeyPriceBreak,
+import {
+  pickPreferredDigiKeyVariant,
+  type CachedDigiKeyProduct,
+  type CachedDigiKeySearchResult,
+  type DigiKeyDatasheetRef,
+  type DigiKeyDimensions,
+  type DigiKeyPackagingCandidate,
+  type DigiKeyPriceBreak,
 } from "../../src/model/digikey"
 
 /**
@@ -235,51 +237,10 @@ function parametersOf(product: Json, variation: Json): { name: string; value: st
   return [...productParameters, ...variationParameters.filter((p) => !seen.has(p.name.toLowerCase()))]
 }
 
-export interface PackagingCandidate {
-  partNumber: string
-  stock: number | null
-  priceBreaks: DigiKeyPriceBreak[]
-}
+export type PackagingCandidate = DigiKeyPackagingCandidate
 
-const compareNumberAsc = (a: number, b: number): number => (a === b ? 0 : a < b ? -1 : 1)
-const compareNumberDesc = (a: number, b: number): number => (a === b ? 0 : a > b ? -1 : 1)
-const compareTextAsc = (a: string, b: string): number => (a === b ? 0 : a < b ? -1 : 1)
-const firstBreakQuantity = (candidate: PackagingCandidate): number => {
-  const quantity = candidate.priceBreaks[0]?.quantity
-  return typeof quantity === "number" && Number.isFinite(quantity) ? quantity : Number.POSITIVE_INFINITY
-}
-const firstBreakPrice = (candidate: PackagingCandidate): number => {
-  const price = candidate.priceBreaks[0]?.unitPriceUsd
-  return typeof price === "number" && Number.isFinite(price) ? price : Number.POSITIVE_INFINITY
-}
-const candidateStock = (candidate: PackagingCandidate): number =>
-  typeof candidate.stock === "number" && Number.isFinite(candidate.stock) ? candidate.stock : Number.NEGATIVE_INFINITY
-
-/**
- * Deterministic packaging-variant pick shared by batch relink search results and raw
- * productdetails ProductVariations: prefer single-unit buyable (first break quantity <= 1), then
- * lowest unit price at that break, highest stock, part number ascending; if none is single-unit,
- * prefer the smallest first break quantity before the same price/stock/part-number order.
- */
-export function pickPreferredPackagingVariant<T extends PackagingCandidate>(variations: T[]): T | null {
-  if (!variations.length) return null
-  const singleUnit = variations.filter((candidate) => firstBreakQuantity(candidate) <= 1)
-  if (singleUnit.length) {
-    return [...singleUnit].sort(
-      (a, b) =>
-        compareNumberAsc(firstBreakPrice(a), firstBreakPrice(b)) ||
-        compareNumberDesc(candidateStock(a), candidateStock(b)) ||
-        compareTextAsc(a.partNumber, b.partNumber),
-    )[0]
-  }
-  return [...variations].sort(
-    (a, b) =>
-      compareNumberAsc(firstBreakQuantity(a), firstBreakQuantity(b)) ||
-      compareNumberAsc(firstBreakPrice(a), firstBreakPrice(b)) ||
-      compareNumberDesc(candidateStock(a), candidateStock(b)) ||
-      compareTextAsc(a.partNumber, b.partNumber),
-  )[0]
-}
+/** Shared client/server packaging-variant policy; kept exported here for server callers and tests. */
+export const pickPreferredPackagingVariant = pickPreferredDigiKeyVariant
 
 function productVariationCandidates(product: Json): PackagingCandidate[] {
   const listed = asArray(product.ProductVariations).filter(isRecord)

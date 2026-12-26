@@ -9,6 +9,8 @@ import { pcbPads } from "../src/model/instances"
 import { addComponent, addTrace, addVia, connectPins, createProject } from "../src/model/ops"
 import type { ZoneFill } from "../src/model/pour"
 import type { Project, Vec2 } from "../src/model/types"
+import { connectDigiKeySource, loadBomPricing, type DigiKeySource } from "../src/store/digikey"
+import { connectPartsRepository } from "../src/store/partsRepository"
 
 const gerberCoord = (mm: number) => String(Math.round(mm * 1e6))
 
@@ -227,6 +229,84 @@ describe("bom and pnp", () => {
     let p = createProject("q")
     p = addComponent(p, "resistor", { props: { resistance: '4.7k "1%", thin film' } }).project
     expect(bomCsv(p)).toContain('"4.7k ""1%"", thin film"')
+  })
+
+  it("prices a built-in part by its exact MPN through cached DigiKey search in the BOM CSV", async () => {
+    const MPN = "B2B-PH-K-S(LF)(SN)"
+    let searches = 0
+    let products = 0
+    const source = {
+      status: async () => ({ configured: true, tokenCached: true, tokenExpiresAt: null, partCacheCount: 0, searchCacheCount: 0, datasheetCacheCount: 0, lastError: null }),
+      search: async (query: string) => {
+        searches += 1
+        const result = (partNumber: string, quantity: number, unitPriceUsd: number) => ({
+          partNumber,
+          mpn: MPN,
+          manufacturer: "JST",
+          description: "JST PH header",
+          package: null,
+          pinCount: 2,
+          stock: 100,
+          unitPriceUsd,
+          priceBreaks: [{ quantity, unitPriceUsd, currency: "USD" as const }],
+          datasheetAvailable: false,
+        })
+        return {
+          query,
+          normalizedQuery: query.toUpperCase(),
+          results: [result("455-1721-2-ND", 2000, 0.05), result("455-1721-1-ND", 1, 0.14), result("455-1721-6-ND", 1, 0.16)],
+          cached: false,
+          fetchedAt: 1,
+          stale: false,
+          warning: null,
+        }
+      },
+      product: async (partNumber: string) => {
+        products += 1
+        return {
+          product: {
+            version: 1,
+            source: "digikey",
+            partNumber,
+            mpn: MPN,
+            manufacturer: "JST",
+            description: "JST PH header",
+            package: null,
+            packaging: "Bag",
+            supplierDevicePackage: null,
+            footprint: null,
+            pinCount: 2,
+            mountingType: null,
+            dimensions: { lengthMm: null, widthMm: null, heightMm: null, raw: null },
+            parameters: [],
+            priceBreaks: [{ quantity: 1, unitPriceUsd: 0.14, currency: "USD" }],
+            currency: "USD",
+            stock: 100,
+            datasheet: { sourceUrl: null, sha256: null, bytes: null, contentType: null, fileName: null, cachePath: null, fetchedAt: null, status: "missing" },
+            fetchedAt: 1,
+            checkedAt: 1,
+            lastError: null,
+          },
+          cached: true,
+          stale: false,
+          warning: null,
+        }
+      },
+    } as unknown as DigiKeySource
+    connectPartsRepository(null)
+    connectDigiKeySource(source)
+    try {
+      let p = createProject("MPN BOM")
+      p = addComponent(p, "jst_ph_2", { ref: "J4", props: { mpn: MPN } }).project
+      const csv = bomCsv(p, await loadBomPricing(p))
+      expect(csv).toContain(`,${MPN},455-1721-1-ND,0.14,0.14,0.14,priced,`)
+      expect(csv).toContain("1 priced, 0 not counted")
+      expect(searches).toBe(1)
+      expect(products).toBe(1)
+    } finally {
+      connectDigiKeySource(null)
+      connectPartsRepository(null)
+    }
   })
 
   it("excludes power symbols from pick and place", () => {

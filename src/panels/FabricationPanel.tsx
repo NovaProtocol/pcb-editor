@@ -5,6 +5,7 @@ import { oshParkQuote, pricedAs, quoteBoard } from "../export/fabQuote"
 import { sendToOshPark } from "../export/oshPark"
 import { pcbwayUpload } from "../export/pcbway"
 import { bomLines } from "../export/bom"
+import { normalizeDigiKeyQuery } from "../model/digikey"
 import { costTotals, lineCost, normalizeBoardCount } from "../model/digikeyCost"
 import { onBoard } from "../model/partFlags"
 import { formatLength } from "../model/rules"
@@ -12,7 +13,7 @@ import { resolvedComponents } from "../model/ruleAreas"
 import { copperCount } from "../model/stack"
 import type { ComponentInstance, Project } from "../model/types"
 import { getConnectivity, getErc, useFillTick } from "../store/analysis"
-import { relinkSummaryText, repositoryEntryForPart, repositoryIdForPart, useDigiKey } from "../store/digikey"
+import { relinkSummaryText, repositoryEntryForPart, resolveBomLineDigiKey, useDigiKey } from "../store/digikey"
 import { usePartsRepository } from "../store/partsRepository"
 import { fabQuoteSource, type FabQuoteSource } from "../store/fabQuotes"
 import { projectApi, useProjectStore } from "../store/projectStore"
@@ -195,6 +196,7 @@ function ComponentCost({ project }: { project: Project }) {
   const viewer = useProjectStore((s) => s.role === "viewer")
   const entries = usePartsRepository((s) => s.entries)
   const products = useDigiKey((s) => s.products)
+  const mpnLookups = useDigiKey((s) => s.mpnLookups)
   const loadingMap = useDigiKey((s) => s.loading)
   const errors = useDigiKey((s) => s.errors)
   const status = useDigiKey((s) => s.status)
@@ -226,6 +228,17 @@ function ComponentCost({ project }: { project: Project }) {
     return [...set].sort()
   }, [entries, lines])
   const linkedKey = linkedPartNumbers.join("|")
+  const unresolvedMpns = useMemo(() => {
+    const unique = new Map<string, string>()
+    for (const line of lines) {
+      const entry = repositoryEntryForPart(entries, { partId: line.partId, mpn: line.mpn })
+      if (entry) continue
+      const trimmed = line.mpn.trim()
+      const key = normalizeDigiKeyQuery(trimmed)
+      if (key && !unique.has(key)) unique.set(key, trimmed)
+    }
+    return [...unique.values()].sort()
+  }, [entries, lines])
 
   useEffect(() => {
     if (!status && !statusError) void useDigiKey.getState().refreshStatus()
@@ -237,6 +250,11 @@ function ComponentCost({ project }: { project: Project }) {
     // The joined part numbers key changes only when the board's linked parts change.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [linkedKey])
+
+  useEffect(() => {
+    if (!unresolvedMpns.length) return
+    void useDigiKey.getState().loadMpnProducts(unresolvedMpns)
+  }, [unresolvedMpns])
 
   const boardComponents = useMemo(() => resolvedComponents(project).filter(onBoard), [project])
   const linkedRepositoryIds = useMemo(() => {
@@ -251,19 +269,15 @@ function ComponentCost({ project }: { project: Project }) {
   const rows = useMemo(
     () =>
       lines.map((line) => {
-        const entry = repositoryEntryForPart(entries, { partId: line.partId, mpn: line.mpn })
-        const repoId = entry?.id ?? repositoryIdForPart(line.partId)
-        const link = entry?.digikey
-        const product = link ? products[link.partNumber] : undefined
+        const resolution = resolveBomLineDigiKey({ partId: line.partId, mpn: line.mpn }, entries, { products, mpnLookups })
         return {
           line,
-          repoId,
-          link,
-          product,
-          cost: lineCost(line.refs.length, committed, product, !!link),
+          resolution,
+          product: resolution.product,
+          cost: lineCost(line.refs.length, committed, resolution.product, resolution.linked),
         }
       }),
-    [committed, entries, lines, products],
+    [committed, entries, lines, mpnLookups, products],
   )
   const totals = useMemo(
     () =>
@@ -274,8 +288,20 @@ function ComponentCost({ project }: { project: Project }) {
     [rows, committed],
   )
   const missing = rows.filter((r) => r.cost.status !== "priced")
-  const loading = linkedPartNumbers.some((pn) => loadingMap[pn])
-  const firstError = linkedPartNumbers.map((pn) => errors[pn]).find((e) => !!e) ?? null
+  const mpnLinkedRows = rows.filter((r) => r.resolution.source === "mpn" && r.resolution.linked)
+  const mpnPending = lines.some((line) => {
+    const entry = repositoryEntryForPart(entries, { partId: line.partId, mpn: line.mpn })
+    if (entry) return false
+    const key = normalizeDigiKeyQuery(line.mpn)
+    if (!key) return false
+    const lookup = mpnLookups[key]
+    return !lookup || lookup.status === "pending"
+  })
+  const loading = linkedPartNumbers.some((pn) => loadingMap[pn]) || mpnPending
+  const firstError =
+    linkedPartNumbers.map((pn) => errors[pn]).find((e) => !!e) ??
+    rows.map((r) => (r.resolution.source === "mpn" ? r.resolution.lookup?.error : null)).find((e) => !!e) ??
+    null
   const configured = status?.configured !== false
   const warning = statusError ?? (!configured ? "DigiKey isn't configured on this server; showing cached prices." : null) ?? (firstError && !totals.priced ? firstError : null)
   const noCachedData = !!warning && rows.every((r) => !r.product)
@@ -402,6 +428,11 @@ function ComponentCost({ project }: { project: Project }) {
           {totals.priced} of {lines.length} components priced{totals.notCounted > 0 ? `, ${totals.notCounted} missing` : ""}
         </p>
       )}
+      {!empty && !noCachedData && mpnLinkedRows.length > 0 && (
+        <p className={NOTE} data-testid="fab-component-cost-mpn-hint">
+          DigiKey by MPN: {mpnLinkedRows.length} {plural(mpnLinkedRows.length, "line")} resolved from the DigiKey cache.
+        </p>
+      )}
       {warning && (
         <p className={`${NOTE} !text-warn`} role="status" data-testid="fab-component-cost-warning">
           {warning}
@@ -422,7 +453,7 @@ function ComponentCost({ project }: { project: Project }) {
         {rechecking ? <Loader2 size={13} className="shrink-0 animate-spin text-ink-2" /> : <RefreshCw size={13} className="shrink-0 text-ink-2" />}
         <span className="min-w-0 flex-1">{rechecking ? "Rechecking on DigiKey…" : "Recheck all on DigiKey"}</span>
       </button>
-      {missing.length > 0 && rows.some((row) => !row.link) && !viewer && (
+      {missing.length > 0 && rows.some((row) => !row.resolution.linked) && !viewer && (
         <button type="button" aria-label="Save and link board parts" onClick={() => void saveAndLinkBoard()} disabled={linkingBoard} className={ACTION}>
           {linkingBoard ? <Loader2 size={13} className="shrink-0 animate-spin text-ink-2" /> : <Package size={13} className="shrink-0 text-ink-2" />}
           <span className="min-w-0 flex-1">{linkingBoard ? "Saving and linking board parts…" : "Save and link board parts"}</span>

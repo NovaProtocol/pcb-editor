@@ -290,6 +290,30 @@ const showFabrication = async (fx: Fixture, project: Project = createProject("co
 }
 
 describe("component cost in the Fabrication tab", () => {
+  const searchResponse = (query: string, results: CachedDigiKeySearchResult[]): DigiKeySearchResponse => ({
+    query,
+    normalizedQuery: query.trim().replace(/\s+/g, " ").toUpperCase(),
+    results,
+    cached: false,
+    fetchedAt: 1,
+    stale: false,
+    warning: null,
+  })
+  const searchResult = (over: Partial<CachedDigiKeySearchResult> = {}): CachedDigiKeySearchResult => ({
+    partNumber: PN,
+    mpn: "ADS1115IDGSR",
+    manufacturer: "Texas Instruments",
+    description: "IC ADC 16BIT",
+    package: "10-TFSOP",
+    pinCount: 10,
+    stock: 100,
+    unitPriceUsd: 2.31,
+    priceBreaks: [{ quantity: 1, unitPriceUsd: 2.31, currency: "USD" }],
+    datasheetAvailable: true,
+    productUrl: "https://www.digikey.com/en/products/detail/texas-instruments/ADS1115IDGSR/296-34936-1-ND",
+    ...over,
+  })
+
   it("commits the board count separately from PCBWay, prices linked rows, rechecks all and reveals a missing row", async () => {
     const fx = fixture([entry(link())])
     fx.setProduct(PN, product())
@@ -342,6 +366,77 @@ describe("component cost in the Fabrication tab", () => {
     expect(fx.calls.batch[0]).toEqual([PART.id])
     expect(document.querySelector('[data-testid="fab-component-cost-board"]')?.textContent).toBe("Component cost $1.20 / board")
     expect(document.querySelector('[data-testid="fab-component-cost-batch"]')?.textContent).toBe("$12.00 for 10 boards")
+  })
+
+  it("prices a built-in connector by its MPN through cached DigiKey search, prefers the qty-1 variant, shows the hint and does not refetch on rerender", async () => {
+    const fx = fixture([])
+    const MPN = "B2B-PH-K-S(LF)(SN)"
+    fx.searchImpl = async (query) =>
+      searchResponse(query, [
+        searchResult({ partNumber: "455-1721-2-ND", mpn: MPN, unitPriceUsd: 0.05, priceBreaks: [{ quantity: 2000, unitPriceUsd: 0.05, currency: "USD" }] }),
+        searchResult({ partNumber: "455-1721-6-ND", mpn: MPN, unitPriceUsd: 0.16, priceBreaks: [{ quantity: 1, unitPriceUsd: 0.16, currency: "USD" }] }),
+        searchResult({
+          partNumber: "455-1721-1-ND",
+          mpn: MPN.toLowerCase(),
+          unitPriceUsd: 0.14,
+          priceBreaks: [
+            { quantity: 1, unitPriceUsd: 0.14, currency: "USD" },
+            { quantity: 10, unitPriceUsd: 0.1, currency: "USD" },
+          ],
+        }),
+        searchResult({ partNumber: "455-1721-9-ND", mpn: "OTHER-MPN", unitPriceUsd: 0.01, priceBreaks: [{ quantity: 1, unitPriceUsd: 0.01, currency: "USD" }] }),
+      ])
+    fx.setProduct("455-1721-1-ND", {
+      ...product("455-1721-1-ND"),
+      mpn: MPN,
+      priceBreaks: [
+        { quantity: 1, unitPriceUsd: 0.14, currency: "USD" },
+        { quantity: 10, unitPriceUsd: 0.1, currency: "USD" },
+      ],
+    })
+    let project = createProject("connector cost")
+    project = addComponent(project, "jst_ph_2", { ref: "J4", props: { mpn: MPN } }).project
+    project = addComponent(project, "resistor", { ref: "R1", props: { resistance: "10k" } }).project
+    await showFabrication(fx, project)
+    await until(() => document.querySelector('[data-testid="fab-component-cost-board"]')?.textContent === "Component cost $0.14 / board")
+    expect(fx.calls.search).toHaveLength(1)
+    expect(fx.calls.search[0]).toMatchObject({ query: MPN, options: { limit: 25 } })
+    expect(fx.calls.search[0].options?.recheck).toBeUndefined()
+    expect(fx.calls.product).toEqual(["455-1721-1-ND"])
+    expect(document.querySelector('[data-testid="fab-component-cost-breakdown"]')?.textContent).toBe("1 of 2 components priced, 1 missing")
+    expect(document.querySelector('[data-testid="fab-component-cost-mpn-hint"]')?.textContent).toContain("DigiKey by MPN")
+    expect(byLabel("Components missing from DigiKey")?.textContent).toContain("R1: not linked")
+    expect(byLabel("Components missing from DigiKey")?.textContent).not.toContain("J4")
+
+    act(() => root.render(<FabricationPanel />))
+    await flush()
+    expect(fx.calls.search).toHaveLength(1)
+    expect(fx.calls.product).toHaveLength(1)
+  })
+
+  it("keeps built-in MPN lines unlinked when no exact MPN matches and missing when the cached product cannot load", async () => {
+    const fx = fixture([])
+    fx.searchImpl = async (query) =>
+      query === "FAILPROD" ? searchResponse(query, [searchResult({ partNumber: "FAIL-1-ND", mpn: "FAILPROD" })]) : searchResponse(query, [])
+    fx.productImpl = async () => {
+      throw new Error("DigiKey product failed.")
+    }
+    let project = createProject("unmatched mpns")
+    project = addComponent(project, "jst_ph_5", { ref: "J1", props: { mpn: "NOPE-MPN" } }).project
+    project = addComponent(project, "jst_ph_10", { ref: "J10", props: { mpn: "FAILPROD" } }).project
+    await showFabrication(fx, project)
+    await until(() => (byLabel("Components missing from DigiKey")?.textContent ?? "").includes("J10: DigiKey data missing"))
+    const missing = byLabel("Components missing from DigiKey")?.textContent ?? ""
+    expect(missing).toContain("J1: not linked")
+    expect(missing).toContain("J10: DigiKey data missing")
+    expect(document.querySelector('[data-testid="fab-component-cost-mpn-hint"]')).toBeNull()
+    expect(fx.calls.search).toHaveLength(2)
+    expect(fx.calls.product).toEqual(["FAIL-1-ND"])
+
+    act(() => root.render(<FabricationPanel />))
+    await flush()
+    expect(fx.calls.search).toHaveLength(2)
+    expect(fx.calls.product).toHaveLength(1)
   })
 
   it("shows the found icon when every board component is priced, and disables the board count for a viewer", async () => {

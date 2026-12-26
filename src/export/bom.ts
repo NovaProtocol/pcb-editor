@@ -78,6 +78,8 @@ export interface BomCsvOptions {
   products?: ReadonlyMap<string, CachedDigiKeyProduct>
   /** Maps a BOM line's part id to its repository entry id (strips a unit suffix, for example). */
   repositoryPartIdOf?: (partId: string) => string
+  /** DigiKey part number resolved for a BOM line (repository link or by-MPN cached DigiKey lookup). */
+  digikeyPartNumberForLine?: (line: BomLine) => string | null | undefined
 }
 
 export const BOM_HEADER = [
@@ -101,12 +103,13 @@ export function bomCsv(source: Project, options?: BomCsvOptions): string {
   const lines = bomLines(source)
   const costs = lines.map((line) => {
     const repoId = options?.repositoryPartIdOf ? options.repositoryPartIdOf(line.partId) : line.partId
-    const link = options?.products ? repositoryEntry(repoId)?.digikey : undefined
-    const product = link && options?.products ? options.products.get(link.partNumber) : undefined
-    return { line, link, cost: lineCost(line.refs.length, boardCount, product, !!link) }
+    const explicitPartNumber = options?.digikeyPartNumberForLine?.(line)
+    const partNumber = explicitPartNumber !== undefined ? explicitPartNumber : (options?.products ? repositoryEntry(repoId)?.digikey?.partNumber : null) ?? null
+    const product = partNumber && options?.products ? options.products.get(partNumber) : undefined
+    return { line, partNumber, cost: lineCost(line.refs.length, boardCount, product, !!partNumber) }
   })
   const rows = [csvRow([...BOM_HEADER])]
-  for (const { line, link, cost } of costs) {
+  for (const { line, partNumber, cost } of costs) {
     const priced = cost.status === "priced"
     rows.push(
       csvRow([
@@ -117,7 +120,7 @@ export function bomCsv(source: Project, options?: BomCsvOptions): string {
         line.footprint,
         line.properties,
         line.mpn,
-        link?.partNumber ?? "",
+        partNumber ?? "",
         priced && cost.unitPriceUsd !== null ? unitPriceText(cost.unitPriceUsd) : "",
         priced && cost.lineBoardCostUsd !== null ? usdAmountText(round2(cost.lineBoardCostUsd)) : "",
         priced && cost.lineBatchCostUsd !== null ? usdAmountText(cost.lineBatchCostUsd) : "",

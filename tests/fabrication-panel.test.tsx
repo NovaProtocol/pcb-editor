@@ -3,14 +3,16 @@ import { act } from "react"
 import { createRoot, type Root } from "react-dom/client"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { bomCsv } from "../src/export/bom"
-import { createProject } from "../src/model/ops"
+import { addComponent, createProject } from "../src/model/ops"
 import type { Project } from "../src/model/types"
 import { ExportDialogHost, FORMATS } from "../src/panels/ExportDialog"
 import { connectionsNeeded, partNumbers } from "../src/panels/fabReadiness"
 import { FabricationPanel } from "../src/panels/FabricationPanel"
 import { getConnectivity } from "../src/store/analysis"
 import { dockApi, useDock } from "../src/store/dock"
+import { connectDigiKeySource, type DigiKeySource } from "../src/store/digikey"
 import { connectFabQuotes, type FabQuoteSource } from "../src/store/fabQuotes"
+import { connectPartsRepository } from "../src/store/partsRepository"
 import { projectApi, useProjectStore } from "../src/store/projectStore"
 import { uiApi, useUi } from "../src/store/uiStore"
 import { built } from "./built"
@@ -76,6 +78,8 @@ afterEach(() => {
   act(() => root.unmount())
   host.remove()
   connectFabQuotes(undefined)
+  connectDigiKeySource(null)
+  connectPartsRepository(null)
   vi.restoreAllMocks()
 })
 
@@ -225,6 +229,93 @@ describe("the files", () => {
       await until(() => bar.querySelector('[role="status"].absolute')?.textContent === "Exported the bill of materials.")
       expect(saved.map((s) => s.name)).toEqual([expect.stringMatching(/bom\.csv$/)])
       expect(await text(saved[0].blob)).toBe(bomCsv(projectApi().project!))
+    } finally {
+      act(() => barRoot.unmount())
+      bar.remove()
+    }
+  })
+
+  it("downloads a BOM priced by line MPN through cached DigiKey search", async () => {
+    const MPN = "B2B-PH-K-S(LF)(SN)"
+    let searches = 0
+    let products = 0
+    const source = {
+      status: async () => ({ configured: true, tokenCached: true, tokenExpiresAt: null, partCacheCount: 0, searchCacheCount: 0, datasheetCacheCount: 0, lastError: null }),
+      search: async (query: string) => {
+        searches += 1
+        const result = (partNumber: string, quantity: number, unitPriceUsd: number) => ({
+          partNumber,
+          mpn: MPN,
+          manufacturer: "JST",
+          description: "JST PH header",
+          package: null,
+          pinCount: 2,
+          stock: 100,
+          unitPriceUsd,
+          priceBreaks: [{ quantity, unitPriceUsd, currency: "USD" as const }],
+          datasheetAvailable: false,
+        })
+        return {
+          query,
+          normalizedQuery: query.toUpperCase(),
+          results: [result("455-1721-2-ND", 2000, 0.05), result("455-1721-1-ND", 1, 0.14)],
+          cached: false,
+          fetchedAt: 1,
+          stale: false,
+          warning: null,
+        }
+      },
+      product: async (partNumber: string) => {
+        products += 1
+        return {
+          product: {
+            version: 1,
+            source: "digikey",
+            partNumber,
+            mpn: MPN,
+            manufacturer: "JST",
+            description: "JST PH header",
+            package: null,
+            packaging: "Bag",
+            supplierDevicePackage: null,
+            footprint: null,
+            pinCount: 2,
+            mountingType: null,
+            dimensions: { lengthMm: null, widthMm: null, heightMm: null, raw: null },
+            parameters: [],
+            priceBreaks: [{ quantity: 1, unitPriceUsd: 0.14, currency: "USD" }],
+            currency: "USD",
+            stock: 100,
+            datasheet: { sourceUrl: null, sha256: null, bytes: null, contentType: null, fileName: null, cachePath: null, fetchedAt: null, status: "missing" },
+            fetchedAt: 1,
+            checkedAt: 1,
+            lastError: null,
+          },
+          cached: true,
+          stale: false,
+          warning: null,
+        }
+      },
+    } as unknown as DigiKeySource
+    connectPartsRepository(null)
+    connectDigiKeySource(source)
+    let project = createProject("mpn export")
+    project = addComponent(project, "jst_ph_2", { ref: "J4", props: { mpn: MPN } }).project
+    show(project)
+    act(() => button("Export Bill of materials")!.click())
+    const bar = document.createElement("div")
+    document.body.append(bar)
+    const barRoot = createRoot(bar)
+    act(() => barRoot.render(<ExportDialogHost open onClose={() => {}} />))
+    try {
+      act(() => bar.querySelector<HTMLButtonElement>('button[aria-label="Download Bill of materials"]')!.click())
+      await until(() => bar.querySelector('[role="status"].absolute')?.textContent === "Exported the bill of materials.")
+      expect(saved.map((s) => s.name)).toEqual([expect.stringMatching(/bom\.csv$/)])
+      const csv = await text(saved[0].blob)
+      expect(csv).toContain(`,${MPN},455-1721-1-ND,0.14,0.14,0.14,priced,`)
+      expect(csv).toContain("1 priced, 0 not counted")
+      expect(searches).toBe(1)
+      expect(products).toBe(1)
     } finally {
       act(() => barRoot.unmount())
       bar.remove()
